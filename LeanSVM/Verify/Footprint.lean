@@ -471,7 +471,9 @@ theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr
   unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at hok
   split at hok
   · cases hok; rfl
-  · cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
+  · split at hok
+    · cases hok
+    cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
     | none =>
       rw [hDec] at hok; unfold tryFindPdaDecoded at hok; cases hok; rfl
     | some seedBytes =>
@@ -749,7 +751,9 @@ theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr
   intro s _ s' h; unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at h
   split at h
   · cases h; rfl
-  · cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
+  · split at h
+    · cases h
+    cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
     | none => rw [hDec] at h; unfold tryFindPdaDecoded at h; cases h; rfl
     | some sb =>
       rw [hDec] at h; unfold tryFindPdaDecoded at h; dsimp only at h

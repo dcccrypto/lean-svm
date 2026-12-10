@@ -218,9 +218,9 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
         some (expectedVaultPda, 254) := by
       rw [hProg0, tryFindPda_eq_fast]
       exact vault_tryFindPda_fast_eq
-    have hSpec := (sysTryFindProgramAddress_spec seedsArr 1 progPtr outPtr bumpOut (mkState 0)).2
+    have hSpec := (sysTryFindProgramAddress_spec seedsArr 1 progPtr outPtr bumpOut (mkState 0)).2.1
       vaultSeed (by decide) (by decide) (by decide) (by decide) (Or.inr (by decide))
-      (Or.inr (by decide)) hDec1
+      (Or.inr (by decide)) (Or.inr (by decide)) hDec1
     rcases hSpec.2 expectedVaultPda 254 hFind (by decide) with ⟨s', hOk, hPda, hBump, _, hFrame⟩
     refine ⟨s', hOk, hPda, hBump, ?_⟩
     change s'.mem sentinel = 0x77
@@ -327,6 +327,15 @@ theorem return_data_all_modes_kernel_verified :
       · rw [hProg, hProgLen]; exact pad32_eq_self rfl
     · exact (sysGetReturnData_spec 0 5 progOut sSet).2.2.1 (by rw [hRetLen]; decide) (Or.inl rfl)
     · exact (sysGetReturnData_spec dataOut 5 0 sSet).2.2.1 (by rw [hRetLen]; decide) (Or.inr rfl)
+
+/-- Regression (Agave `translate_slice::<VmSlice<u8>>` alignment): `sol_try_find_program_address`
+    with a misaligned (`% 8 ≠ 0`) non-null seeds-array pointer aborts with `Err.invalidArgument`
+    instead of returning a recoverable `.ok 1`/`.ok 0`, matching `sol_create_program_address`. -/
+example : sysTryFindProgramAddress 0x200000004 1 0x200000000 0x200000100 0x200000200
+    SvmState.empty = .err Err.invalidArgument SvmState.empty :=
+  (sysTryFindProgramAddress_spec 0x200000004 1 0x200000000 0x200000100 0x200000200
+    SvmState.empty).2.2 (by decide) (by decide) (by decide) (by decide) (by decide)
+    (Or.inr (by decide)) (by decide) (by decide)
 
 end Proofs
 
