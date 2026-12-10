@@ -136,7 +136,7 @@ theorem mulDiv64Ceil_eq_ref (a b denom : UInt64) :
     mulDiv64Ceil a b denom = mulDiv64CeilRef a b denom := by
   funext s
   unfold mulDiv64Ceil mulDiv64CeilRef
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, SolanaM.pure]
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require]
   by_cases hd : (denom != 0) = true
   · simp only [hd, ↓reduceIte]
     by_cases hz : (a == 0 || b == 0) = true
