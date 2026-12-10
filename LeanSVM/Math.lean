@@ -82,35 +82,77 @@ namespace LeanSVM.Math
     SolanaM.require (hi < denom) Err.arithmeticOverflow
     rawStoreU64 outPtr (div128 hi lo denom)
 
+/-- Outlined 128-bit wide path of `mulDiv64` (compiled ONCE per binary). -/
+@[noinline] def mulDiv64Wide (a b denom : UInt64) : SolanaM UInt64 := do
+  let outBuf ← stackAlloc 8
+  mulDiv128Slow a b denom outBuf
+  rawLoadU64 outBuf
+
 /-- Exact overflow-free `⌊(a * b) / denom⌋` using full 128-bit intermediate precision!
-    - Fast path (`(a ||| b) <= 0xFFFFFFFF`): single `mul64` + `div64`!
-    - Full 128-bit path: calls shared `mulDiv128Slow`.
-    Automatically outlined once per binary by `lean-svm` when called multiple times! -/
-def mulDiv64 (a b denom : UInt64) : SolanaM UInt64 := do
+    - Fast path (`(a ||| b) <= 0xFFFFFFFF`): single `mul64` + `div64`, INLINED at every call site.
+    - Full 128-bit path: calls the shared outlined `mulDiv64Wide`. -/
+@[inline] def mulDiv64 (a b denom : UInt64) : SolanaM UInt64 := do
   SolanaM.require (denom != 0) Err.arithmeticOverflow
   if a == 0 || b == 0 then
     return 0
   if (a ||| b) <= 0xFFFFFFFF then
     return (a * b) / denom
   else
-    let outBuf ← stackAlloc 8
-    mulDiv128Slow a b denom outBuf
-    rawLoadU64 outBuf
+    mulDiv64Wide a b denom
 
-/-- Ceiling division version `⌈(a * b) / denom⌉` (useful for protocol-favorable rounding). -/
-def mulDiv64Ceil (a b denom : UInt64) : SolanaM UInt64 := do
+/-- Outlined 128-bit wide path of `mulDiv64Ceil` (compiled ONCE per binary). -/
+@[noinline] def mulDiv64CeilWide (a b denom : UInt64) : SolanaM UInt64 := do
+  let q ← mulDiv64Wide a b denom
+  if q * denom == a * b then return q
+  else checkedAdd64 q 1
+
+/-- Ceiling division version `⌈(a * b) / denom⌉` (useful for protocol-favorable rounding).
+    Fast path inlined (one `mul64`, one `div64`, one `mod64`), wide path outlined. -/
+@[inline] def mulDiv64Ceil (a b denom : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (denom != 0) Err.arithmeticOverflow
+  if a == 0 || b == 0 then
+    return 0
+  if (a ||| b) <= 0xFFFFFFFF then
+    let q := (a * b) / denom
+    if (a * b) % denom == 0 then return q
+    else checkedAdd64 q 1
+  else
+    mulDiv64CeilWide a b denom
+
+/-- Reference (pre-optimisation) definition of `mulDiv64Ceil`, kept only for proofs. -/
+def mulDiv64CeilRef (a b denom : UInt64) : SolanaM UInt64 := do
   SolanaM.require (denom != 0) Err.arithmeticOverflow
   if a == 0 || b == 0 then
     return 0
   let q ← mulDiv64 a b denom
-  -- Check if `(a * b) % denom != 0` via fast check when `a|b <= 0xFFFFFFFF` or conservative check
   if (a ||| b) <= 0xFFFFFFFF then
     if (a * b) % denom == 0 then return q
     else checkedAdd64 q 1
   else
-    -- For large values, check `q * denom` vs `a * b` mod 2^64 (sufficient since remainder < denom)
     if q * denom == a * b then return q
     else checkedAdd64 q 1
+
+theorem mulDiv64Ceil_eq_ref (a b denom : UInt64) :
+    mulDiv64Ceil a b denom = mulDiv64CeilRef a b denom := by
+  funext s
+  unfold mulDiv64Ceil mulDiv64CeilRef
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, SolanaM.pure]
+  by_cases hd : (denom != 0) = true
+  · simp only [hd, ↓reduceIte]
+    by_cases hz : (a == 0 || b == 0) = true
+    · simp only [hz, ↓reduceIte]
+    · simp only [hz, Bool.false_eq_true, ↓reduceIte]
+      by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
+      · simp only [hsm, ↓reduceIte]
+        unfold mulDiv64
+        simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, SolanaM.pure, hd, hz,
+          hsm, Bool.false_eq_true, ↓reduceIte]
+      · simp only [hsm, ↓reduceIte]
+        unfold mulDiv64CeilWide
+        unfold mulDiv64
+        simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, SolanaM.pure, hd, hz,
+          hsm, Bool.false_eq_true, ↓reduceIte]
+  · simp only [hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail]
 
 /-- Newton-Raphson integer square root loop (converges within `fuel = 32` for every `UInt64`;
     at most 16 lowering steps / 17 iterations proved, exact worst-case 13 lowering steps at
@@ -913,7 +955,7 @@ theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
     q.toNat = (a.toNat * b.toNat) / denom.toNat ∧
     (s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8) ∧
     (∀ x : UInt64, (x < s.stackSp - 8 ∨ s.stackSp ≤ x) → s'.mem x = s.mem x) := by
-  unfold mulDiv64 at h
+  unfold mulDiv64 mulDiv64Wide at h
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require] at h
   by_cases hd : (denom != 0) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true hd)] at h
@@ -1029,7 +1071,8 @@ theorem mulDiv64Ceil_ok_spec (a b denom q : UInt64) (s s' : SvmState)
     q.toNat = (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat ∧
     (s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8) ∧
     (∀ x : UInt64, (x < s.stackSp - 8 ∨ s.stackSp ≤ x) → s'.mem x = s.mem x) := by
-  unfold mulDiv64Ceil at h
+  rw [mulDiv64Ceil_eq_ref] at h
+  unfold mulDiv64CeilRef at h
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require] at h
   by_cases hd : (denom != 0) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true hd)] at h
@@ -1154,7 +1197,7 @@ theorem mulDiv64_succeeds (a b denom : UInt64) (s : SvmState)
     have hne0 : denom.toNat ≠ 0 := fun hz => hd (UInt64.toNat_inj.mp hz)
     omega
   have hEx : ∃ q s', mulDiv64 a b denom s = .ok q s' := by
-    unfold mulDiv64
+    unfold mulDiv64 mulDiv64Wide
     have hdT : (denom != 0) = true := bne_iff_ne.mpr hd
     simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hdT, ↓reduceIte, SolanaM.pure]
     by_cases hz : (a == 0 || b == 0) = true
@@ -1236,7 +1279,8 @@ theorem mulDiv64Ceil_succeeds (a b denom : UInt64) (s : SvmState)
       Nat.div_le_div_right (by omega)
     omega
   have hEx : ∃ q s', mulDiv64Ceil a b denom s = .ok q s' := by
-    unfold mulDiv64Ceil
+    rw [mulDiv64Ceil_eq_ref]
+    unfold mulDiv64CeilRef
     have hdT : (denom != 0) = true := bne_iff_ne.mpr hd
     simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hdT, ↓reduceIte, SolanaM.pure]
     by_cases hz : (a == 0 || b == 0) = true
