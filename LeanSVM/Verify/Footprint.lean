@@ -447,9 +447,9 @@ theorem createProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64
   intro s rc s' hok x hx
   unfold LeanSVM.createProgramAddress sysCreateProgramAddress at hok
   split at hok
-  · cases hok; rfl
+  · cases hok
   · split at hok
-    · cases hok
+    · cases hok; rfl
     · split at hok
       · cases hok; rfl
       · dsimp only at hok
@@ -470,9 +470,9 @@ theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr
   intro s rc s' hok x hx
   unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at hok
   split at hok
-  · cases hok; rfl
+  · cases hok
   · split at hok
-    · cases hok
+    · cases hok; rfl
     cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
     | none =>
       rw [hDec] at hok; unfold tryFindPdaDecoded at hok; cases hok; rfl
@@ -739,9 +739,9 @@ theorem createProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64
     PreservesCpiTrace (LeanSVM.createProgramAddress seedsPtr seedsLen programIdPtr addressPtr) := by
   intro s _ s' h; unfold LeanSVM.createProgramAddress sysCreateProgramAddress at h
   split at h
-  · cases h; rfl
+  · cases h
   · split at h
-    · cases h
+    · cases h; rfl
     · split at h
       · cases h; rfl
       · dsimp only at h; split at h <;> cases h <;> simp [writeBytes_cpiTrace]
@@ -750,9 +750,9 @@ theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr
     PreservesCpiTrace (LeanSVM.tryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr) := by
   intro s _ s' h; unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at h
   split at h
-  · cases h; rfl
+  · cases h
   · split at h
-    · cases h
+    · cases h; rfl
     cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
     | none => rw [hDec] at h; unfold tryFindPdaDecoded at h; cases h; rfl
     | some sb =>

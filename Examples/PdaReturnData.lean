@@ -209,7 +209,7 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
   have hSent0 : (mkState 0).readU8 sentinel = 0x77 := by decide
   have hSent254 : (mkState 254).readU8 sentinel = 0x77 := by decide
   refine ⟨?_, ?_, ?_⟩
-  · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 255)).2
+  · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 255)).2.1
       (vaultSeed ++ [255]) (by decide) (by decide) (by decide) (Or.inr (by decide)) hDec255
     apply hSpec.1
     rw [hProg255, ← sha256_eq_leanSvm_hash]
@@ -226,7 +226,7 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
     change s'.mem sentinel = 0x77
     rw [hFrame sentinel (Or.inr (by decide)) (by decide)]
     exact hSent0
-  · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 254)).2
+  · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 254)).2.1
       (vaultSeed ++ [254]) (by decide) (by decide) (by decide) (Or.inr (by decide)) hDec254
     have hDig : Sha256.hash (vaultSeed ++ [254] ++ (mkState 254).readBytes progPtr 32 ++ pdaMarkerBytes) =
         expectedVaultPda := by
@@ -329,13 +329,20 @@ theorem return_data_all_modes_kernel_verified :
     · exact (sysGetReturnData_spec dataOut 5 0 sSet).2.2.1 (by rw [hRetLen]; decide) (Or.inr rfl)
 
 /-- Regression (Agave `translate_slice::<VmSlice<u8>>` alignment): `sol_try_find_program_address`
-    with a misaligned (`% 8 ≠ 0`) non-null seeds-array pointer aborts with `Err.invalidArgument`
-    instead of returning a recoverable `.ok 1`/`.ok 0`, matching `sol_create_program_address`. -/
-example : sysTryFindProgramAddress 0x200000004 1 0x200000000 0x200000100 0x200000200
+    with a misaligned (`% 8 ≠ 0`) seeds-array pointer aborts with `Err.invalidArgument` BEFORE the
+    MAX_SEEDS check (here `seedsLen = 16`, which would otherwise be `.ok 1`), matching
+    `sol_create_program_address`. -/
+example : sysTryFindProgramAddress 0x200000004 16 0x200000000 0x200000100 0x200000200
     SvmState.empty = .err Err.invalidArgument SvmState.empty :=
-  (sysTryFindProgramAddress_spec 0x200000004 1 0x200000000 0x200000100 0x200000200
-    SvmState.empty).2.2 (by decide) (by decide) (by decide) (by decide) (by decide)
-    (Or.inr (by decide)) (by decide) (by decide)
+  (sysTryFindProgramAddress_spec 0x200000004 16 0x200000000 0x200000100 0x200000200
+    SvmState.empty).2.2 (by decide) (by decide)
+
+/-- Regression: `sol_create_program_address` with a misaligned seeds-array pointer aborts with
+    `Err.invalidArgument` BEFORE the `seedsLen > MAX_PDA_SEEDS` check (here `seedsLen = 17`). -/
+example : sysCreateProgramAddress 0x200000004 17 0x200000000 0x200000100
+    SvmState.empty = .err Err.invalidArgument SvmState.empty :=
+  (sysCreateProgramAddress_spec 0x200000004 17 0x200000000 0x200000100
+    SvmState.empty).2.2 (by decide) (by decide)
 
 end Proofs
 
