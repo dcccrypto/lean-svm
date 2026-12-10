@@ -281,7 +281,7 @@ private theorem writeU64_meta_eq (s : SvmState) (addr v : UInt64) :
 theorem mulDiv64_state_eq (a b denom q : UInt64) (s s' : SvmState)
     (h : Math.mulDiv64 a b denom s = .ok q s') :
     s' = s ∨ s' = { s with stackSp := s.stackSp - 8 }.writeU64 (s.stackSp - 8) q := by
-  unfold Math.mulDiv64 at h
+  unfold Math.mulDiv64 Math.mulDiv64Wide at h
   by_cases hd : (denom != 0) = true
   · simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hd, ↓reduceIte, SolanaM.pure] at h
     by_cases hz : (a == 0 || b == 0) = true
@@ -324,7 +324,8 @@ theorem mulDiv64_preservesMeta (a b denom : UInt64) :
 theorem mulDiv64Ceil_preservesMeta (a b denom : UInt64) :
     PreservesMeta (Math.mulDiv64Ceil a b denom) := by
   intro s q s' h
-  unfold Math.mulDiv64Ceil at h
+  rw [Math.mulDiv64Ceil_eq_ref] at h
+  unfold Math.mulDiv64CeilRef at h
   by_cases hd : (denom != 0) = true
   · simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hd, ↓reduceIte, SolanaM.pure] at h
     by_cases hz : (a == 0 || b == 0) = true
@@ -372,7 +373,7 @@ private theorem storeLoadU64_readsWithin_empty (p v : UInt64) :
 /-- **Non-Interference**: `Math.mulDiv64` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64 a b denom) := by
-  unfold Math.mulDiv64
+  unfold Math.mulDiv64 Math.mulDiv64Wide
   refine ReadsWithin.bind (ReadsWithin.require _ _ _) fun _ =>
     ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ =>
     ReadsWithin.ite _ (fun _ => ReadsWithin.pure _ _) fun _ =>
@@ -390,7 +391,8 @@ theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
 /-- **Non-Interference**: `Math.mulDiv64Ceil` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64Ceil_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64Ceil a b denom) := by
-  unfold Math.mulDiv64Ceil
+  rw [Math.mulDiv64Ceil_eq_ref]
+  unfold Math.mulDiv64CeilRef
   refine ReadsWithin.bind (ReadsWithin.require _ _ _) fun _ =>
     ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ =>
     ReadsWithin.bind (mulDiv64_readsWithin_empty a b denom) fun q =>
