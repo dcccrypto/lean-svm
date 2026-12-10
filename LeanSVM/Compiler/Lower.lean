@@ -96,6 +96,10 @@ inductive EscSrc where
   /-- A value reachable only by loading through pointers found in value parameter `k`'s memory
       (two or more hops; never the one-hop values themselves). -/
   | deep (k : Nat)
+  /-- Whether value parameter `k` is zero (only control provenance: a nullness test of an exact
+      pointer, see `stackEscapeAnalysis`). Callers map it to nothing when they pass an exact
+      pointer (whose nullness `SolanaM` and sBPF agree on), else to the argument's provenance. -/
+  | nullOf (k : Nat)
   deriving BEq, Hashable, Inhabited, Repr
 
 /-- Escape summary of an outlined helper over its flat value parameters. Bit `i` of every mask
@@ -116,6 +120,8 @@ structure EscSummary where
   srcs       : Array EscSrc := #[]
   /-- Sources flowing to the helper's result (return register or fallible out-slot). -/
   toRet      : Nat := 0
+  /-- Sources the returned status (`ok` / error code) of a fallible helper depends on. -/
+  toStatus   : Nat := 0
   /-- Sources stored into memory not attributable to any source (unknown pointers, return data). -/
   toUnknown  : Nat := 0
   /-- `(x, off?, mask)`: sources in `mask` are stored through a pointer whose provenance is source
@@ -129,6 +135,9 @@ structure EscSummary where
   /-- `(k, lo, hi)`: on every return path the helper's result is value parameter `k` plus a byte
       offset in `[lo, hi]` (keeps caller-buffer pointers bounded across calls). -/
   retPtr     : Option (Nat × Int × Int) := none
+  /-- Sources the byte OFFSET of the `retPtr` result from its base parameter depends on (index
+      provenance, lean-svm#48): a caller roots the result at that argument plus these. -/
+  retIx      : Nat := 0
   /-- The helper (or a callee) runs a descriptor syscall (`isDescriptorSyscall`), which may read
       any buffer reachable from its arguments (`uninitZeroWords`). -/
   deepReads  : Bool := false
@@ -1844,8 +1853,10 @@ its neighbours): per exact `r10`-relative 8-byte word, plus one frame-wide set f
 unknown offsets; parameter memory per parameter, plus unattributable memory.
 `sol_memcpy_`/`sol_memset_` copy/store contents, `sol_set_return_data` /
 `sol_get_return_data` go through unattributable memory, and calls to outlined helpers apply their
-`EscSummary` (worst case while still in progress, e.g. mutual recursion). The helper is rejected
-iff one of its own frame pointers may reach its result or any memory outside its frame. -/
+`EscSummary` (worst case while still in progress, e.g. mutual recursion). Control provenance
+(`EscAbs.curPc`) covers values rebuilt through branches on a pointer rather than computed from it.
+The helper is rejected iff one of its own frame pointers may reach its result or any memory
+outside its frame. -/
 
 /-- Signed view of a 64-bit constant (pointer offsets are small signed integers). -/
 private def u64ToSigned (c : UInt64) : Int :=
@@ -2343,6 +2354,19 @@ private structure EscAbs where
   layoutIssues : Array String := #[]
   /-- Auto-outlined callee whose access summary caused the (first) frame-access failure. -/
   culprit    : Option Name := none
+  /-- Control provenance of the block being analyzed (lean-svm#48 control-flow laundering): the
+      sources of every branch condition from which the block is reachable. Every value defined,
+      stored, or returned there may depend on them (`if p &&& bit != 0 then acc ||| bit else acc`
+      rebuilds `p` with no data flow). Any point where such a value is observable is itself
+      reachable from the branch, so every store, return, and fallible result there carries it;
+      values merged there (block parameters, multiply-defined registers) carry its frame part
+      (a single-definition register is a function of its operands). -/
+  curPc      : Nat := 0
+  /-- Non-frame control provenance of stores to unattributable memory: exported in `toUnknown`
+      only (see `store`). -/
+  pcUnknown  : Nat := 0
+  /-- Sources of every returned register (the status of a fallible helper). -/
+  statusMask : Nat := 0
 
 namespace EscAbs
 
@@ -2363,7 +2387,7 @@ private def paramFamily (st : EscAbs) (k : Nat) : Nat := Id.run do
   for i in [0:st.srcs.size] do
     match st.srcs[i]! with
     | .param k' | .slot k' _ | .reach1 k' | .deep k' => if k' == k then r := r ||| (1 <<< i)
-    | .frame _ => pure ()
+    | .frame _ | .nullOf _ => pure ()
   return r
 
 private def mask (st : EscAbs) (v : VReg) : Nat := st.vmask.getD v 0
@@ -2489,17 +2513,30 @@ private def load (st : EscAbs) (b : Nat) (localOff? : Option Int) (paramOff? : O
     `toUnknown`) for the caller to re-check. -/
 private def store (st : EscAbs) (b : Nat) (localOff? : Option Int) (paramOff? : Option (Nat × Int))
     (n? : Option Nat) (m : Nat) (what : String) : EscAbs := Id.run do
-  if m == 0 then return st
+  -- Control provenance (`curPc`) goes with every store. Memory this analysis reads back (frame
+  -- words, `viaParam`, `unknownSt`) gets only its frame part: any later read in this function is
+  -- itself under `curPc` (it is monotone along CFG paths), and keeping parameter sources out
+  -- keeps pointers loaded there attributable. The exported channels (`toMem`, `toUnknown`) get
+  -- all of it, for the caller to re-map.
+  let mIn := m ||| (st.curPc &&& st.frameBits)
+  let pcOut := natAndNot st.curPc st.frameBits
+  let m := m ||| st.curPc
+  -- A store of nothing still records WHERE it writes (`toMem`, below): a caller adds the index
+  -- provenance of the argument it passed (lean-svm#48: a constant written at `t + f(x)`).
+  if m == 0 && st.frameOnly b then return st
   let mut st := st
   let frameOnlyBase := st.frameOnly b
   if b == 0 && st.deferUnk then return st
   if !frameOnlyBase && st.hasFrame m then st := st.fail what
   let addAny (st : EscAbs) : EscAbs :=
-    if st.localAny ||| m == st.localAny then st else { st with localAny := st.localAny ||| m, changed := true }
+    if st.localAny ||| mIn == st.localAny then st else { st with localAny := st.localAny ||| mIn, changed := true }
   let src := natAndNot m st.frameBits
+  let srcIn := natAndNot mIn st.frameBits
   let relay (st : EscAbs) : EscAbs :=
-    if st.unknownSt ||| src == st.unknownSt then st
-    else { st with unknownSt := st.unknownSt ||| src, changed := true }
+    let st := if st.pcUnknown ||| pcOut == st.pcUnknown then st
+      else { st with pcUnknown := st.pcUnknown ||| pcOut, changed := true }
+    if st.unknownSt ||| srcIn == st.unknownSt then st
+    else { st with unknownSt := st.unknownSt ||| srcIn, changed := true }
   -- Exact in-frame target words (`none`: unknown offset/length, or not inside the frame).
   let exactWords? : Option (List Int) := do
     let off ← localOff?
@@ -2509,7 +2546,7 @@ private def store (st : EscAbs) (b : Nat) (localOff? : Option Int) (paramOff? : 
     match exactWords? with
     | some ws =>
       for w in ws do
-        let (ws', c) := orInto st.words w m
+        let (ws', c) := orInto st.words w mIn
         st := { st with words := ws', changed := st.changed || c }
     | none =>
       if st.hasFrame m then st := st.fail what
@@ -2522,7 +2559,7 @@ private def store (st : EscAbs) (b : Nat) (localOff? : Option Int) (paramOff? : 
   for k in [0:st.nVals] do
     if b &&& st.paramFamily k != 0 then
       let old := st.viaParam[k]!
-      if old ||| m != old then st := { st with viaParam := st.viaParam.set! k (old ||| m), changed := true }
+      if old ||| mIn != old then st := { st with viaParam := st.viaParam.set! k (old ||| mIn), changed := true }
   -- Attribute the store to every (non-frame) source of the pointer; callers re-map it.
   for i in [0:st.srcs.size] do
     if b &&& (1 <<< i) != 0 then
@@ -2534,11 +2571,9 @@ private def store (st : EscAbs) (b : Nat) (localOff? : Option Int) (paramOff? : 
       | .frame _ => pure ()
       | _ =>
         let old := st.toMem.getD (i, off?) 0
-        if old ||| src != old then
+        if old ||| src != old || !st.toMem.contains (i, off?) then
           st := { st with toMem := st.toMem.insert (i, off?) (old ||| src), changed := true }
-  if b == 0 && !st.deferUnk then
-    if st.unknownSt ||| src != st.unknownSt then
-      st := { st with unknownSt := st.unknownSt ||| src, changed := true }
+  if b == 0 && !st.deferUnk then st := relay st
   return st
 
 /-- An access at statically unknown offsets through a pointer with provenance `b`: fails if it may
@@ -2935,6 +2970,106 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
   let directFrame := computeDirectFrame f allocExt summaries soff retLoadCall
   -- Result sources of each fallible call, keyed by the call's (unique) result register.
   let mut callRet : Std.HashMap VReg Nat := {}
+  -- Control provenance per block (`EscAbs.curPc`): sources of every branch condition the block
+  -- is reachable from (a conservative superset of control dependence).
+  let mut pcOf : Std.HashMap BlockId Nat := {}
+  let multiDef : Std.HashSet VReg := Id.run do
+    let mut seen : Std.HashSet VReg := f.params.foldl (·.insert ·) {}
+    let mut multi : Std.HashSet VReg := {}
+    for blk in f.blocks do
+      for p in blk.params do
+        if seen.contains p then multi := multi.insert p else seen := seen.insert p
+      for s in blk.stmts do
+        if let some d := s.defReg? then
+          if seen.contains d then multi := multi.insert d else seen := seen.insert d
+    return multi
+  -- Exact pointers: an address inside this frame (`[]`), a value parameter itself (`[k]`), or a
+  -- block parameter whose every incoming value is one (or the parameter itself): the value
+  -- parameters it may equal. `a == 0` / `a != 0` on one only tests nullness: an own-frame
+  -- address is non-null in SolanaM and sBPF alike, and a parameter's nullness is `.nullOf k`,
+  -- which the caller resolves against the argument it passes.
+  let exactPtr : Std.HashMap VReg (Array Nat) := Id.run do
+    let mut r : Std.HashMap VReg (Array Nat) := {}
+    for (v, o) in poff.toList do if o.2 == 0 then r := r.insert v #[o.1]
+    for (v, o) in soff.toList do if -frameSize ≤ o && o < 0 then r := r.insert v #[]
+    let mut incoming : Std.HashMap VReg (Array VReg) := {}
+    for blk in f.blocks do
+      for (tgt, args) in termEdges blk.term do
+        if let some ps := blkParams.get? tgt then
+          for i in [0:ps.size] do
+            incoming := incoming.insert ps[i]! ((incoming.getD ps[i]! #[]).push (args.getD i ps[i]!))
+    for _ in [0:8] do
+      for (p, srcs) in incoming.toList do
+        if !r.contains p && !multiDef.contains p && srcs.all (fun a => a == p || r.contains a) then
+          r := r.insert p (srcs.foldl (fun acc a => acc ++ (r.getD a #[]).filter (!acc.contains ·)) #[])
+    return r
+  let nullMask (st : EscAbs) (ks : Array Nat) : EscAbs × Nat :=
+    ks.foldl (init := (st, 0)) fun (st, m) k =>
+      let (st', nb) := st.bitOf (.nullOf k)
+      (st', m ||| nb)
+  let cmpMask (st : EscAbs) (op : CmpOp) (a b : VReg) : EscAbs × Nat :=
+    let nullOf? : Option (Array Nat) :=
+      if op != .eq && op != .ne then none
+      else if cst.get? b == some 0 then exactPtr.get? a
+      else if cst.get? a == some 0 then exactPtr.get? b
+      else none
+    match nullOf? with
+    | some ks => nullMask st ks
+    | none => (st, st.mask a ||| st.mask b)
+  -- Address provenance (lean-svm#48, implicit laundering): WHICH byte a load or store at a
+  -- dynamic address hits depends on the address's value, so `t[(x >>> s) &&& 1]` rebuilds `x`
+  -- with no data flow from memory. Single-definition registers built by `mov`/`add`/`sub` from a
+  -- `stackAddr`, a value parameter or a `retPtr` call result are `rooted`: for them `ix` holds
+  -- only the provenance of what was added to the pointer operand (a non-pointer operand
+  -- contributes its whole provenance), which is sound because the base itself is the same buffer
+  -- in SolanaM and sBPF. Any other address contributes its whole provenance (`ixOf`).
+  -- Covered channels: data flow, branch conditions (control provenance), and the address of a
+  -- load, store or syscall argument (here). Not covered: syscall OUTPUTS computed from a stored
+  -- frame pointer (e.g. `sol_memcmp_`/hashes over its bytes).
+  let ptrFact (v : VReg) : Bool := match facts.get? v with | some (.ptr ..) => true | _ => false
+  -- A helper result that is argument `k` plus a bounded offset (`EscSummary.retPtr`) is rooted
+  -- like that argument; the offset's sources (`EscSummary.retIx`) are added at the call.
+  let exactRetArg (lbl : String) (args : Array VReg) (fallible : Bool) : Option VReg := do
+    let sm ← summaries.get? lbl
+    let (k, lo, hi) ← sm.retPtr
+    let directCnt := if sm.usesPack then min sm.numVals 4 else sm.numVals
+    if sm.final && sm.fallible == fallible && lo ≤ hi && k < directCnt then args[k]? else none
+  let callArgsOf : Std.HashMap VReg (String × Array VReg) := f.blocks.foldl (init := {}) fun m b =>
+    b.stmts.foldl (init := m) fun m s => match s with
+      | .call (some r) lbl args => m.insert r (lbl, args)
+      | _ => m
+  let ixSrc : Std.HashMap VReg VReg := Id.run do
+    let mut r : Std.HashMap VReg VReg := {}
+    for blk in f.blocks do
+      for s in blk.stmts do
+        match s with
+        | .call (some d) lbl args =>
+          if let some a := exactRetArg lbl args false then r := r.insert d a
+        | .loadStack _ d _ =>
+          if let some c := retLoadCall.get? d then
+            if let some (lbl, args) := callArgsOf.get? c then
+              if let some a := exactRetArg lbl args true then r := r.insert d a
+        | _ => pure ()
+    return r
+  let rooted : Std.HashSet VReg := Id.run do
+    let mut r : Std.HashSet VReg := {}
+    for (d, _) in ixSrc.toList do if !multiDef.contains d then r := r.insert d
+    for v in valRegs do if !multiDef.contains v then r := r.insert v
+    for blk in f.blocks do
+      for p in blk.params do
+        if !multiDef.contains p && ptrFact p then r := r.insert p
+      for s in blk.stmts do
+        match s with
+        | .stackAddr d _ | .mov d _ | .binOp .add64 d _ _ | .binOp .sub64 d _ _
+        | .binImm .add64 d _ _ | .binImm .sub64 d _ _ =>
+          if !multiDef.contains d then r := r.insert d
+        | _ => pure ()
+    return r
+  let mut ix : Std.HashMap VReg Nat := {}
+  -- Index provenance of every returned pointer (`EscSummary.retIx`), and of fallible calls'
+  -- results (by call register) for the `loadStack` that reads them.
+  let mut retIx : Nat := 0
+  let mut callRetIx : Std.HashMap VReg Nat := {}
   let mut iter := 0
   st := { st with changed := true }
   while (st.changed || st.deferUnk) && iter < 10000 do
@@ -2944,12 +3079,55 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     st := { st with changed := false }
     iter := iter + 1
     for blk in f.blocks do
+      st := { st with curPc := pcOf.getD blk.id 0 }
+      -- Values merged under a branch on an own frame pointer are frame-derived. (Parameter
+      -- sources of `curPc` reach the summary through every store and return instead, keeping
+      -- merged pointers attributable.)
+      let pcFrame := st.curPc &&& st.frameBits
+      for p in blk.params do st := st.join p pcFrame
       -- Value last stored (in this block) at each `r10`-relative word: arg-pack slots of calls.
       let mut lastStackStore : Std.HashMap Int VReg := {}
       for s in blk.stmts do
+        let ixOf (v : VReg) : Nat := if rooted.contains v then ix.getD v 0 else st.mask v
+        let setIx (ix : Std.HashMap VReg Nat) (d : VReg) (m : Nat) : Std.HashMap VReg Nat × Bool :=
+          let old := ix.getD d 0
+          if old ||| m == old then (ix, false) else (ix.insert d (old ||| m), true)
+        -- Index provenance of a rooted definition.
+        if let some d := s.defReg? then
+          if rooted.contains d then
+            let m : Nat := match s with
+              | .mov _ a => ixOf a
+              | .binImm _ _ a _ => ixOf a
+              | .binOp .add64 _ a b =>
+                if ptrFact a && !ptrFact b then ixOf a ||| st.mask b
+                else if ptrFact b && !ptrFact a then ixOf b ||| st.mask a
+                else st.mask a ||| st.mask b
+              | .binOp _ _ a b =>
+                if ptrFact a && !ptrFact b then ixOf a ||| st.mask b else st.mask a ||| st.mask b
+              | _ => match ixSrc.get? d with
+                | some a => ixOf a
+                | none => 0
+            let (ix', c) := setIx ix d m
+            ix := ix'
+            if c then st := { st with changed := true }
+        -- Re-read after the update above.
+        let ixOf (v : VReg) : Nat := if rooted.contains v then ix.getD v 0 else st.mask v
+        -- Under control provenance, whether a call or syscall writes memory reached through a
+        -- (non-own-frame) argument depends on it.
+        if st.curPc != 0 then
+          match s with
+          | .call _ _ args | .syscall _ _ args =>
+            for v in args do
+              if st.mask v != 0 && !st.frameOnly (st.mask v) then
+                st := st.store (st.mask v) (soff.get? v) (pOffOf v 0) none 0
+                  "writes memory under a branch on a stackAlloc-derived pointer (control-flow laundering)"
+          | _ => pure ()
         match s with
         | .mov d src => st := st.join d (st.mask src)
         | .binOp _ d a b => st := st.join d (st.mask a ||| st.mask b)
+        | .cmp op d a b =>
+          let (st', m) := cmpMask st op a b
+          st := st'.join d m
         | .binImm _ d l _ => st := st.join d (st.mask l)
         | .neg64 d src => st := st.join d (st.mask src)
         | .stackAddr d _ =>
@@ -2961,10 +3139,17 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
               (some (memSizeBytes' sz)) whyAcc (direct := directFrame.contains base)
             let (st', m) := st.load (st.mask base) ((soff.get? base).map (· + off.toInt))
               (pOffOf base off.toInt) (some (memSizeBytes' sz))
-            st := st'.join d m
+            st := st'.join d (m ||| ixOf base)
         | .loadStack sz d off =>
           match retLoadCall.get? d with
-          | some r => st := st.join d (callRet.getD r 0)
+          | some r =>
+            st := st.join d (callRet.getD r 0)
+            if rooted.contains d then
+              let old := ix.getD d 0
+              let m := callRetIx.getD r 0
+              if old ||| m != old then
+                ix := ix.insert d (old ||| m)
+                st := { st with changed := true }
           | none =>
             -- Compiler-internal slots (fallible results, arg packs): exact words only.
             let m := match escWordRange off.toInt (memSizeBytes' sz) with
@@ -2979,32 +3164,56 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
           match escWordRange off.toInt (memSizeBytes' sz) with
           | some ws =>
             for w in ws do
-              let (ws', c) := EscAbs.orInto st.words w (st.mask v)
+              let (ws', c) := EscAbs.orInto st.words w (st.mask v ||| pcFrame)
               st := { st with words := ws', changed := st.changed || c }
           | none => pure ()
+        | .storeStackImm sz off _ =>
+          if pcFrame != 0 then
+            match escWordRange off.toInt (memSizeBytes' sz) with
+            | some ws =>
+              for w in ws do
+                let (ws', c) := EscAbs.orInto st.words w pcFrame
+                st := { st with words := ws', changed := st.changed || c }
+            | none => pure ()
         | .store sz base off v =>
           let isOut := match outPtr? with
             | some (outReg, outOff) => base == outReg && off == outOff
             | none => false
           if isOut then
-            let m := st.mask v
+            let m := st.mask v ||| st.curPc
             if st.hasFrame m then
-              st := st.fail "returns a stackAlloc-derived pointer through its fallible result slot"
+              st := st.fail (if st.hasFrame (st.mask v) then
+                "returns a stackAlloc-derived pointer (or a value computed from one or from an address derived from one) through its fallible result slot"
+                else "returns a value through its fallible result slot under a branch on a stackAlloc-derived pointer (control-flow laundering)")
+            retIx := retIx ||| ixOf v ||| st.curPc
             if st.retMask ||| m != st.retMask then st := { st with retMask := st.retMask ||| m, changed := true }
           else
             if st.hasFrame (st.mask v) || directFrame.contains v then
               st := st.access (st.mask v) (facts.get? v) allocExt 0 (some 1) whyAcc
                 (direct := directFrame.contains v)
             st := st.store (st.mask base) ((soff.get? base).map (· + off.toInt)) (pOffOf base off.toInt)
-              (some (memSizeBytes' sz)) (st.mask v)
+              (some (memSizeBytes' sz)) (st.mask v ||| ixOf base)
               "stores a stackAlloc-derived pointer into memory outside its own frame"
             st := st.access (st.mask base) (facts.get? base) allocExt off.toInt
               (some (memSizeBytes' sz)) whyAcc (direct := directFrame.contains base)
         | .storeImm sz base off _ =>
           st := st.access (st.mask base) (facts.get? base) allocExt off.toInt
             (some (memSizeBytes' sz)) whyAcc (direct := directFrame.contains base)
-        | .syscall _ sym args =>
+          st := st.store (st.mask base) ((soff.get? base).map (· + off.toInt)) (pOffOf base off.toInt)
+            (some (memSizeBytes' sz)) (ixOf base)
+            "writes memory at an address derived from a stackAlloc-derived pointer"
+        | .syscall d? sym args =>
           let a (i : Nat) : VReg := args.getD i 0
+          -- What a syscall reads or writes depends on its addresses' indices and its scalar
+          -- arguments (lengths, ...): every memory its arguments reach is written with them, and its
+          -- result register carries them.
+          let ixAll := args.foldl (fun acc v => acc ||| ixOf v) 0
+          if ixAll != 0 && !(sym == "sol_log_" || sym == "sol_log_64_" || sym == "sol_log_compute_units_") then
+            for v in args do
+              if st.mask v != 0 then
+                st := st.store (st.mask v) (soff.get? v) (pOffOf v 0) none ixAll
+                  s!"passes an address or length derived from a stackAlloc-derived pointer to `{sym}`"
+            if let some d := d? then st := st.join d ixAll
           -- Frame-access check of every directly passed buffer (`(arg, byte length?)`).
           let lenOf (j mul : Nat) : Option (Nat × Nat) :=
             match facts.get? (a j) with
@@ -3140,6 +3349,15 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
               | .reach1 k => srcMap := srcMap.push (hop1.getD k 0)
               | .deep k => srcMap := srcMap.push (deeper.getD k 0)
               | .frame _ => srcMap := srcMap.push 0
+              | .nullOf k =>
+                -- Nullness of an exact caller pointer is our own `.nullOf` (or nothing for one of
+                -- our frame addresses); of anything else, the argument's provenance.
+                match (if k < directCnt then exactPtr.get? (args.getD k 0) else none) with
+                | some js =>
+                  let (st', m) := nullMask st js
+                  st := st'
+                  srcMap := srcMap.push m
+                | none => srcMap := srcMap.push (valMask.getD k 0)
               | .slot k o =>
                 let a := args.getD k 0
                 let vm := valMask.getD k 0
@@ -3163,8 +3381,22 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                 if m &&& (1 <<< i) != 0 then r := r ||| srcMap[i]!
               return r
             let worst := (List.range sm.numVals).foldl (fun acc k => acc ||| valMask[k]! ||| reach[k]!) 0
-            let retM := if sm.final then mapSrc sm.toRet else worst
-            let unkM := if sm.final then mapSrc sm.toUnknown else worst
+            -- Index provenance (`ixOf`) of the arguments: whatever the callee reads through
+            -- argument `k` (or writes through it) also depends on it.
+            let ixArg (k : Nat) : Nat := if k < directCnt then ixOf (args.getD k 0) else valMask.getD k 0
+            let paramOfSrc (i : Nat) : Option Nat := match sm.srcs[i]? with
+              | some (.param k) | some (.slot k _) | some (.reach1 k) | some (.deep k) => some k
+              | _ => none
+            let ixFor (m : Nat) : Nat := Id.run do
+              let mut r := 0
+              for i in [0:sm.srcs.size] do
+                if m &&& (1 <<< i) != 0 then
+                  match sm.srcs[i]? with
+                  | some (.slot k _) | some (.reach1 k) | some (.deep k) => r := r ||| ixArg k
+                  | _ => pure ()
+              return r
+            let retM := if sm.final then mapSrc sm.toRet ||| ixFor sm.toRet else worst
+            let unkM := if sm.final then mapSrc sm.toUnknown ||| ixFor sm.toUnknown else worst
             st := st.store 0 none none none unkM
               s!"passes a stackAlloc-derived pointer to outlined helper `{lbl}` that may store it into unknown memory"
             -- Frame-access check of the callee's accesses through the caller's arguments.
@@ -3221,12 +3453,12 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                         if st.hasFrame (st.mask ak) || directFrame.contains ak then
                           st := st.access (st.mask ak) (facts.get? ak) allocExt 0 (some 1) whyAcc
                             (direct := directFrame.contains ak)
-                let mm := mapSrc m
+                let mm := mapSrc m ||| ixFor m ||| ((paramOfSrc x).map ixArg).getD 0
                 let baseM := srcMap.getD x 0
                 -- Exact offsets are only recorded for stores through a value parameter itself.
                 let j := match sm.srcs[x]? with | some (.param j) => j | _ => sm.numVals
                 let whyMem := s!"passes a stackAlloc-derived pointer to outlined helper `{lbl}` " ++
-                  "that stores it outside the caller frame"
+                  "that stores it, or writes at an address derived from it, outside the caller frame"
                 if j ≥ sm.numVals then
                   st := st.store baseM none none none mm whyMem
                 else
@@ -3242,12 +3474,28 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                     let o ← off?
                     pure (k, b + o)
                   st := st.store baseM lOff? pOff? (if off?.isSome then some 8 else none) mm whyMem
+            -- A pointer result (`retPtr`) is rooted at its argument; add the offset's sources.
+            if sm.final && sm.retPtr.isSome then
+              if let some r := d? then
+                let m := mapSrc sm.retIx ||| ixFor sm.retIx
+                if sm.fallible then
+                  let old := callRetIx.getD r 0
+                  if old ||| m != old then
+                    callRetIx := callRetIx.insert r (old ||| m)
+                    st := { st with changed := true }
+                else if rooted.contains r then
+                  let old := ix.getD r 0
+                  if old ||| m != old then
+                    ix := ix.insert r (old ||| m)
+                    st := { st with changed := true }
             if sm.fallible then
               if let some r := d? then
                 let old := callRet.getD r 0
                 if old ||| retM != old then
                   callRet := callRet.insert r (old ||| retM)
                   st := { st with changed := true }
+                -- Its status (ok / which error) may depend on control provenance in the callee.
+                st := st.join r (if sm.final then mapSrc sm.toStatus ||| ixFor sm.toStatus else worst)
               if sm.usesPack then
                 match packBase? with
                 | some pb =>
@@ -3267,18 +3515,49 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
             else if let some d := d? then
               st := st.join d retM
         | _ => pure ()
+        if let some d := s.defReg? then
+          if multiDef.contains d then st := st.join d pcFrame
       -- Block-parameter (phi) edges.
       for (tgt, args) in termEdges blk.term do
         if let some ps := blkParams.get? tgt then
           for i in [0:min ps.size args.size] do
             st := st.join ps[i]! (st.mask args[i]!)
+            if rooted.contains ps[i]! then
+              let a := args[i]!
+              let m := if rooted.contains a then ix.getD a 0 else st.mask a
+              let old := ix.getD ps[i]! 0
+              if old ||| m != old then
+                ix := ix.insert ps[i]! (old ||| m)
+                st := { st with changed := true }
+      -- Control provenance flows to every successor, plus the branch condition's sources.
+      let (st', condM) : EscAbs × Nat := match blk.term with
+        | .br c .. => (st, st.mask c)
+        | .brCmp op a b .. => cmpMask st op a b
+        | .brCmpImm op a imm .. =>
+          match (if (op == .eq || op == .ne) && imm == 0 then exactPtr.get? a else none) with
+          | some ks => nullMask st ks
+          | none => (st, st.mask a)
+        | _ => (st, 0)
+      st := st'
+      for (tgt, _) in termEdges blk.term do
+        let old := pcOf.getD tgt 0
+        let new := old ||| st.curPc ||| condM
+        if new != old then
+          pcOf := pcOf.insert tgt new
+          st := { st with changed := true }
       match blk.term with
       | .ret rv =>
-        let m := st.mask rv
+        let m := st.mask rv ||| st.curPc
         if st.hasFrame m then
-          st := st.fail "returns a stackAlloc-derived pointer"
+          st := st.fail (if st.hasFrame (st.mask rv) then
+            "returns a stackAlloc-derived pointer (or a value computed from one or from an address derived from one)"
+            else "returns a value under a branch on a stackAlloc-derived pointer (control-flow laundering)")
+        retIx := retIx ||| (if rooted.contains rv then ix.getD rv 0 else st.mask rv) ||| st.curPc
         if st.retMask ||| m != st.retMask then st := { st with retMask := st.retMask ||| m, changed := true }
+        if st.statusMask ||| m != st.statusMask then
+          st := { st with statusMask := st.statusMask ||| m, changed := true }
       | _ => pure ()
+  st := { st with curPc := 0 }
   if st.changed || st.deferUnk then
     st := st.failLayout "stack-escape analysis did not converge (stackAlloc-derived pointer provenance unknown)"
       (definite := true)
@@ -3309,10 +3588,12 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     reads := init.reads
     mustWrites := init.mustWrites
     retPtr
+    retIx := clear retIx
     final := true
     srcs := st.srcs
     toRet := clear st.retMask
-    toUnknown := clear st.unknownSt
+    toStatus := clear st.statusMask
+    toUnknown := clear (st.unknownSt ||| st.pcUnknown)
     toMem := st.toMem.fold (fun acc (x, off?) m => acc.push (x, off?, clear m)) #[]
     accesses := st.acc.fold (fun acc x r => acc.push (x, r)) #[] }
   let escape? := if layoutOnly && !st.layoutIssues.isEmpty then

@@ -31,7 +31,15 @@
      R63) Descriptor slice pointers stored into frame buffers must stay inside their `stackAlloc`
      buffer (`probeDescHash`), entry `memcpy`/`memmove` checks full length (`probeFarHi`), and
      entry dynamic-offset `stackAlloc` accesses force auto-outlined callees inline or reject
-     `@[noinline]` callees (`probeDeadRead`, `probeDeadStore`, `ctrlDeadReadAutoInline`).
+     `@[noinline]` callees (`probeDeadRead`, `probeDeadStore`, `ctrlDeadReadAutoInline`). (J, open
+     item 2) A frame pointer rebuilt bit by bit through branches, with no data flow
+     (`probeCfLeak`, `probeCfLeakMul`, through memory `probeCfLeakMem`, through a callee's
+     nullness test `probeCfLeakNull`), or through the ADDRESS of a load/store
+     (`probeTblLeak1`, `probeWrLeak1`, `probeTblLeak8`, `probeWrLeak8`, `probeTblLeakArg`), including
+     a callee writing a constant there (`probeWrLeakArgImm`, `probeWrLeakArgSet`, `probeWrLeakArgIx`),
+     and ranged pointer results of helpers (`probeChainLeak`, `probeCallerWr`);
+     controls `ctrlCfScalarBranch`, `ctrlCfNullChecks`, `ctrlCfFallibleSlice`, `ctrlDynIndexArray`,
+     `ctrlReadField`, `ctrlLookupScalar`.
   3. [LOW-MEDIUM] Silent deletion of `.err` recovery branches on trapping hardware syscalls
      (`probeSysShaCatch`, `probeSysGetClockCatch`, `probeSysMemcpyCatch`, `probeHelperCatch`,
      `probeArgCatch`), also behind an identity `SvmStep` wrapper (Grok R45 F2: `probeLaunder`,
@@ -894,6 +902,429 @@ def ctrlDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
   let v ← loadU64 (b + off) 0
   if v == 99 then SolanaM.fail 77 else pure ()
 
+/-! ### 2J. Control-flow laundering of a frame pointer (lean-svm#48 open item 2)
+
+A helper rebuilds its own frame pointer bit by bit through BRANCHES (no data flow from the
+pointer to the result), returns it, and the caller reads it after another helper reused that
+sBPF frame slot. The branch condition's provenance must reach every value it controls. -/
+
+def cfRebuild (p : UInt64) : Nat → UInt64 → UInt64 → UInt64
+  | 0, _, acc => acc
+  | n + 1, bit, acc =>
+    if p &&& bit != 0 then cfRebuild p n (bit <<< 1) (acc ||| bit) else cfRebuild p n (bit <<< 1) acc
+
+@[noinline] def cfLeak (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  pure (cfRebuild x 64 1 0)
+
+@[noinline] def cfClobber (c : UInt64) : SolanaM UInt64 := do
+  let y ← stackAlloc 8
+  storeU64 y 0 c
+  loadU64 y 0
+
+def probeCfLeak (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfLeak 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- Same, with the bit selected as a 0/1 value multiplied in (compare-to-value laundering). -/
+def cfRebuildMul (p : UInt64) : Nat → UInt64 → UInt64 → UInt64
+  | 0, _, acc => acc
+  | n + 1, bit, acc =>
+    cfRebuildMul p n (bit <<< 1) (acc ||| (if p &&& bit != 0 then (1 : UInt64) else 0) * bit)
+
+@[noinline] def cfLeakMul (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  pure (cfRebuildMul x 64 1 0)
+
+def probeCfLeakMul (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfLeakMul 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- Through memory: a callee stores a CONSTANT flag under a branch on the caller's pointer. -/
+@[noinline] def cfBitFlag (p out : Ptr) (bit : UInt64) : SolanaM Unit :=
+  if p &&& bit != 0 then storeU64 out 0 1 else storeU64 out 0 0
+
+def cfRebuildMem (p out : Ptr) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, bit, acc => do
+    cfBitFlag p out bit
+    let f ← loadU64 out 0
+    cfRebuildMem p out n (bit <<< 1) (acc ||| f * bit)
+
+@[noinline] def cfLeakMem (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let o ← stackAlloc 8
+  cfRebuildMem x o 64 1 0
+
+def probeCfLeakMem (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfLeakMem 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- Through a callee's NULLNESS test of a value that is not an exact pointer (`p &&& bit`): the
+    nullness exemption must not apply to it. -/
+@[noinline] def cfNonZero (x : UInt64) : UInt64 := if x == 0 then 0 else 1
+
+def cfRebuildNull (p : UInt64) : Nat → UInt64 → UInt64 → UInt64
+  | 0, _, acc => acc
+  | n + 1, bit, acc => cfRebuildNull p n (bit <<< 1) (acc ||| cfNonZero (p &&& bit) * bit)
+
+@[noinline] def cfLeakNull (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  pure (cfRebuildNull x 64 1 0)
+
+def probeCfLeakNull (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfLeakNull 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-! Implicit (address-dependent) laundering: WHICH byte a load/store hits depends on an index
+derived from the frame pointer, with no branch and no data flow from memory (reviewer probes on
+9f49421). -/
+
+def cfTblLook1 (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    let b ← loadU8 t ((p >>> s) &&& 1)
+    cfTblLook1 t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfTblLeak1 (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  storeU64 t 0 0x0100
+  cfTblLook1 t x 64 0 0
+
+def probeTblLeak1 (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfTblLeak1 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+def cfWr1 (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    storeU16 t 0 0
+    storeU8 t ((p >>> s) &&& 1) 1
+    let b ← loadU8 t 1
+    cfWr1 t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfWrLeak1 (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  cfWr1 t x 64 0 0
+
+def probeWrLeak1 (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfWrLeak1 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- 8-bit index variants: an identity byte table read at `t[(x >>> s) &&& 0xff]`, and a mark
+    written at `t[(x >>> s) &&& 0xff]` then scanned for. -/
+def cfIdWord (j : UInt64) : UInt64 :=
+  let b := 8 * j
+  b ||| ((b+1) <<< 8) ||| ((b+2) <<< 16) ||| ((b+3) <<< 24) ||| ((b+4) <<< 32) |||
+    ((b+5) <<< 40) ||| ((b+6) <<< 48) ||| ((b+7) <<< 56)
+
+def cfFillId (t : Ptr) : Nat → UInt64 → SolanaM Unit
+  | 0, _ => pure ()
+  | n + 1, j => do
+    storeU64 t (8 * j) (cfIdWord j)
+    cfFillId t n (j + 1)
+
+def cfTblLook8 (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    let b ← loadU8 t ((p >>> s) &&& 0xff)
+    cfTblLook8 t p n (s + 8) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfTblLeak8 (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 256
+  cfFillId t 32 0
+  cfTblLook8 t x 8 0 0
+
+def probeTblLeak8 (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfTblLeak8 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+def cfFill0 (t : Ptr) : Nat → UInt64 → SolanaM Unit
+  | 0, _ => pure ()
+  | n + 1, j => do storeU64 t (8 * j) 0; cfFill0 t n (j + 1)
+
+def cfScan (t : Ptr) : Nat → UInt64 → SolanaM UInt64
+  | 0, _ => pure 0
+  | n + 1, i => do
+    let b ← loadU8 t i
+    if b == 1 then pure i else cfScan t n (i + 1)
+
+def cfMark8 (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    cfFill0 t 32 0
+    storeU8 t ((p >>> s) &&& 0xff) 1
+    let i ← cfScan t 256 0
+    cfMark8 t p n (s + 8) (acc ||| (i <<< s))
+
+@[noinline] def cfWrLeak8 (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 256
+  cfMark8 t x 8 0 0
+
+def probeWrLeak8 (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfWrLeak8 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- The indexed address passed to a callee that dereferences it (caller-side index provenance). -/
+@[noinline] def cfRdByte (q : Ptr) : SolanaM UInt8 := loadU8 q 0
+
+def cfTblLookArg (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    let b ← cfRdByte (t + ((p >>> s) &&& 1))
+    cfTblLookArg t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfTblLeakArg (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  storeU64 t 0 0x0100
+  cfTblLookArg t x 64 0 0
+
+def probeTblLeakArg (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfTblLeakArg 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- A callee writes a CONSTANT at an address derived from the frame pointer (`storeU8`,
+    `memset`, or base + index arguments): which byte it marks still rebuilds the pointer. -/
+@[noinline] def cfMarkImm (q : Ptr) : SolanaM Unit := storeU8 q 0 1
+@[noinline] def cfMarkSet (q : Ptr) : SolanaM Unit := memset q 1 1
+@[noinline] def cfMarkAt (t : Ptr) (i : UInt64) : SolanaM Unit := storeU8 (t + i) 0 1
+
+def cfWrArgImm (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    storeU16 t 0 0
+    cfMarkImm (t + ((p >>> s) &&& 1))
+    let b ← loadU8 t 1
+    cfWrArgImm t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+def cfWrArgSet (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    storeU16 t 0 0
+    cfMarkSet (t + ((p >>> s) &&& 1))
+    let b ← loadU8 t 1
+    cfWrArgSet t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+def cfWrArgIx (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    storeU16 t 0 0
+    cfMarkAt t ((p >>> s) &&& 1)
+    let b ← loadU8 t 1
+    cfWrArgIx t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfWrLeakArgImm (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  cfWrArgImm t x 64 0 0
+
+@[noinline] def cfWrLeakArgSet (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  cfWrArgSet t x 64 0 0
+
+@[noinline] def cfWrLeakArgIx (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  cfWrArgIx t x 64 0 0
+
+def probeWrLeakArgImm (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfWrLeakArgImm 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+def probeWrLeakArgSet (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfWrLeakArgSet 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+def probeWrLeakArgIx (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfWrLeakArgIx 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+/-- Ranged `retPtr` results (`EscSummary.retIx`): a fallible accessor chained through a second
+    one, indexed by the frame pointer; and a constant written into the CALLER's buffer at an
+    offset chosen by the callee's own frame address. -/
+@[noinline] def cfFp1 (p : Ptr) (i : UInt64) : SolanaM Ptr := do
+  if i > 100 then SolanaM.fail 3
+  pure (p + (i &&& 1))
+
+@[noinline] def cfFp2 (p : Ptr) (i : UInt64) : SolanaM Ptr := do
+  let q ← cfFp1 p i
+  if i > 200 then SolanaM.fail 4
+  pure q
+
+def cfChainLook (t : Ptr) (p : UInt64) : Nat → UInt64 → UInt64 → SolanaM UInt64
+  | 0, _, acc => pure acc
+  | n + 1, s, acc => do
+    let q ← cfFp2 t ((p >>> s) &&& 1)
+    let b ← loadU8 q 0
+    cfChainLook t p n (s + 1) (acc ||| (b.toUInt64 <<< s))
+
+@[noinline] def cfChainLeak (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let t ← stackAlloc 8
+  storeU8 t 0 0
+  storeU8 t 1 1
+  cfChainLook t x 64 0 0
+
+def probeChainLeak (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let q ← cfChainLeak 5
+  let _ ← cfClobber (v + 99)
+  let r ← loadU64 q 0
+  if r == 5 then pure () else SolanaM.fail r
+
+@[noinline] def cfCallerWr (t : Ptr) (c : UInt64) : SolanaM Unit := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let q ← cfFp1 t ((x >>> 3) &&& 1)
+  storeU8 q 0 1
+
+def probeCallerWr (input : Ptr) : SolanaM Unit := do
+  let t ← stackAlloc 8
+  storeU16 t 0 0
+  cfCallerWr t 5
+  let b ← loadU8 t 1
+  let _ ← loadU64 input 0
+  SolanaM.fail (b.toUInt64 + 100)
+
+/-- Positive controls: a field accessor returning `p + dynamic offset` (`retPtr` with a range)
+    into the caller's own buffer, and a scalar-indexed table lookup, stay outlined and exact. -/
+@[noinline] def cfFieldPtr (p : Ptr) (i : UInt64) : SolanaM Ptr := pure (p + (i &&& 1) * 8)
+
+@[noinline] def cfReadField (c k : UInt64) : SolanaM UInt64 := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 c
+  storeU64 buf 8 (c + 1)
+  let q ← cfFieldPtr buf k
+  loadU64 q 0
+
+def ctrlReadField (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let r ← cfReadField v v
+  if r == v + (v &&& 1) then pure () else SolanaM.fail 9
+
+@[noinline] def cfLookupScalar (k : UInt64) : SolanaM UInt64 := do
+  let t ← stackAlloc 16
+  storeU64 t 0 10
+  storeU64 t 8 20
+  loadU64 (t + (k &&& 1) * 8) 0
+
+def ctrlLookupScalar (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let r ← cfLookupScalar v
+  if r == 10 + (v &&& 1) * 10 then pure () else SolanaM.fail 9
+
+/-- Positive control: NULL checks of exact stack pointers (own frame, and a caller's buffer
+    passed down) carry no provenance; both helpers must stay outlined and exact. -/
+@[noinline] def cfLoadOrZero (p : Ptr) : SolanaM UInt64 :=
+  if p == 0 then pure 0 else loadU64 p 0
+
+@[noinline] def cfNullChecks (c : UInt64) : SolanaM UInt64 := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  let a ← if x == 0 then pure 0 else loadU64 x 0
+  let b ← cfLoadOrZero x
+  pure (a + b)
+
+def ctrlCfNullChecks (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let r ← cfNullChecks v
+  if r == 2 * v then pure () else SolanaM.fail 9
+
+/-- Positive control: a fallible callee returning a pointer into the caller's buffer taints only
+    the call's RESULT, not its ok/error status (the caller's error path returns the status). -/
+@[noinline] def cfSlice (p : Ptr) (k : UInt64) : SolanaM Ptr := do
+  if k > 100 then SolanaM.fail 3
+  pure (p + 8)
+
+@[noinline] def cfUseSlice (c k : UInt64) : SolanaM UInt64 := do
+  let buf ← stackAlloc 16
+  storeU64 buf 8 c
+  let _ ← cfSlice buf k
+  loadU64 buf 8
+
+def ctrlCfFallibleSlice (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let r ← cfUseSlice v (v % 128)
+  if r == v then pure () else SolanaM.fail 9
+
+/-- Positive control: branches on SCALARS (a loop counter, loaded data) in a helper that reads its
+    own stack buffer must stay outlined and exact. -/
+def cfSumLoop (buf : Ptr) : Nat → UInt64 → SolanaM UInt64
+  | 0, acc => pure acc
+  | n + 1, acc => do
+    let w ← loadU64 buf 8
+    storeU64 buf 8 (w + 1)
+    cfSumLoop buf n (if w > 3 then acc + w else acc)
+
+@[noinline] def cfScalarBranch (c : UInt64) : SolanaM UInt64 := do
+  let buf ← stackAlloc 32
+  storeU64 buf 0 c
+  storeU64 buf 8 (c + 1)
+  storeU64 buf 16 (c + 2)
+  storeU64 buf 24 (c + 3)
+  cfSumLoop buf 4 0
+
+def ctrlCfScalarBranch (input : Ptr) : SolanaM Unit := do
+  let v ← loadU64 input 0
+  let r1 ← cfScalarBranch v
+  let r2 ← cfScalarBranch (v + 1)
+  if r1 + r2 == 0 then SolanaM.fail 7 else pure ()
+
 /-! ### Positive controls -/
 
 /-- Non-recursive helper inlined in NON-tail position inside a tail-recursive loop. -/
@@ -1188,6 +1619,25 @@ run_cmd do
       ``probeDeadStore, ``probeFarHi] do
     expectReject env nm "stackAlloc-derived pointer"
   expectExact env ``ctrlDeadReadAutoInline ctrlDeadReadAutoInline
+  -- 2J. Control-flow laundering of a frame pointer (issue #48 open item 2).
+  for (nm, fn) in [(``probeCfLeak, probeCfLeak), (``probeCfLeakMul, probeCfLeakMul),
+      (``probeCfLeakMem, probeCfLeakMem), (``probeCfLeakNull, probeCfLeakNull),
+      (``probeTblLeak1, probeTblLeak1), (``probeWrLeak1, probeWrLeak1),
+      (``probeTblLeak8, probeTblLeak8), (``probeWrLeak8, probeWrLeak8),
+      (``probeTblLeakArg, probeTblLeakArg), (``probeWrLeakArgImm, probeWrLeakArgImm),
+      (``probeWrLeakArgSet, probeWrLeakArgSet), (``probeWrLeakArgIx, probeWrLeakArgIx),
+      (``probeChainLeak, probeChainLeak), (``probeCallerWr, probeCallerWr)] do
+    expectExactOrReject env nm fn "stackAlloc-derived pointer"
+  expectExact env ``ctrlCfScalarBranch ctrlCfScalarBranch
+  expectExact env ``ctrlReadField ctrlReadField
+  expectExact env ``ctrlLookupScalar ctrlLookupScalar
+  expectExact env ``ctrlCfNullChecks ctrlCfNullChecks
+  expectExact env ``ctrlCfFallibleSlice ctrlCfFallibleSlice
+  for nm in [``ctrlCfScalarBranch, ``ctrlCfNullChecks, ``ctrlCfFallibleSlice] do
+    match compileEntrypointCertified env nm with
+    | .ok res =>
+      unless res.helperCount ≥ 1 do throwError s!"lean-svm#48 REGRESSION: `{nm}`'s helper was not outlined"
+    | .error e => throwError s!"lean-svm#48 REGRESSION: `{nm}`: {e}"
   match compileEntrypointCertified env ``ctrlDeadReadAutoInline with
   | .ok res =>
     unless res.helperCount == 0 do
