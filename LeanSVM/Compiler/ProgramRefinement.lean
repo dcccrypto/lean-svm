@@ -1448,13 +1448,32 @@ def validateProgramRefinement (prog : Program) (entryCert : FuncCert)
   (List.zip helperCerts prog.helpers.toList).all (fun (hc, hf) =>
     validateFuncRefinementFull prog.helpers.toList hf hc.alloc hc.inCert hc.outCert)
 
-/-- Build certificates using `allocateRegisters` + `computeLivenessCert` for a `Func`. -/
+/-- The first candidate allocation (`allocateRegistersCandidates`) that passes every
+    allocation-dependent check of `validateFuncRefinementFull` (`checkAllocCert` and frame-valid
+    locations for live-in/out values; the remaining checks depend only on `f` and `orderedBlocks`,
+    which all candidates share; `checkAllocCert` already bounds the frame at 4096 bytes).
+    Otherwise the last candidate, which is the previous allocator's result, so a rejected new
+    allocation falls back to exactly the old behaviour. Irreducible: proofs only ever use the
+    validator's verdict on it. -/
+@[irreducible] def pickAlloc (f : Func) : AllocResult :=
+  let baseAligned := alignedBaseStack f.stackAllocBytes
+  let cands := allocateRegistersCandidates f
+  match cands.find? (fun a =>
+      let (inCert, outCert) := computeLivenessCert f a.orderedBlocks
+      checkAllocCert f a inCert outCert &&
+      a.orderedBlocks.toList.all fun blk =>
+        (lookupLive inCert blk.id).all (vregLocValid baseAligned a.totalStackBytes a) &&
+        (lookupLive outCert blk.id).all (vregLocValid baseAligned a.totalStackBytes a)) with
+  | some a => a
+  | none => cands.getLast?.getD (allocateRegisters f)
+
+/-- Build certificates using `pickAlloc` + `computeLivenessCert` for a `Func`. -/
 def buildFuncCert (f : Func) : FuncCert :=
-  let alloc := allocateRegisters f
+  let alloc := pickAlloc f
   let (inCert, outCert) := computeLivenessCert f alloc.orderedBlocks
   { func := f, alloc, inCert, outCert }
 
-/-- One-shot decidable whole-program validator running `allocateRegisters`, `computeLivenessCert`,
+/-- One-shot decidable whole-program validator running `buildFuncCert` (`pickAlloc`, `computeLivenessCert`),
     and `validateProgramRefinement` across `prog.entry` and every helper in `prog.helpers`! -/
 def validateProgramRefinementAuto (prog : Program) : Bool :=
   let entryCert := buildFuncCert prog.entry

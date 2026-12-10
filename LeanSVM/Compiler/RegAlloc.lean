@@ -29,7 +29,7 @@ structure AllocResult where
   orderedBlocks   : Array Block
   totalStackBytes : Nat -- aligned to 8 bytes (`stackAllocBytes + spillBytes`)
   spillCount      : Nat
-  usesScratch     : Bool
+  usesScratch     : Bool -- informational only (not read by CodeGen or the validator)
 
 /-- Order blocks in loop-friendly RPO so loop bodies stay next to their headers
     and cold error-exit blocks sink to the tail. -/
@@ -102,10 +102,25 @@ private structure LiveInterval where
   crossesCall  : Bool
   preferReg?   : Option SBPF.Reg := none
   coalesceSrc? : Option VReg := none
+  /-- Exact live ranges `[start, end)` (sorted, disjoint, one per block where the value is live),
+      so values may share a register inside each other's lifetime holes. -/
+  ranges       : Array (Nat × Nat) := #[]
   deriving Repr, Inhabited
 
+/-- Two sorted range lists overlap (`[s1, e1)` and `[s2, e2)` intersect when `s1 < e2 ∧ s2 < e1`). -/
+private def rangesIntersect (a b : Array (Nat × Nat)) : Bool := Id.run do
+  let mut i := 0
+  let mut j := 0
+  while i < a.size && j < b.size do
+    let (s1, e1) := a[i]!
+    let (s2, e2) := b[j]!
+    if s1 < e2 && s2 < e1 then return true
+    if e1 <= e2 then i := i + 1 else j := j + 1
+  return false
+
 /-- Compute exact per-block `liveIn` / `liveOut` dataflow sets + register coalescing hints. -/
-private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInterval := Id.run do
+private def computeIntervals (f : Func) (blocks : Array Block) :
+    Array LiveInterval × Array LiveInterval := Id.run do
   let mut blkUse : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut blkDef : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut useCounts : Std.HashMap VReg Nat := {}
@@ -289,27 +304,80 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
         paramPref := hintRetEdge (hintRetEdge paramPref t ta) e ea
       | _ => pure ()
 
+  -- Exact per-block live ranges (lifetime holes): a value occupies its location only in the
+  -- blocks where it is live, from block entry (or its definition) to its last use in the block
+  -- (or the block's terminator if it is live-out). Same position numbering as above.
+  let mut ranges : Std.HashMap VReg (Array (Nat × Nat)) := {}
+  let mut rpos : Nat := 1
+  for blk in blocks do
+    let bStart := rpos
+    let mut lStart : Std.HashMap VReg Nat := {}
+    let mut lEnd : Std.HashMap VReg Nat := {}
+    if blk.id == 0 then
+      for p in f.params do
+        lStart := lStart.insert p 0
+        lEnd := lEnd.insert p 0
+    for bp in blk.params do
+      if !lStart.contains bp then
+        lStart := lStart.insert bp bStart
+        lEnd := lEnd.insert bp bStart
+    for v in (liveIn.getD blk.id {}).toList do
+      if !lStart.contains v then
+        lStart := lStart.insert v bStart
+        lEnd := lEnd.insert v bStart
+    rpos := rpos + 1
+    for s in blk.stmts do
+      for u in s.usedRegs do
+        if !lStart.contains u then lStart := lStart.insert u bStart
+        lEnd := lEnd.insert u (max (lEnd.getD u rpos) rpos)
+      if let some d := s.defReg? then
+        if !lStart.contains d then lStart := lStart.insert d rpos
+        lEnd := lEnd.insert d (max (lEnd.getD d rpos) rpos)
+      rpos := rpos + 1
+    let bEnd := rpos
+    for u in blk.term.usedRegs do
+      if !lStart.contains u then lStart := lStart.insert u bStart
+      lEnd := lEnd.insert u bEnd
+    for v in (liveOut.getD blk.id {}).toList do
+      if !lStart.contains v then lStart := lStart.insert v bStart
+      lEnd := lEnd.insert v bEnd
+    rpos := rpos + 1
+    for (v, st) in lStart.toList do
+      let en := max (lEnd.getD v st) (st + 1)
+      ranges := ranges.insert v ((ranges.getD v #[]).push (st, en))
+
+  -- Two interval sets: `exact` (lifetime holes, exact call crossing) and `legacy` (one
+  -- `[firstDef, lastUse]` span per value, as before), so the old allocation can be kept verbatim
+  -- for functions it already handles without spills or `r5` scratch.
   let mut intervals : Array LiveInterval := #[]
+  let mut legacy : Array LiveInterval := #[]
   for (v, dPos) in firstDef.toList do
     let uPos := max (lastUse.getD v dPos) (dPos + 1)
+    let rs := (ranges.getD v #[(dPos, uPos)]).qsort (fun a b => a.1 < b.1)
+    -- A value crosses a call only if it is live strictly across the call position.
     let mut crosses := false
+    let mut spanCrosses := false
     for cp in callPositions do
-      if dPos < cp && cp < uPos then
-        crosses := true
-        break
-    let pref? : Option SBPF.Reg :=
-      if crosses then none else paramPref.get? v
-    intervals := intervals.push {
+      if dPos < cp && cp < uPos then spanCrosses := true
+      if rs.any (fun r => r.1 < cp && cp < r.2) then crosses := true
+    let base : LiveInterval := {
       vreg := v
       startPos := dPos
       endPos := uPos
       useCount := useCounts.getD v 1
       crossesCall := crosses
-      preferReg? := pref?
+      preferReg? := if crosses then none else paramPref.get? v
       coalesceSrc? := coalesceHints.get? v
+      ranges := rs
     }
-  return intervals.qsort (fun a b =>
-    if a.startPos != b.startPos then a.startPos < b.startPos else a.vreg < b.vreg)
+    intervals := intervals.push base
+    legacy := legacy.push { base with
+      crossesCall := spanCrosses
+      preferReg? := if spanCrosses then none else paramPref.get? v
+      ranges := #[(dPos, uPos)] }
+  let byStart (a b : LiveInterval) : Bool :=
+    if a.startPos != b.startPos then a.startPos < b.startPos else a.vreg < b.vreg
+  return (intervals.qsort byStart, legacy.qsort byStart)
 
 /-- Run coalescing linear-scan allocation with caller-saved and callee-saved register pools. -/
 private def runLinearScan (intervals : Array LiveInterval)
@@ -418,6 +486,78 @@ private def runLinearScan (intervals : Array LiveInterval)
 
   return (locs, nextSpillOff, spillCount)
 
+/-- Sort and merge ranges into the disjoint sorted form `rangesIntersect` expects. -/
+private def normalizeRanges (rs : Array (Nat × Nat)) : Array (Nat × Nat) := Id.run do
+  let sorted := rs.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))
+  let mut out : Array (Nat × Nat) := #[]
+  for r in sorted do
+    match out.back? with
+    | some (s, e) =>
+      if r.1 <= e then out := out.pop.push (s, max e r.2) else out := out.push r
+    | none => out := out.push r
+  return out
+
+/-- Priority allocation over exact live ranges: intervals are colored heaviest-first (loop-weighted
+    use count), each taking its hinted register or the first register / spill slot whose occupants'
+    live ranges do not intersect its own. Same location model as `runLinearScan`. -/
+private def runPriority (intervals : Array LiveInterval)
+    (callerRegs calleeRegs : Array SBPF.Reg) (baseStackBytes : Nat)
+    (r5Blocked : Array (Nat × Nat) := #[]) :
+    Std.HashMap VReg Loc × Nat × Nat := Id.run do
+  let order := intervals.qsort (fun a b =>
+    a.useCount > b.useCount || (a.useCount == b.useCount && a.startPos < b.startPos))
+  let mut locs : Std.HashMap VReg Loc := {}
+  -- Per physical register (by index), the union of its occupants' live ranges.
+  let mut regOcc : Array (Array (Nat × Nat)) := Array.replicate 11 #[]
+  regOcc := regOcc.set! 5 r5Blocked
+  let mut slots : Array (Int16 × Array (Nat × Nat)) := #[]
+  let mut nextSpillOff : Nat := ((baseStackBytes + 7) / 8) * 8
+  let mut spillCount : Nat := 0
+  for iv in order do
+    let basePool : Array SBPF.Reg :=
+      if iv.crossesCall then calleeRegs else callerRegs ++ calleeRegs
+    let hintReg? : Option SBPF.Reg :=
+      match iv.preferReg? with
+      | some pr => some pr
+      | none =>
+        match iv.coalesceSrc? with
+        | some srcV =>
+          match locs.get? srcV with
+          | some (.reg sr) => some sr
+          | _ => none
+        | none => none
+    let candidates : Array SBPF.Reg :=
+      match hintReg? with
+      | some hr => if basePool.contains hr then #[hr] ++ basePool.filter (· != hr) else basePool
+      | none => basePool
+    let mut chosen? : Option SBPF.Reg := none
+    for r in candidates do
+      if !rangesIntersect regOcc[r.idx.toNat]! iv.ranges then
+        chosen? := some r
+        break
+    match chosen? with
+    | some r =>
+      locs := locs.insert iv.vreg (.reg r)
+      regOcc := regOcc.set! r.idx.toNat (normalizeRanges (regOcc[r.idx.toNat]! ++ iv.ranges))
+    | none =>
+      spillCount := spillCount + 1
+      let mut slot? : Option Nat := none
+      for si in [0:slots.size] do
+        if !rangesIntersect slots[si]!.2 iv.ranges then
+          slot? := some si
+          break
+      match slot? with
+      | some si =>
+        let (off, occ) := slots[si]!
+        locs := locs.insert iv.vreg (.stack off)
+        slots := slots.set! si (off, normalizeRanges (occ ++ iv.ranges))
+      | none =>
+        nextSpillOff := nextSpillOff + 8
+        let off := Int16.ofInt (-(nextSpillOff : Int))
+        locs := locs.insert iv.vreg (.stack off)
+        slots := slots.push (off, iv.ranges)
+  return (locs, nextSpillOff, spillCount)
+
 /-- Collect all pure SSA `.constImm` definitions that can be rematerialized directly
     at use sites (zero register pressure, zero stack spills!). -/
 private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
@@ -459,24 +599,115 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
     | .brCmp _ _ r _ _ _ _ => isNonReg r
     | _ => false
 
-/-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`. -/
-def allocateRegisters (f : Func) : AllocResult :=
+/-- Exact `r5` scratch positions of `CodeGen` under `locs`, as blocker ranges in the
+    `computeIntervals` position numbering. `[p - 1, p + 1)` overlaps exactly the values that are
+    used, defined, or live across position `p` (the set `stmtRegSafety` / `checkAllocCert` require
+    to stay out of `r5`). Conservative: any stack/imm-to-stack edge move counts as using `r5`. -/
+private def r5ScratchRanges (blocks : Array Block) (locs : Std.HashMap VReg Loc) :
+    Array (Nat × Nat) := Id.run do
+  let nonReg (v : VReg) : Bool :=
+    match locs.get? v with
+    | some (.reg _) => false
+    | some _ => true
+    | none => false
+  let isStack (v : VReg) : Bool :=
+    match locs.get? v with
+    | some (.stack _) => true
+    | _ => false
+  let mut starts : Std.HashMap BlockId Nat := {}
+  let mut blkMap : Std.HashMap BlockId Block := {}
+  let mut pos : Nat := 1
+  for blk in blocks do
+    starts := starts.insert blk.id pos
+    blkMap := blkMap.insert blk.id blk
+    pos := pos + blk.stmts.size + 2
+  let mut out : Array (Nat × Nat) := #[]
+  pos := 1
+  for blk in blocks do
+    pos := pos + 1
+    for s in blk.stmts do
+      let scratch :=
+        match s with
+        | .binOp _ _ _ r => nonReg r
+        | .cmp _ _ _ r => nonReg r
+        | .store _ _ _ v => nonReg v
+        | _ => false
+      if scratch then out := out.push (pos - 1, pos + 1)
+      pos := pos + 1
+    let bEnd := pos
+    match blk.term with
+    | .brCmp _ _ r _ _ _ _ => if nonReg r then out := out.push (bEnd - 1, bEnd + 1)
+    | _ => pure ()
+    let edges : Array (BlockId × Array VReg) :=
+      match blk.term with
+      | .jmp t a => #[(t, a)]
+      | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea => #[(t, ta), (e, ea)]
+      | _ => #[]
+    for (t, args) in edges do
+      if let some tb := blkMap.get? t then
+        let n := min tb.params.size args.size
+        if (List.range n).any (fun i => isStack tb.params[i]! && nonReg args[i]!) then
+          let ts := starts.getD t 0
+          out := out.push (bEnd - 1, bEnd + 1) |>.push (ts, ts + 1)
+    pos := pos + 1
+  return out
+
+/-- Candidate allocations for `f`, most preferred first. The last one is always the allocation the
+    previous allocator produced; `pickAlloc` (ProgramRefinement) takes the first candidate that passes
+    the allocation-dependent validator checks, falling back to that last one.
+    1. Unchanged fast path: the span-based linear scan, kept verbatim when it needs no spill and no
+       `r5` scratch (bit-identical code for every such function).
+    2. Otherwise: a priority allocation over exact live ranges (lifetime holes, exact call crossing,
+       `r5` blocked only at its exact scratch positions), unless the old `r1..r4` linear scan
+       spills strictly less (loop-weighted), then that old scan. -/
+def allocateRegistersCandidates (f : Func) : List AllocResult :=
   let ordered := orderBlocksRPO f
   let rematConsts := collectRematConsts f
-  let allIntervals := computeIntervals f ordered
+  let (allIntervals, allLegacy) := computeIntervals f ordered
   -- Exclude rematerialized constants from register/spill allocation!
   let intervals := allIntervals.filter (fun iv => !rematConsts.contains iv.vreg)
+  let legacyIvs := allLegacy.filter (fun iv => !rematConsts.contains iv.vreg)
   let addImmLocs (m : Std.HashMap VReg Loc) : Std.HashMap VReg Loc :=
     rematConsts.fold (init := m) fun acc v val => acc.insert v (.imm val)
   let callee := #[SBPF.Reg.r6, SBPF.Reg.r7, SBPF.Reg.r8, SBPF.Reg.r9]
   let callerFull := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
-  let (locs1, stack1, spills1) := runLinearScan intervals callerFull callee f.stackAllocBytes
+  let (locs1, stack1, spills1) := runLinearScan legacyIvs callerFull callee f.stackAllocBytes
   let locs1Full := addImmLocs locs1
   if spills1 == 0 && !funcUsesScratchR5 f locs1Full then
-    { locs := locs1Full, orderedBlocks := ordered, totalStackBytes := stack1, spillCount := 0, usesScratch := false }
+    [{ locs := locs1Full, orderedBlocks := ordered, totalStackBytes := stack1, spillCount := 0, usesScratch := false }]
   else
     let callerSpill := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
-    let (locs2, stack2, spills2) := runLinearScan intervals callerSpill callee f.stackAllocBytes
-    { locs := addImmLocs locs2, orderedBlocks := ordered, totalStackBytes := stack2, spillCount := spills2, usesScratch := true }
+    let (locs2, stack2, spills2) := runLinearScan legacyIvs callerSpill callee f.stackAllocBytes
+    let legacy : AllocResult :=
+      { locs := addImmLocs locs2, orderedBlocks := ordered, totalStackBytes := stack2, spillCount := spills2, usesScratch := true }
+    -- Re-run with the previous allocation's `r5` scratch positions blocked until they stop growing.
+    let exact? : Option AllocResult := Id.run do
+      let mut blocked : Array (Nat × Nat) := normalizeRanges (r5ScratchRanges ordered locs1Full)
+      for _ in [0:4] do
+        let (locs3, stack3, spills3) :=
+          runPriority intervals callerFull callee f.stackAllocBytes blocked
+        let locs3Full := addImmLocs locs3
+        let grown := normalizeRanges (blocked ++ r5ScratchRanges ordered locs3Full)
+        if grown == blocked then
+          return some { locs := locs3Full, orderedBlocks := ordered, totalStackBytes := stack3,
+                        spillCount := spills3, usesScratch := true }
+        blocked := grown
+      return none
+    -- Prefer the exact allocation unless it spills strictly more (loop-weighted uses of spilled values).
+    let spillCost (a : AllocResult) : Nat :=
+      intervals.foldl (fun acc iv =>
+        match a.locs.get? iv.vreg with
+        | some (.stack _) => acc + iv.useCount + 1
+        | _ => acc) 0
+    match exact? with
+    | some e => if spillCost legacy < spillCost e then [legacy] else [e, legacy]
+    | none => [legacy]
+
+/-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`.
+    Unvalidated head candidate; the compiler uses `pickAlloc` (ProgramRefinement), which validates. -/
+def allocateRegisters (f : Func) : AllocResult :=
+  match allocateRegistersCandidates f with
+  | a :: _ => a
+  | [] => { locs := {}, orderedBlocks := orderBlocksRPO f, totalStackBytes := 0, spillCount := 0, usesScratch := false }
 
 end LeanSVM.Compiler
