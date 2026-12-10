@@ -2546,6 +2546,12 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
     rw [hInitEq, hSim P fuel 0 _ env h0Reach (hSat0 _)]
     exact h
 
+/-- Sweep state for `computeForwardFactCert`: the fact map plus the two memo tables. -/
+private structure ForwardSweepState where
+  inMap      : Std.HashMap BlockId (Option (List SymFact))
+  blockCache : Std.HashMap BlockId (List SymFact × Array (Option (List SymFact))) := {}
+  joinCache  : Std.HashMap (BlockId × Nat) (List SymFact × List SymFact) := {}
+
 /-- Untrusted certificate producer for `checkForwardOptStep`: computes BFS reachability from
     block `0` over `f'.blocks` and a fixed-point per-block `SymFact` invariant by forward
     dataflow intersection across incoming edges. -/
@@ -2570,7 +2576,7 @@ def computeForwardFactCert (f f' : Func) :
             queue := queue.push tgt
   let reach := queue.toList
   -- 2. Forward dataflow intersection of `SymFact`s (starting empty at block 0)
-  let mut inMap : Std.HashMap BlockId (Option (List SymFact)) := ({} : Std.HashMap BlockId (Option (List SymFact))).insert 0 (some [])
+  let inMap : Std.HashMap BlockId (Option (List SymFact)) := ({} : Std.HashMap BlockId (Option (List SymFact))).insert 0 (some [])
   let stepBlockEnd (inF : List SymFact) (b b' : Block) : List SymFact :=
     match checkForwardStmts inF [] b.stmts.toList b'.stmts.toList with
     | some endF => endF
@@ -2631,27 +2637,53 @@ def computeForwardFactCert (f f' : Func) :
         | some (op2, l2, r2) =>
           if decide (op = op2) && factsEq edge l l2 && factsEq edge rhs r2 then some (.isCmp r op l rhs) else none
         | none => none
-  -- Phase 1: exact `VRange.join` fixpoint (preserves exact DAG-joined ranges).
-  let mut phase1Converged := false
-  for _ in [0:f.blocks.size + 4] do
+  -- One Gauss-Seidel sweep over `reach` (same order and update rule as before), memoized:
+  -- a block's outgoing edge facts depend only on its in-facts, and a join only on (target
+  -- facts, edge facts), so both are recomputed only when those inputs change (both are pure
+  -- functions of the compared inputs, so the result equals the unmemoized sweep).
+  let edgeFactsOf (inF : List SymFact) (b b' : Block) : Array (Option (List SymFact)) :=
+    let endF := stepBlockEnd inF b b'
+    b'.term.edges.toArray.map fun (tgt, args) =>
+      match blkMap.get? tgt with
+      | some tb => if tb.params.size == args.size then some (transferEdge endF tb args) else none
+      | none => none
+  let sweep (widen : Bool) (st : ForwardSweepState) : ForwardSweepState × Bool := Id.run do
+    let mut inMap := st.inMap
+    let mut blockCache := st.blockCache
+    let mut joinCache := st.joinCache
     let mut changed := false
     for bid in reach do
       if let some inF := inMap.getD bid none then
         if let (some b, some b') := (blkMap.get? bid, blkMap'.get? bid) then
-          let endF := stepBlockEnd inF b b'
-          for (tgt, args) in b'.term.edges do
-            if let some tb := blkMap.get? tgt then
-              if tb.params.size == args.size then
-                let edgeF := transferEdge endF tb args
-                match inMap.getD tgt none with
-                | none =>
-                  inMap := inMap.insert tgt (some edgeF)
+          let (hit, edgeFs) :=
+            match blockCache.get? bid with
+            | some (cIn, cEdges) => if cIn == inF then (true, cEdges) else (false, edgeFactsOf inF b b')
+            | none => (false, edgeFactsOf inF b b')
+          if !hit then blockCache := blockCache.insert bid (inF, edgeFs)
+          let mut ei := 0
+          for ((tgt, _), edgeF?) in b'.term.edges.zip edgeFs.toList do
+            if let some edgeF := edgeF? then
+              match inMap.getD tgt none with
+              | none =>
+                inMap := inMap.insert tgt (some edgeF)
+                changed := true
+              | some curF =>
+                let joined :=
+                  match joinCache.get? (bid, ei) with
+                  | some (cCur, cJoined) => if hit && cCur == curF then cJoined else joinFacts widen curF edgeF
+                  | none => joinFacts widen curF edgeF
+                joinCache := joinCache.insert (bid, ei) (curF, joined)
+                if joined != curF then
+                  inMap := inMap.insert tgt (some joined)
                   changed := true
-                | some curF =>
-                  let joined := joinFacts false curF edgeF
-                  if joined != curF then
-                    inMap := inMap.insert tgt (some joined)
-                    changed := true
+            ei := ei + 1
+    return ({ inMap, blockCache, joinCache }, changed)
+  -- Phase 1: exact `VRange.join` fixpoint (preserves exact DAG-joined ranges).
+  let mut st : ForwardSweepState := { inMap }
+  let mut phase1Converged := false
+  for _ in [0:f.blocks.size + 4] do
+    let (st', changed) := sweep false st
+    st := st'
     if !changed then
       phase1Converged := true
       break
@@ -2661,27 +2693,14 @@ def computeForwardFactCert (f f' : Func) :
   -- (e.g. `v := x &&& 0xFFFFFFFF` keeps `v ∈ u32` even though the loop-carried `x` goes to `top`).
   -- Every update either drops a fact or lifts its range to a strictly higher standard bound
   -- (at most 4 changes per fact), so `inMap` descends a finite-height lattice to a true fixpoint!
+  -- Joins cached in phase 1 are not reused here (`widen` differs): the join cache is reset.
   if !phase1Converged then
+    st := { st with joinCache := {} }
     for _ in [0:f.blocks.size * 8 + 64] do
-      let mut changed := false
-      for bid in reach do
-        if let some inF := inMap.getD bid none then
-          if let (some b, some b') := (blkMap.get? bid, blkMap'.get? bid) then
-            let endF := stepBlockEnd inF b b'
-            for (tgt, args) in b'.term.edges do
-              if let some tb := blkMap.get? tgt then
-                if tb.params.size == args.size then
-                  let edgeF := transferEdge endF tb args
-                  match inMap.getD tgt none with
-                  | none =>
-                    inMap := inMap.insert tgt (some edgeF)
-                    changed := true
-                  | some curF =>
-                    let joined := joinFacts true curF edgeF
-                    if joined != curF then
-                      inMap := inMap.insert tgt (some joined)
-                      changed := true
+      let (st', changed) := sweep true st
+      st := st'
       if !changed then break
+  let inMap := st.inMap
   let factMap : List (BlockId × List SymFact) :=
     reach.map fun bid => (bid, (inMap.getD bid none).getD [])
   return (factMap, reach)
