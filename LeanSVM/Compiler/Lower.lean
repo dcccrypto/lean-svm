@@ -2240,8 +2240,12 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
             | some (op2, x, y), .ne, 0 => [(t, condRef op2 x y true), (e, condRef op2 x y false)]
             | _, _, _ => [(t, immRef op a c true), (e, immRef op a c false)]
         | _ => []
-      for (t, m) in outs do
+      for (t, m1) in outs do
         let key := (blk.id, t)
+        -- Canonical form: an entry equal to the unrefined fact carries no information (consumers
+        -- fall back to `facts v`). Without this, `same` compares maps syntactically and a loop
+        -- edge flipping an identical entry in and out never settles, dropping every fact.
+        let m := m1.filter fun v x => facts.get? v != some (some x)
         let same := match edgeRef.get? key with
           | some old => old.size == m.size && m.fold (fun ok v x => ok && old.get? v == some x) true
           | none => false

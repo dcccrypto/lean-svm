@@ -157,9 +157,12 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
       AccountView.writeDataU64 outAcc 16 (← loadU64 rentBuf 16)
     else if tag == 6 then
       -- `sol_set_return_data`: write `x` (8 bytes) into stack buffer and publish `y` bytes of return data.
-      let retBuf ← stackAlloc 8
+      -- Lengths above `MAX_RETURN_DATA` (1024) must still trap in the syscall's size check (before it
+      -- reads any bytes), so those take a constant `1025`; every other length is masked (a no-op for
+      -- `y <= 1024`) so the compiler can bound the stack read inside the 2048-byte buffer.
+      let retBuf ← stackAlloc 2048
       storeU64 retBuf 0 x
-      setReturnData retBuf y
+      if y > 1024 then setReturnData retBuf 1025 else setReturnData retBuf (y &&& 0x7FF)
     else if tag == 7 then
       -- `instDecidableEqBool` regression: `decide (b1 = b2)` on all 4 Bool truth-table pairs
       -- (catches the fixed bug where `instDecidableEqBool` previously returned `arg 0`!).
