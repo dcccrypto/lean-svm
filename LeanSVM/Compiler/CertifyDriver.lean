@@ -45,6 +45,72 @@ def compileEntrypointCertifiedWith (mode : CertificationMode)
       throw "certified ELF image validation failed"
     return { r with lowerEvidence? := some ev, translationValid := true }
 
+/-- Everything `compileEntrypointCertifiedWith` does after lowering and the static spill check. -/
+def compileEntrypointCertifiedWithTail (mode : CertificationMode)
+    (env : Environment) (entry : Name) (opts : CompileOptions) (prog : Program) :
+    Except String CertifiedCompileResult := do
+  let r ← compileEntrypointCertifiedCoreFrom entry prog
+  let r := r.withOptions opts
+  match mode with
+  | .compat => return r
+  | .strict =>
+    let ev ← (LowerTrace.emit env entry r.rawProg).mapError
+      (fun msg => s!"[lean-svm] Strict lowering certification failed for {entry}: {msg}")
+    if !ProgramEndToEnd.validateMachineProgram r.optProg r.entryCert r.helperCerts then
+      throw "machine-program validation failed"
+    if !CertifiedElf.checkCertifiedImage r then
+      throw "certified ELF image validation failed"
+    return { r with lowerEvidence? := some ev, translationValid := true }
+
+/-- A spill violation is reported ahead of any later-stage result. Not inlined, so both
+    arguments (already running tasks) are forced before the call. -/
+@[noinline] def spillFirst (spill : Option String) (rest : Except String α) : Except String α :=
+  match spill with
+  | some err => .error err
+  | none => rest
+
+/-- Certification of an already lowered program with the static spill check running concurrently
+    with the rest of certification (the spill analysis and the later stages only read `prog`).
+    The result is combined in the original error order (`spillFirst`). Both tasks are spawned
+    before either is awaited, so the spill analysis overlaps the later stages. -/
+def compileEntrypointCertifiedWithParFrom (mode : CertificationMode)
+    (env : Environment) (entry : Name) (opts : CompileOptions) (prog : Program) :
+    Except String CertifiedCompileResult :=
+  let spill := Task.spawn fun _ =>
+    if mode.checkStaticSpills then validateTraceSpillSafe prog else checkCallGraph prog
+  let rest := Task.spawn fun _ => compileEntrypointCertifiedWithTail mode env entry opts prog
+  spillFirst spill.get rest.get
+
+/-- `compileEntrypointCertifiedWith` with the spill check overlapped (see `...ParFrom`). -/
+def compileEntrypointCertifiedWithPar (mode : CertificationMode)
+    (env : Environment) (entry : Name) (opts : CompileOptions := {}) :
+    Except String CertifiedCompileResult :=
+  match lowerEntrypoint env entry with
+  | .error e => .error e
+  | .ok prog => compileEntrypointCertifiedWithParFrom mode env entry opts prog
+
+/-- Concurrent and sequential certification agree on every input. -/
+theorem compileEntrypointCertifiedWith_eq_par (mode : CertificationMode)
+    (env : Environment) (entry : Name) (opts : CompileOptions) :
+    compileEntrypointCertifiedWith mode env entry opts =
+      compileEntrypointCertifiedWithPar mode env entry opts := by
+  unfold compileEntrypointCertifiedWith compileEntrypointCertifiedWithPar
+    compileEntrypointCertifiedWithParFrom compileEntrypointCertifiedCore
+    compileEntrypointCertifiedWithTail
+  cases hl : lowerEntrypoint env entry with
+  | error e => rfl
+  | ok prog =>
+    dsimp only [Task.spawn, Task.get, bind, Except.bind]
+    generalize (if mode.checkStaticSpills = true then validateTraceSpillSafe prog
+      else checkCallGraph prog) = sp
+    cases sp <;> rfl
+
+/-- Compiled code runs the concurrent version; all proofs keep the sequential definition. -/
+@[csimp] theorem compileEntrypointCertifiedWith_eq_compileEntrypointCertifiedWithPar :
+    @compileEntrypointCertifiedWith = @compileEntrypointCertifiedWithPar := by
+  funext mode env entry opts
+  exact compileEntrypointCertifiedWith_eq_par mode env entry opts
+
 /-- Original three-argument API and certification policy. -/
 def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : CompileOptions := {}) :
     Except String CertifiedCompileResult :=

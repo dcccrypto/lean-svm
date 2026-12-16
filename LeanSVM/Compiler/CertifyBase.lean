@@ -146,22 +146,11 @@ private def firstFailingStepDiag (funcName : String) (trace : List (OptStep × O
       else go (idx + 1) rest
   go 0 trace
 
-/-- Compile a Lean 4 Solana entrypoint and enforce the full formally verified certificate chain:
-    1. `OptimizeProofs.certifyLoweredProg = true` (post-lowering IR/ABI well-formedness)
-    2. `OptimizeProofs.validateOptProgram = true` (whole-program SSA optimizer soundness)
-    3. `ProgramRefinement.validateProgramRefinement = true` (RegAlloc + CodeGen soundness)
-    4. ELF header, loadable segment, and `.text` check against an independent re-assembly of the
-       certified instruction stream (`SBPF.assemble`, not `emitElf`'s own output) before returning.
-
-Strict mode discharges spill privacy through explicit runtime admissibility.
-Compatibility retains the conservative static pointer analysis. Both check the call graph. -/
-def compileEntrypointCertifiedCore (env : Environment) (entryName : Name) (checkSpills : Bool := true) :
+/-- Everything after the static spill check: structural certification, optimization,
+    translation validation, code generation and ELF checking of an already lowered program.
+    Split out so the spill check (the slowest independent stage) can run concurrently with it. -/
+def compileEntrypointCertifiedCoreFrom (entryName : Name) (prog : Program) :
     Except String CertifiedCompileResult := do
-  -- Stage 1: LCNF Mono → SbfIR
-  let prog ← lowerEntrypoint env entryName
-  if let some err := (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) then
-    throw err
-
   -- Stage 1b: Post-Lowering Structural & ABI Certification (`certifyLoweredProg`)
   let lowerValid := certifyLoweredProg prog
   if !lowerValid then
@@ -245,6 +234,23 @@ def compileEntrypointCertifiedCore (env : Environment) (entryName : Name) (check
     optStepsCount    := optStepsCount
     refinementValid  := refinementValid
   }
+
+/-- Compile a Lean 4 Solana entrypoint and enforce the full formally verified certificate chain:
+    1. `OptimizeProofs.certifyLoweredProg = true` (post-lowering IR/ABI well-formedness)
+    2. `OptimizeProofs.validateOptProgram = true` (whole-program SSA optimizer soundness)
+    3. `ProgramRefinement.validateProgramRefinement = true` (RegAlloc + CodeGen soundness)
+    4. ELF header, loadable segment, and `.text` check against an independent re-assembly of the
+       certified instruction stream (`SBPF.assemble`, not `emitElf`'s own output) before returning.
+
+Strict mode discharges spill privacy through explicit runtime admissibility.
+Compatibility retains the conservative static pointer analysis. Both check the call graph. -/
+def compileEntrypointCertifiedCore (env : Environment) (entryName : Name) (checkSpills : Bool := true) :
+    Except String CertifiedCompileResult := do
+  -- Stage 1: LCNF Mono → SbfIR
+  let prog ← lowerEntrypoint env entryName
+  if let some err := (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) then
+    throw err
+  compileEntrypointCertifiedCoreFrom entryName prog
 
 end LeanSVM.Compiler
 
@@ -433,6 +439,8 @@ theorem compileEntrypointCertifiedCore_facts
       | none => rfl
     rw [hSafe] at h
     dsimp only at h
+    unfold compileEntrypointCertifiedCoreFrom at h
+    dsimp only [bind, Except.bind, pure, Except.pure] at h
     cases hLC : OptimizeProofs.certifyLoweredProg prog with
     | false =>
       rw [hLC] at h
