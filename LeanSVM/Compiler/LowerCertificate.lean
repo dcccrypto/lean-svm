@@ -259,6 +259,62 @@ end
   | nil => rfl
   | cons f fs ih => simp [avoidsFields, ih]
 
+mutual
+/-- `avoids r v` for every `r ∈ rs` in one traversal of `v`. -/
+def avoidsAll (rs : List VReg) : VarRep → Bool
+  | .joinedStep tag payload => !rs.contains tag && !rs.contains payload
+  | .joinedPair tag v1 v2 => !rs.contains tag && !rs.contains v1 && !rs.contains v2
+  | .joinedStruct tag okRep errReg => !rs.contains tag && !rs.contains errReg && avoidsAll rs okRep
+  | .reg s | .boolReg s => !rs.contains s
+  | .ctorTag _ fs => avoidsAllFields rs fs
+  | _ => true
+def avoidsAllFields (rs : List VReg) : List VarRep → Bool
+  | [] => true
+  | f :: fs => avoidsAll rs f && avoidsAllFields rs fs
+end
+
+private theorem all_bne_contains (rs : List VReg) (x : VReg) :
+    (!rs.contains x) = true ↔ ∀ r ∈ rs, (r != x) = true := by
+  constructor
+  · intro h r hr
+    have h1 : ¬ (rs.contains x = true) := by simpa using h
+    rw [List.contains_iff_mem] at h1
+    simp only [bne_iff_ne, ne_eq]
+    rintro rfl
+    exact h1 hr
+  · intro h
+    have h1 : ¬ (rs.contains x = true) := by
+      rw [List.contains_iff_mem]
+      intro hx
+      have := h x hx
+      simp at this
+    simpa using h1
+
+mutual
+theorem avoidsAll_iff (rs : List VReg) : ∀ v : VarRep,
+    avoidsAll rs v = true ↔ ∀ r ∈ rs, avoids r v = true
+  | .joinedStep tag payload => by
+    simp only [avoidsAll, avoids, Bool.and_eq_true, all_bne_contains, forall_and]
+  | .joinedPair tag v1 v2 => by
+    simp only [avoidsAll, avoids, Bool.and_eq_true, all_bne_contains, forall_and]
+  | .joinedStruct tag okRep errReg => by
+    simp only [avoidsAll, avoids, Bool.and_eq_true, all_bne_contains, forall_and,
+      avoidsAll_iff rs okRep]
+  | .reg s => by simp only [avoidsAll, avoids, all_bne_contains]
+  | .boolReg s => by simp only [avoidsAll, avoids, all_bne_contains]
+  | .ctorTag _ fs => by simp only [avoidsAll, avoids]; exact avoidsAllFields_iff rs fs
+  | .constScalar _ => by simp [avoidsAll, avoids]
+  | .constNat _ => by simp [avoidsAll, avoids]
+  | .erased => by simp [avoidsAll, avoids]
+  | .unitAny => by simp [avoidsAll, avoids]
+theorem avoidsAllFields_iff (rs : List VReg) : ∀ fs : List VarRep,
+    avoidsAllFields rs fs = true ↔ ∀ r ∈ rs, avoidsFields r fs = true
+  | [] => by simp [avoidsAllFields, avoidsFields]
+  | f :: fs => by
+    simp only [avoidsAllFields, avoidsFields, Bool.and_eq_true, avoidsAll_iff rs f,
+      avoidsAllFields_iff rs fs, forall_and]
+end
+
 /-- Worklist traversal for `jpClosure`, stopping immediately once the frontier is empty. -/
 def jpClosureAux (ctx : LowerCtx) : Nat → List Nat → List Nat → List Nat
   | 0, _, seen => seen
@@ -433,6 +489,80 @@ instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
     Decidable (jpProtected ctx r roots) :=
   let ids := jpClosure ctx roots
   show Decidable (jpProtectedFor ctx r roots ids) from inferInstance
+
+/-- `jpProtectedBool` for several registers at once over the same closed id set `ids`:
+    every register must survive in every captured representation. The id-set structure is
+    built once instead of once per register. -/
+def jpProtectedManyBool (ctx : LowerCtx) (rs : List VReg) (roots : List (MonoVar × Nat))
+    (ids : List Nat) : Bool :=
+  let mem : Nat → Bool :=
+    if ids.length > 16 then
+      let s : Std.HashSet Nat := Std.HashSet.ofList ids
+      fun j => s.contains j
+    else fun j => ids.contains j
+  roots.all (fun q => mem q.2) &&
+    ids.all (fun i => match ctx.cert.nodes[i]? with
+      | none => false
+      | some n => n.varMap.all (fun p => avoidsAll rs p.2) &&
+          n.jpMap.all (fun q => mem q.2))
+
+/-- Every register of `rs` is `jpProtected` against `roots`; the closure is computed once. -/
+def jpProtectedAllBool (ctx : LowerCtx) (rs : List VReg) (roots : List (MonoVar × Nat)) : Bool :=
+  match rs with
+  | [] => true
+  | _ => jpProtectedManyBool ctx rs roots (jpClosure ctx roots)
+
+theorem jpProtectedManyBool_iff (ctx : LowerCtx) (rs : List VReg) (hne : rs ≠ [])
+    (roots : List (MonoVar × Nat)) (ids : List Nat) :
+    jpProtectedManyBool ctx rs roots ids = true ↔ ∀ r ∈ rs, jpProtectedFor ctx r roots ids := by
+  have hmem : ∀ j, (if ids.length > 16 then
+      (let s : Std.HashSet Nat := Std.HashSet.ofList ids; fun j => s.contains j)
+      else fun j => ids.contains j) j = ids.contains j := by
+    intro j
+    split
+    · exact Std.HashSet.contains_ofList
+    · rfl
+  unfold jpProtectedManyBool
+  simp only [hmem, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
+  obtain ⟨r0, hr0⟩ : ∃ r0, r0 ∈ rs := by
+    cases rs with
+    | nil => exact absurd rfl hne
+    | cons a _ => exact ⟨a, List.mem_cons_self ..⟩
+  constructor
+  · rintro ⟨hroots, hids⟩ r hr
+    refine ⟨hroots, ?_⟩
+    intro i hi
+    have hi' := hids i hi
+    cases hnode : ctx.cert.nodes[i]? with
+    | none => rw [hnode] at hi'; exact absurd hi' (by simp)
+    | some n =>
+      rw [hnode] at hi'
+      simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at hi'
+      exact ⟨n, rfl, fun p hp => (avoidsAll_iff rs p.2).1 (hi'.1 p hp) r hr, hi'.2⟩
+  · intro h
+    obtain ⟨hroots, _⟩ := h r0 hr0
+    refine ⟨hroots, ?_⟩
+    intro i hi
+    obtain ⟨n, hnode, _, hjp⟩ := (h r0 hr0).2 i hi
+    rw [hnode]
+    simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
+    exact ⟨fun p hp => (avoidsAll_iff rs p.2).2 (fun r hr => by
+      obtain ⟨n', hn', hv, _⟩ := (h r hr).2 i hi
+      rw [hnode] at hn'
+      cases hn'
+      exact hv p hp), hjp⟩
+
+/-- Bulk protection agrees with the per-register decision procedure it replaces. -/
+theorem jpProtectedAllBool_eq (ctx : LowerCtx) (rs : List VReg) (roots : List (MonoVar × Nat)) :
+    jpProtectedAllBool ctx rs roots = rs.all (fun r => decide (jpProtected ctx r roots)) := by
+  cases rs with
+  | nil => rfl
+  | cons a rest =>
+    rw [Bool.eq_iff_iff]
+    unfold jpProtectedAllBool
+    simp only [List.all_eq_true, decide_eq_true_eq]
+    rw [jpProtectedManyBool_iff ctx (a :: rest) (by simp) roots (jpClosure ctx roots)]
+    exact Iff.rfl
 
 /-- Local execution with opaque hardware calls. Callee registers have a separate scope. -/
 inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop

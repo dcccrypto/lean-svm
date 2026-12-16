@@ -315,6 +315,23 @@ def edgeCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array V
     args.size == tb.params.size && listNoDup tb.params.toList &&
       tb.params.toList.all (fun pr => decide (jpProtected ctx pr s.jpMap))
 
+/-- `edgeCheck` with the join-point closure and its scan shared by all block parameters. -/
+def edgeCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VReg) : Bool :=
+  decide (s.irLoc = ⟨n.irLoc.helperLabel?, tgt, 0⟩) &&
+  decide (Flow n s) &&
+  match blockAt ctx n tgt with
+  | none => false
+  | some tb =>
+    args.size == tb.params.size && listNoDup tb.params.toList &&
+      jpProtectedAllBool ctx tb.params.toList s.jpMap
+
+@[csimp] theorem edgeCheck_eq_fast : edgeCheck = edgeCheckFast := by
+  funext ctx n s tgt args
+  unfold edgeCheck edgeCheckFast
+  cases blockAt ctx n tgt with
+  | none => rfl
+  | some tb => simp only [jpProtectedAllBool_eq]
+
 /-- Cursor after the IR jump into block `tb` with parallel parameter binding. -/
 def jumpCursor (ic : IRCursor) (tb : Block) (tgt : BlockId) (args : Array VReg) : IRCursor :=
   { ic with bid := tgt, stmts := tb.stmts.toList, st := LowerProofs.bindBlockParams tb.params args ic.st }
