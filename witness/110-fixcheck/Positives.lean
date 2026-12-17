@@ -11,3 +11,6 @@ open LeanSVM.Compiler
 #print axioms RuntimeHostSafety.sampleSyscalls_nonvacuous
 #print axioms StrictElfDischarge.witnessFullCert
 #print axioms StrictElfDischargeCursor.witnessFullCursorCert
+#print axioms SpillReachability.rodataClockWitness_preservesRodata
+#print axioms SpillReachability.rodataClockWitness_access_and_frame
+#print axioms LowerReachEndToEnd.witness_fix5_liveStackAlloc_load
