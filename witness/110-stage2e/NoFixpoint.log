@@ -1,0 +1,1 @@
+'NoFix.no_fixpoint_inputPtr_stride' depends on axioms: [propext, Classical.choice, Quot.sound]
