@@ -1,0 +1,16 @@
+import LeanSVM.Compiler.StrictElfDischarge
+import LeanSVM.Compiler.StrictElfDischargeCursor
+open LeanSVM.Compiler
+#print axioms StrictElfDischarge.cpiHostWitness_concrete_hostSafe
+#print axioms StrictElfDischarge.cpiHostWitness_priv_nonempty
+#print axioms StrictElfDischarge.evilMatcher_access_and_frame
+#print axioms StrictElfDischarge.evilMatcher_accepted_frame
+#print axioms SpillReachability.multiDepth_access_and_frame
+#print axioms SpillReachability.multiDepth_reachD_trace
+#print axioms RuntimeHostSafety.syscallArgsSafe_all_17_supported
+#print axioms RuntimeHostSafety.sampleSyscalls_nonvacuous
+#print axioms StrictElfDischarge.witnessFullCert
+#print axioms StrictElfDischargeCursor.witnessFullCursorCert
+#print axioms SpillReachability.rodataClockWitness_preservesRodata
+#print axioms SpillReachability.rodataClockWitness_access_and_frame
+#print axioms LowerReachEndToEnd.witness_fix5_liveStackAlloc_load
