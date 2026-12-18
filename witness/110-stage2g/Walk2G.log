@@ -1,0 +1,6 @@
+'Walk2G.stride_funcW_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Walk2G.checkSpillProgFrame_false_of_helper_loop' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Walk2G.noFullCertificate_of_helper_loop' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Walk2G.helperLoopProg_no_fullCertificates' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Walk2G.realLoop_entry_walkCert_accepted_2G' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Walk2G.helper_blocks_walkFree' depends on axioms: [propext, Classical.choice, Quot.sound]
