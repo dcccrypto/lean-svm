@@ -1,0 +1,9 @@
+'StrideWalk.checkSpillProgFrame_false_of_loop' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.parseIxLoop_no_spillCert_head' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.checkSpillProgFrame_false_of_walk_syscall' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.checkSpillProgFrame_false_of_loop_and_syscall' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.noFullCertificate_of_loop_and_syscall' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.parseIxLoopSys_no_fullCertificates' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.realLoop_walkCert_rejected_but_sub64_accepted' depends on axioms: [propext, Classical.choice, Quot.sound]
+'StrideWalk.addNeg1_accIdx_unknown' depends on axioms: [propext, Classical.choice, Quot.sound]
+8657f48843c1765acd69e587efb56e3ee4ab63c9
