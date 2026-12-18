@@ -1,7 +1,13 @@
 import Examples.StrictFallibleReplay.Base
 import Examples.StrictFallibleReplay.Evil
+import Examples.StrictFallibleReplay.EvilReadback
+import Examples.StrictFallibleReplay.EvilSerialized
+import Examples.StrictFallibleReplay.EvilImage
 import Examples.StrictFallibleReplay.Packed
 import Examples.StrictFallibleReplay.PackedFallible
+import Examples.StrictFallibleReplay.PackedFallibleReadback
+import Examples.StrictFallibleReplay.PackedFallibleSerialized
+import Examples.StrictFallibleReplay.PackedFallibleImage
 import Examples.StrictFallibleReplay.Rejections
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Examples.StrictFallibleReplay."
