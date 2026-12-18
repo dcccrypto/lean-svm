@@ -36,6 +36,7 @@ import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
 import LeanSVM.Compiler.CertifiedEndToEnd
+import LeanSVM.Compiler.CertifiedElfWitness
 import LeanSVM.Compiler.RodataProofs
 import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.CheckedArtifact
