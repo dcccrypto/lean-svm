@@ -71,8 +71,14 @@ private structure AutoClosesCache where
   env : Option Environment := none
   entries : Std.HashMap (Nat × Expr) Bool := {}
 
+/-- Two environments give `autoClosesCore` the same simp set and instances: the same object, or the same
+    `simp` and instance extension states. The `Environment` object itself changes all the time during an
+    audit (`simp` realizes equation lemmas, which does not touch either extension), so a pointer
+    comparison of the whole environment dropped the table about every second call. -/
 private unsafe def sameEnvImpl (a b : Environment) : Bool :=
-  ptrAddrUnsafe a == ptrAddrUnsafe b
+  ptrAddrUnsafe a == ptrAddrUnsafe b ||
+    (ptrAddrUnsafe (Lean.Meta.simpExtension.getState a) == ptrAddrUnsafe (Lean.Meta.simpExtension.getState b) &&
+     ptrAddrUnsafe (Lean.Meta.instanceExtension.getState a) == ptrAddrUnsafe (Lean.Meta.instanceExtension.getState b))
 
 @[implemented_by sameEnvImpl]
 private def sameEnv (_ _ : Environment) : Bool := false
