@@ -68,8 +68,8 @@ private def omegaCloses (goalTy : Expr) : MetaM Bool :=
       return true
 
 /-- `goalTy` is closed by a tightly bounded `simp` or `omega` (a timeout/failure just means
-    "not provably trivial"). -/
-private def autoCloses (goalTy : Expr) : MetaM Bool := do
+    "not provably trivial"). Uncached; see `autoCloses`. -/
+private def autoClosesCore (goalTy : Expr) : MetaM Bool := do
   let hb ← IO.getNumHeartbeats
   withTheReader Core.Context
       (fun c => { c with initHeartbeats := hb, maxHeartbeats := 20000 * 1000 }) do
@@ -82,6 +82,46 @@ private def autoCloses (goalTy : Expr) : MetaM Bool := do
       (fun _ => return false)
     if viaSimp then return true
     tryCatchRuntimeEx (omegaCloses goalTy) (fun _ => return false)
+
+/-- Everything `autoClosesCore` can see of `goalTy`, as one closed term: the local variables it
+    mentions (with their types and values, transitively) and the local instances in scope are
+    abstracted, so the same statement re-scanned under fresh free variables gives the same key.
+    `simp` and `omega` here read only the goal, the environment and the local instances. -/
+private def autoClosesKey (goalTy : Expr) : MetaM Expr := do
+  let lctx ← getLCtx
+  let mut ids : Std.HashSet FVarId := {}
+  let mut todo : Array FVarId := (collectFVars {} goalTy).fvarIds
+  for inst in (← getLocalInstances) do
+    todo := todo.push inst.fvar.fvarId!
+  while !todo.isEmpty do
+    let id := todo.back!
+    todo := todo.pop
+    if ids.contains id then continue
+    ids := ids.insert id
+    let d ← id.getDecl
+    todo := todo ++ (collectFVars {} d.type).fvarIds
+    if let some v := d.value? then todo := todo ++ (collectFVars {} v).fvarIds
+  let xs := lctx.foldl (init := (#[] : Array Expr)) fun acc d =>
+    if ids.contains d.fvarId then acc.push d.toExpr else acc
+  mkForallFVars xs goalTy
+
+/-- Process-wide memo of `autoClosesCore` by `autoClosesKey`. `autoClosesCore` is a pure function of
+    its key (the heartbeat budget is per call) and theorem statements repeat the same shapes, so all
+    audit tasks share one table. (`unsafeBaseIO` + `implemented_by`, not `initialize`: the
+    in-module self-tests below run this code, and an `initialize` of the same module is not
+    available to them. Only the hit rate depends on the table being a single shared constant.) -/
+private unsafe def autoClosesMemoImpl : IO.Ref (Std.HashMap Expr Bool) :=
+  unsafeBaseIO (IO.mkRef {})
+
+@[implemented_by autoClosesMemoImpl]
+private opaque autoClosesMemo : IO.Ref (Std.HashMap Expr Bool)
+
+private def autoCloses (goalTy : Expr) : MetaM Bool := do
+  let key ← autoClosesKey goalTy
+  if let some r := (← autoClosesMemo.get)[key]? then return r
+  let r ← autoClosesCore goalTy
+  autoClosesMemo.modify (·.insert key r)
+  return r
 
 /-- Head-normalize a proposition for the vacuity checks: `whnf` with ALL transparency, so plain
     AND `@[irreducible]` definitions are seen through (Grok R52 F2: `def FalNot := ¬ True`,
