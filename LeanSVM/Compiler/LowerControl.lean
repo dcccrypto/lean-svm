@@ -1284,6 +1284,37 @@ theorem findJpIn_tail (j q : MonoVar) (jp : MonoJp) (jps : List (MonoVar × Mono
     findJpIn ((j, jp) :: jps) q = findJpIn jps q := by
   simp [findJpIn, Ne.symm h]
 
+/-- Subset test with a linear-time fast path for the usual case of identical lists. -/
+def memAllFast {α : Type} [DecidableEq α] (a b : List α) : Bool :=
+  decide (a = b) || decide (∀ p ∈ a, p ∈ b)
+
+theorem memAllFast_eq {α : Type} [DecidableEq α] (a b : List α) :
+    memAllFast a b = decide (∀ p ∈ a, p ∈ b) := by
+  unfold memAllFast
+  by_cases h : a = b
+  · subst h; simp
+  · simp [h]
+
+/-- Runtime form of `checkJp`: the quadratic `s.varMap ⊆ n.varMap` test is skipped when the two
+    maps are equal. `checkJp` itself and every theorem about it are unchanged. -/
+def checkJpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
+    (jb body : MonoCode) : Bool :=
+  match n.succs with
+  | [i] =>
+    match ctx.cert.nodes[i]? with
+    | none => false
+    | some s =>
+      decide (s.srcCode = body) && decide (s.irLoc = n.irLoc) &&
+      decide (Flow n s) &&
+      memAllFast s.varMap n.varMap && decide (∃ q ∈ s.jpMap, q.1 = j) &&
+      s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else decide (q ∈ n.jpMap))
+  | _ => false
+
+@[csimp] theorem checkJp_eq_fast : @checkJp = @checkJpFast := by
+  funext ctx n j ps jb body
+  unfold checkJp checkJpFast
+  simp only [memAllFast_eq]
+
 theorem checkJp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {ps : List MonoVar}
     {jb body : MonoCode} (hc : n.srcCode = .jp j ps jb body)
     (h : checkJp ctx n j ps jb body = true) : NodeSimulation ctx n := by
@@ -1398,6 +1429,33 @@ def checkJmp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (args : List MonoAto
           tb.params.toList.all (fun pr => avoids pr p.2))
     | _, _ => false
   | _, _ => false
+
+/-- Runtime form of `checkJmp`: the block parameters are put in a hash set once, so each non-argument
+    `varMap` entry is tested against all of them with O(1) lookups. `checkJmp` itself and every theorem
+    about it are unchanged. -/
+def checkJmpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (args : List MonoAtom) : Bool :=
+  match termAt ctx n, n.jpMap.find? (fun q => q.1 == j) with
+  | some (.jmp tgt irArgs), some q =>
+    n.succs.contains q.2 &&
+    match ctx.cert.nodes[q.2]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      match joinFields ((s.varMap.take args.length).map Prod.snd) tb.params.toList irArgs.toList with
+      | none => false
+      | some fields =>
+        edgeCheck ctx n s tgt irArgs && checkFields n.varMap args fields &&
+        decide (fields.length = args.length) &&
+        listNoDup ((s.varMap.take args.length).map Prod.fst) &&
+        let ps : Std.HashSet VReg := Std.HashSet.ofList tb.params.toList
+        let names : Std.HashSet Nat := Std.HashSet.ofList ((s.varMap.take args.length).map Prod.fst)
+        (s.varMap.drop args.length).all (fun p =>
+          !names.contains p.1 && LowerEdgeFast.avoidsSet ps p.2)
+    | _, _ => false
+  | _, _ => false
+
+@[csimp] theorem checkJmp_eq_fast : @checkJmp = @checkJmpFast := by
+  funext ctx n j args
+  unfold checkJmp checkJmpFast
+  simp only [LowerEdgeFast.avoidsSet_eq, ← LowerEdgeFast.decide_not_mem_set]
 
 theorem checkJmp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {args : List MonoAtom}
     (hc : n.srcCode = .jmp j args) (h : checkJmp ctx n j args = true) :
