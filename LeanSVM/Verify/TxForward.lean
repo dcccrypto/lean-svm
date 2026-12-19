@@ -1,6 +1,6 @@
 import LeanSVM.Verify.ForwardRules
 import LeanSVM.Verify.TxBuilderAuto
-import LeanSVM.Verify.WireAuto
+import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.PeelFrameAuto
 import LeanSVM.Verify.TypedIx
 import LeanSVM.Verify.TypedArrayExt
@@ -2078,6 +2078,11 @@ private def genesis : Chain :=
   putChainAcct (putChainAcct { accts := fun _ => none } (mkChainAcct ownerKey Pubkey.zero 1 ByteArray.empty))
     (mkChainAcct vaultKey programId 1 ⟨#[42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]⟩)
 
+svm_struct SelfVaultHeader where
+  | version : u8 @ 0
+  | authority : pubkey @ 8
+  | deposited : u64 @ 40
+
 private def counter (input : Ptr) : SolanaM Unit := do
   let (authority, account, _, pid) ← Input.parseStrict2 input
   checkSigner authority
@@ -2085,7 +2090,7 @@ private def counter (input : Ptr) : SolanaM Unit := do
   checkMagic account 42
   let old ← loadU64 (AccountView.dataPtr account) 8
   let new ← checkedAdd64 old 1
-  FrameAuto.Examples.VaultHeader.set_version (AccountView.dataPtr account) 1
+  SelfVaultHeader.set_version (AccountView.dataPtr account) 1
   storeU16 (AccountView.dataPtr account) 6 2
   storeU64 (AccountView.dataPtr account) 8 new
   log64 new 0 0 0 0

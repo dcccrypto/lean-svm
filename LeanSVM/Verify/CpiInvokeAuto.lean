@@ -1,5 +1,6 @@
 import LeanSVM.Verify.AccountFrameAuto
 import LeanSVM.Verify.DispatchAuto
+import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.CalleeLink
 import LeanSVM.Verify.TypedCpiExt
 import LeanSVM.Token2022

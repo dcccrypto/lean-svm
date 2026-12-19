@@ -6,6 +6,7 @@
 -/
 import Lean
 import LeanSVM.Verify.TypedStruct
+import LeanSVM.Verify.InputCpiSpecs
 
 namespace LeanSVM.Verify
 
@@ -208,14 +209,6 @@ theorem dirty_of_fieldWrite {s1 s2 : SvmState} {i : Fin k} (hnd : b.nonDup i = t
 
 end TxSlotBundle
 
-theorem spansDisjoint_sub_left {b1 l1 o1 w1 b2 l2 : UInt64} (hv : SpanValid b1 l1)
-    (hfit : o1.toNat + w1.toNat ≤ l1.toNat) (hd : spansDisjoint b1 l1 b2 l2) :
-    spansDisjoint (b1 + o1) w1 b2 l2 := by
-  have ⟨hAdd, _, _⟩ := hv.field_noWrap hfit; unfold spansDisjoint at hd ⊢; rw [hAdd]
-  rcases hd with h | h
-  · exact Or.inl (by omega)
-  · exact Or.inr (by omega)
-
 theorem readPubkey_eq_of_memStackOr_span {s1 s2 : SvmState} {pk base sz : Ptr}
     (hvPk : SpanValid pk 32) (hDisj : spansDisjoint pk 32 base sz)
     (hMem : MemStackOr s1 s2 (inSpan base sz)) : readPubkey s2 pk = readPubkey s1 pk := by
@@ -305,14 +298,6 @@ theorem unpack8_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubk
   have ⟨b, hnd⟩ := nonDup_of_specs (progId := progId) hB hL (fun | 0, _ => m0 | 1, _ => m1 | 2, _ => m2 | 3, _ => m3 | 4, _ => m4 | 5, _ => m5 | 6, _ => m6 | 7, _ => m7); exact ⟨rfl, b, hnd, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### 3b. Selective Non-Dup / `resolveDup` Bundle Builders & `parse1..parse8` Lifters -/
-
-def mkCanonBundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
-    {ix : ByteArray} {progId : Pubkey} {k : Nat}
-    (hB : AgaveTxBounds c metas signers ix) (hLen : k ≤ metas.length) :
-    TxSlotBundle c metas signers ix progId k :=
-  ⟨hB, hLen,
-   fun i => !((txAccSpecs c metas signers)[i.val]'(by rw [txAccSpecs_length]; exact Nat.lt_of_lt_of_le i.isLt hLen)).isDup,
-   fun i h => by simp at h; exact h⟩
 
 theorem lift_requireNonDup_canon {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {progId : Pubkey} {k : Nat}

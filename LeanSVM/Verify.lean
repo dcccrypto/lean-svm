@@ -19,6 +19,7 @@ import LeanSVM.Verify.MathSpecs
 import LeanSVM.Verify.SharePool
 import LeanSVM.Verify.SplTokenSpecs
 import LeanSVM.Verify.ChainLiveness
+import LeanSVM.Verify.HandlerFootprintCore
 import LeanSVM.Verify.HandlerFootprint
 import LeanSVM.Verify.ProgramTrace
 import LeanSVM.Verify.CalleeLinkResolve
@@ -36,8 +37,13 @@ import LeanSVM.Verify.TypedStruct
 import LeanSVM.Verify.TypedAccounts
 import LeanSVM.Verify.TypedArray
 import LeanSVM.Verify.TypedCpi
+import LeanSVM.Verify.TypedCodec
+import LeanSVM.Verify.TypedProgramCore
 import LeanSVM.Verify.TypedProgram
+import LeanSVM.Verify.TxCommitFrameCore
 import LeanSVM.Verify.TxCommitFrame
+import LeanSVM.Verify.FrameAutoCore
+import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.QueryUpdate
@@ -61,6 +67,7 @@ import LeanSVM.Verify.AgaveAuto
 import LeanSVM.Verify.StructUpdateAuto
 import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.ScopedPda
+import LeanSVM.Verify.LoopAutoCore
 import LeanSVM.Verify.LoopAuto
 import LeanSVM.Verify.TxEnv
 import LeanSVM.Verify.DispatchAuto
@@ -72,6 +79,7 @@ import LeanSVM.Verify.ReceiptPoolTrace
 import LeanSVM.Verify.ReceiptIndex
 import LeanSVM.Verify.HandlerStepAuto
 import LeanSVM.Verify.TypedArrayAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.ConstructiveExitAuto
 import LeanSVM.Verify.ConstructiveTokenOpsAuto
@@ -91,6 +99,7 @@ import LeanSVM.Verify.SlotFrameAuto
 import LeanSVM.Verify.OwnerNiAuto
 import LeanSVM.Verify.QueueDrainAuto
 import LeanSVM.Verify.TokenTransferAuto
+import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.WitnessExecTactic
@@ -103,6 +112,7 @@ import LeanSVM.Verify.AccountHeaderTactic
 import LeanSVM.Verify.ByteArrayReadbackTactic
 import LeanSVM.Verify.CpiDecodeTactic
 import LeanSVM.Verify.SeparationFrameTactic
+import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.CheckedProgramAuto
 import LeanSVM.Verify.MonoTransportTactic
 import LeanSVM.Verify.CpiResolveRuntimeTest

@@ -36,7 +36,10 @@ import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.CertifiedEndToEndCore
 import LeanSVM.Compiler.CertifiedEndToEnd
+import LeanSVM.Compiler.CertifiedAdmissibilityCore
+import LeanSVM.Compiler.CertifiedAdmissibility
 import LeanSVM.Compiler.CertifiedElf
 import LeanSVM.Compiler.LowerTraceSelfTest
 import LeanSVM.Compiler.RodataProofs
@@ -59,6 +62,7 @@ import LeanSVM.Compiler.SpillTransfer
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.ReplaySpills
+import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.Compiler.ElfReplay
 import LeanSVM.Compiler.CertificateReify
 import LeanSVM.Compiler.CertificateExport

@@ -1,4 +1,7 @@
-import LeanSVM.Verify.ConstructiveAuto
+import LeanSVM.Verify.TxCommitFrameCore
+import LeanSVM.Verify.TxForward
+import LeanSVM.Verify.SymExecRules
+import LeanSVM.Verify.Hygiene
 
 /-!
 # Transaction hypotheses

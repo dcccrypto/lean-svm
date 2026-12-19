@@ -9,6 +9,7 @@
        an account-data write: its `TailMeta` asks for `CallerSlotConsistent` at every address.
 -/
 import LeanSVM.Verify.ConstructiveExitAuto
+import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.CpiCallerTransport
 

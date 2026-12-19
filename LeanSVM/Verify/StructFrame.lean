@@ -389,4 +389,37 @@ theorem arraySlot_write_preserves_other_slot_readPubkey {base hdrSz stride count
 
 end ArraySlotFrame
 
+theorem accUnch_of_structWrites_disj {base sz otherBase otherSz : Ptr}
+    {allowed : List FieldSpan} {s1 s2 : SvmState}
+    (hv : SpanValid base sz) (hvO : SpanValid otherBase otherSz)
+    (hFit : ∀ g ∈ allowed, g.off.toNat + g.size.toNat ≤ otherSz.toNat)
+    (hDisj : spansDisjoint base sz otherBase otherSz) (hW : StructMemWrites otherBase allowed s1 s2) :
+    AccMemUnchanged s1 s2 base sz :=
+  hW.accMemUnchanged hv fun _ hx ⟨g, hg, hxg⟩ =>
+    not_inSpan_of_spansDisjoint hDisj (hvO.inSpan_sub (hFit g hg) hxg) hx
+
+theorem spansDisjoint_sub_left {b1 l1 o1 w1 b2 l2 : UInt64} (hv : SpanValid b1 l1)
+    (hfit : o1.toNat + w1.toNat ≤ l1.toNat) (hd : spansDisjoint b1 l1 b2 l2) :
+    spansDisjoint (b1 + o1) w1 b2 l2 := by
+  have ⟨hAdd, _, _⟩ := hv.field_noWrap hfit; unfold spansDisjoint at hd ⊢; rw [hAdd]
+  rcases hd with h | h
+  · exact Or.inl (by omega)
+  · exact Or.inr (by omega)
+
+/-- Zero-overhead 4×`storeU64` helper for writing a 32-byte `Pubkey` at `base + off`. -/
+@[inline] def storePubkeyAt (base off : UInt64) (v : Pubkey) : SolanaM Unit := do
+  storeU64 base off v.w0; storeU64 base (off + 8) v.w1
+  storeU64 base (off + 16) v.w2; storeU64 base (off + 24) v.w3
+
+theorem storePubkeyAt_spec {base sz off : UInt64} {v : Pubkey} {s s' : SvmState}
+    (hv : SpanValid base sz) (hFit : off.toNat + 32 ≤ sz.toNat)
+    (h : storePubkeyAt base off v s = .ok () s') :
+    readPubkey s' (base + off) = v ∧ StructMemWrites base [⟨off, 32⟩] s s' := by
+  unfold storePubkeyAt at h
+  simp only [bind_ok_iff, storeU64_ok_iff,
+    ← u64_add_assoc base off 8, ← u64_add_assoc base off 16, ← u64_add_assoc base off 24] at h
+  rcases h with ⟨_, _, rfl, _, _, rfl, _, _, rfl, rfl⟩
+  have hNW := (hv.field_noWrap hFit).2.1
+  exact ⟨readPubkey_writePubkey_same s (base + off) v hNW, StructMemWrites.writePubkey s base off v hNW⟩
+
 end LeanSVM.Verify

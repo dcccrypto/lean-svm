@@ -2871,15 +2871,6 @@ section Primitives
   let bits ← loadU64 base off
   pure bits.toInt64
 
-/-- Check the serialized account owner against the pubkey at `owner`. -/
-@[inline] def requireOwner (a : AccountView) (owner err : UInt64) : SolanaM Unit :=
-  requireKeyEq a.ownerPtr owner err
-
-/-- Require an exact serialized account data length. -/
-@[inline] def requireDataLen (a : AccountView) (size err : UInt64) : SolanaM Unit := do
-  let len ← a.dataLen
-  SolanaM.require (len == size) err
-
 @[svm_fwd_rule]
 theorem loadI64_exec (p off : Ptr) (s : SvmState) :
     TxExecState (fun _ => False) (loadI64 p off) s (s.readI64 (p + off)) s :=

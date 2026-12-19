@@ -22,7 +22,7 @@
   Clean default-budget kernel proofs with zero warnings.
 -/
 import LeanSVM.Verify.AgaveAuto
-import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 import LeanSVM.Verify.SplTokenSpecs
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.Hygiene

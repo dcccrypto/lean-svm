@@ -1,4 +1,5 @@
 import LeanSVM.Verify.TxEnv
+import LeanSVM.Verify.AgaveAuto
 import LeanSVM.Verify.CpiLoopSpecs
 
 /-!
@@ -994,7 +995,7 @@ private theorem forward_registered {c : Chain} {m : List TxAccMeta} {sg : List P
       .ok (UInt64.ofNat m.length, env.slotPtr 0, env.ixSlice, env.progIdPtr)
         (serializeTxWithCpi c m sg ix pid cpi) := by
   svm_tx_env env
-  svm_fwd_run
+  exact (by svm_fwd : TxForward.TxExecState _ _ _ _ _).run
 
 end SelfTest
 

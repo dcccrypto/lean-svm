@@ -1,5 +1,5 @@
 import LeanSVM.Verify.ExitViewAuto
-import LeanSVM.Verify.CheckedDispatch
+import LeanSVM.Verify.CheckedDispatchPrelude
 import LeanSVM.Verify.Hygiene
 
 /-! Receipt checks shared by request, cancellation and redemption of a delayed exit. -/
