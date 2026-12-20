@@ -49,7 +49,10 @@ private def svmAuditedMods : List Name :=
 
 /-- Exact SDK modules treated as opaque proof-body boundaries during reach walk. -/
 private def svmOpaqueBoundaryMods : List Name :=
-  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain]
+  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain,
+   -- modules `Svm.Decl` re-exports (`export`), so `Decl` users reach them by their original names
+   `LeanSVM.Verify.Query, `LeanSVM.Verify.VerifiedHandler, `LeanSVM.Verify.VerifiedCpiHandler,
+   `LeanSVM.Types]
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m
