@@ -51,7 +51,8 @@ private def dslEntryHint (env : Environment) (decl : Name) : Option String := do
     | n => n == `LeanSVM.Verify.VerifiedHandler.parsePrefixStrict
   guard (value.getUsedConstants.any isDsl)
   return s!"hint: `{decl}` runs a VerifiedHandler DSL entry directly. Unroll it first:\n" ++
-    "  def myEntry (input : Ptr) : SolanaM Unit := dsl_entry h clock dupErr input   -- LeanSVM.Verify.DslGenericEntry\n" ++
+    "  def myEntry (input : Ptr) : SolanaM Unit := dsl_entry h clock dupErr input\n" ++
+    "  -- `dsl_entry` is in LeanSVM.Verify.DslGenericEntry\n" ++
     "  theorem myEntry_eq : myEntry = h.entry clock dupErr := funext fun _ => DslEvent.verifiedBody_eq _ _"
 
 private partial def runOracleStdinLoop (stdin : IO.FS.Stream) : IO UInt32 := do

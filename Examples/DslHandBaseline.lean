@@ -17,7 +17,7 @@ def DEMO_MAGIC : UInt64 := 0x5641554C54303031
 def RECEIPT_MAGIC : UInt64 := 0x5245435430303031
 
 open AccountView (isWritable isSigner ownerPtr keyPtr dataPtr dataLen) in
-/-- `[vault (w, program-owned, ≥ 16 B, magic at 0), auth (signer)]`; adds `amt` to `vault[8]`. -/
+/-- `[vault (w, program-owned, ≥ 16 B, magic at 0), auth (signer)]`: adds `amt` to `vault[8]`. -/
 def depositEntry (input : Ptr) : SolanaM Unit := do
   let (vault, auth, ix, pid) ← Input.parseStrict2 input
   SolanaM.require (ix.len >= 8) Err.invalidInstructionData
@@ -42,7 +42,7 @@ open AccountView (isWritable isSigner ownerPtr keyPtr dataPtr dataLen) in
   SolanaM.require ((← loadU64 (dataPtr v) 0) == DEMO_MAGIC) Err.invalidAccountData
 
 open AccountView (isSigner keyPtr dataPtr) in
-/-- `[from, to (vaults), auth (signer)]`; moves `amt` from `from[8]` to `to[8]`. -/
+/-- `[from, to (vaults), auth (signer)]`: moves `amt` from `from[8]` to `to[8]`. -/
 def transferEntry (input : Ptr) : SolanaM Unit := do
   let (src, dst, auth, ix, pid) ← Input.parseStrict3 input
   SolanaM.require (ix.len >= 8) Err.invalidInstructionData
@@ -60,7 +60,7 @@ def transferEntry (input : Ptr) : SolanaM Unit := do
   log64 2 newFrom newTo 0 0
 
 open AccountView (isWritable isSigner ownerPtr keyPtr dataPtr dataLen lamports setLamports) in
-/-- `[receipt (w, program-owned, ≥ 8 B, magic at 0), dest (w, signer)]`; zeroes the magic and
+/-- `[receipt (w, program-owned, ≥ 8 B, magic at 0), dest (w, signer)]`: zeroes the magic and
     moves all receipt lamports to `dest`. -/
 def closeEntry (input : Ptr) : SolanaM Unit := do
   let (receipt, dest, _, pid) ← Input.parseStrict2 input

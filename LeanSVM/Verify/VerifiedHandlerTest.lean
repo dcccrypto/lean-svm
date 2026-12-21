@@ -42,7 +42,7 @@ def demoDeposit : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   event    := fun _ _ newBal => ⟨1, newBal, 0, 0, 0⟩
 
 /-- Compiled entry: `dsl_entry` unrolls `demoDeposit.entry` into straight-line zero-allocation code
-    (`lean-svm build --certify` accepts it); `demoEntry_eq` ties it back to `demoDeposit.entry`. -/
+    (`lean-svm build --certify` accepts it). `demoEntry_eq` ties it back to `demoDeposit.entry`. -/
 def demoEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry demoDeposit noClock Err.invalidAccountData input
 
@@ -100,7 +100,8 @@ theorem demoDeposit_verify {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
       (TxCommitFrame.dirtyData S.slots [idx 0])
       (demoDeposit.toUpdate.Written x 0 (S.slots.dataPtr (idx 0)) S.slots.sPre) := by
   rw [demoEntry_eq]
-  exact demoDeposit.verify_prefix demoDeposit_safe demoDeposit_bounded S Err.invalidAccountData sp 0 hLen (noClock_exec _)
+  exact demoDeposit.verify_prefix demoDeposit_safe demoDeposit_bounded S Err.invalidAccountData sp 0 hLen
+    (noClock_exec _)
 
 /-! ### 3. Concrete Non-Vacuity Witnesses (Success + 5 Rejections on a Real `LocalTxSetup`) -/
 

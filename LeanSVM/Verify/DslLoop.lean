@@ -679,7 +679,7 @@ open Lean Meta in
 /-- Beta-reduce, fold `Fin.val` of `Fin` literals / `Fin.mk`, and reduce `match` on the resulting
     `Nat` literals, everywhere including instance arguments (kernel definitional). `dsimp` skips the
     `Decidable` instance of `if c then ..`, and leaves `match (k : Fin n).val with ..` stuck because
-    `Fin` literals are values; left in place, the match compiles to `Nat.decEq` (rejected by
+    `Fin` literals are values. Left in place, the match compiles to `Nat.decEq` (rejected by
     certification) behind a lambda-lifted closure. -/
 partial def reduceFinLitMatches (e : Expr) : MetaM Expr :=
   Meta.transform e (post := fun sub => do
