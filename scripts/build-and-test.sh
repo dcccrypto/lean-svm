@@ -83,3 +83,6 @@ fi
 
 echo "=== 4. Execute all sBPF v3 programs & benchmarks on real LiteSVM 0.18 (Agave 4.x) ==="
 cargo run --manifest-path svm-runner/Cargo.toml --release
+
+echo "=== 5. VerifiedHandler DSL entries: --certify every Dsl*Test entry, LiteSVM A/B vs hand-written ==="
+./scripts/check-dsl-entries.sh --all

@@ -1,4 +1,5 @@
 import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.DslGenericEntry
 
 /-!
 Live non-vacuity smoke example for `VerifiedHandler` & `VerifiedHandler2` (Layer 1):
@@ -40,8 +41,13 @@ def demoDeposit : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   fields   := fun _ _ newBal => Writes.put 8 newBal Writes.nil
   event    := fun _ _ newBal => ⟨1, newBal, 0, 0, 0⟩
 
-@[inline] def demoEntry (input : Ptr) : SolanaM Unit :=
-  demoDeposit.entry noClock Err.invalidAccountData input
+/-- Compiled entry: `dsl_entry` unrolls `demoDeposit.entry` into straight-line zero-allocation code
+    (`lean-svm build --certify` accepts it); `demoEntry_eq` ties it back to `demoDeposit.entry`. -/
+def demoEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry demoDeposit noClock Err.invalidAccountData input
+
+theorem demoEntry_eq : demoEntry = demoDeposit.entry noClock Err.invalidAccountData :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
 
 /-! ### 2. All 4 Layer-1 Extractors (~20 LOC) -/
 
@@ -71,8 +77,9 @@ theorem demoDeposit_backward_ok {c : Chain} {ms : List TxAccMeta} {sg : List Pub
     (hOk : demoEntry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
     let idx := prefixIndex 2 hLen
     demoDeposit.PostSpec (Query.inputs c ms sg ix pid idx) 0
-      { b.sPreCpi hCpi with stackSp := sp } post (b.dataPtr (idx 0).val) :=
-  demoDeposit.backward_ok_prefix demoDeposit_bounded b hCpi sp Err.invalidAccountData hLen hNd rfl hOk
+      { b.sPreCpi hCpi with stackSp := sp } post (b.dataPtr (idx 0).val) := by
+  rw [demoEntry_eq] at hOk
+  exact demoDeposit.backward_ok_prefix demoDeposit_bounded b hCpi sp Err.invalidAccountData hLen hNd rfl hOk
 
 theorem demoDeposit_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
     {ok : Bool} {result : Pubkey → Option ChainAcct} {owner : Pubkey}
@@ -91,8 +98,9 @@ theorem demoDeposit_verify {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     Verified (demoDeposit.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c
       { S.slots.sPre with stackSp := sp } (demoEntry ACC_MEM_LO)
       (TxCommitFrame.dirtyData S.slots [idx 0])
-      (demoDeposit.toUpdate.Written x 0 (S.slots.dataPtr (idx 0)) S.slots.sPre) :=
-  demoDeposit.verify_prefix demoDeposit_safe demoDeposit_bounded S Err.invalidAccountData sp 0 hLen (noClock_exec _)
+      (demoDeposit.toUpdate.Written x 0 (S.slots.dataPtr (idx 0)) S.slots.sPre) := by
+  rw [demoEntry_eq]
+  exact demoDeposit.verify_prefix demoDeposit_safe demoDeposit_bounded S Err.invalidAccountData sp 0 hLen (noClock_exec _)
 
 /-! ### 3. Concrete Non-Vacuity Witnesses (Success + 5 Rejections on a Real `LocalTxSetup`) -/
 
@@ -280,7 +288,8 @@ theorem demoDeposit_rejects_aliased_prefix (hCpi : VerifyCpiHandler) :
   have hAlias : StrictInput.Aliased 2 aliasMetas := by
     unfold StrictInput.Aliased
     decide
-  unfold demoEntry VerifiedHandler.entry
+  rw [demoEntry_eq]
+  unfold VerifiedHandler.entry
   exact StrictInput.bind_error (parsePrefixStrict_reject_alias 2 Err.invalidAccountData hv hAlias (by decide))
 
 /-! ### 4. `VerifiedHandler2` 2-Writable-Target Positive Non-Vacuity Witness -/
@@ -312,8 +321,12 @@ def demoTransfer : VerifiedHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) (UInt
   fields₂  := fun _ _ res => Writes.put 8 res.2 Writes.nil
   event    := fun _ _ res => ⟨2, res.1, res.2, 0, 0⟩
 
-@[inline] def demoTransferEntry (input : Ptr) : SolanaM Unit :=
-  demoTransfer.entry noClock Err.invalidAccountData input
+/-- Compiled 2-target entry (`dsl_entry`), tied back to `demoTransfer.entry` by `demoTransferEntry_eq`. -/
+def demoTransferEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry demoTransfer noClock Err.invalidAccountData input
+
+theorem demoTransferEntry_eq : demoTransferEntry = demoTransfer.entry noClock Err.invalidAccountData :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
 
 theorem demoTransfer_bounded : demoTransfer.toUpdate2.Bounded :=
   demoTransfer.bounded
@@ -401,8 +414,9 @@ theorem demoTransfer_nonvacuous_ok :
   have hVal : (demoTransfer.model (Query.inputs transferChain transferMetas [authKey] depositIx demoPid
       (prefixIndex 3 (by decide))) 0).Validates (fun _ _ => False) ⟨demoPid, transferMetas, [authKey]⟩
       transferChain (demoTransferEntry ACC_MEM_LO
-        (serializeTx transferChain transferMetas [authKey] depositIx demoPid)) :=
-    hStEq ▸ hVer.valid
+        (serializeTx transferChain transferMetas [authKey] depositIx demoPid)) := by
+    rw [demoTransferEntry_eq]
+    exact hStEq ▸ hVer.valid
   have hEval : demoTransfer.toUpdate2.eval
       (Query.inputs transferChain transferMetas [authKey] depositIx demoPid (prefixIndex 3 (by decide))) 0 =
       .ok ([(8, 58)], [(8, 67)]) :=
@@ -447,6 +461,46 @@ theorem demoTransfer_nonvacuous_ok :
     simp only [Contract.words, Contract.apply, hV] at hAcc
     refine ⟨_, hAcc, ?_⟩
     decide
+
+/-! ### 5. Certified-ELF `checked_result` Instances for the Compiled Entries
+
+`lean-svm build ... demoEntry --certify` / `demoTransferEntry --certify` emit the ELFs
+(`scripts/check-dsl-entries.sh`). For any checked artifact of that program, the DSL model is the
+ELF's contract: halts, never traps, is deterministic, and commits exactly `demoDeposit.model`. -/
+
+section CheckedInstances
+open LeanSVM.Verify.CheckedProgramAuto
+
+theorem demoEntry_checked_result {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
+    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
+    {xIn : LeanSVM.Compiler.LowerObservation.Input}
+    (S : StrictInput.Prefix 2 c ms sg ix pid) (sp : UInt64) (hLen : 2 ≤ ms.length)
+    (ptr : xIn.ptr = ACC_MEM_LO)
+    (obs : CheckedCursorRuntimeObligations art demoEntry lowerPriv xIn { S.slots.sPre with stackSp := sp } ∨
+      DirectRuntimeObligations art demoEntry lowerPriv xIn { S.slots.sPre with stackSp := sp }) :
+    Contract.CheckedResult art xIn (demoDeposit.model (Query.inputs c ms sg ix pid (prefixIndex 2 hLen)) 0)
+      (fun _ _ => False) ⟨pid, ms, sg⟩ c := by
+  rw [demoEntry_eq] at obs
+  exact demoDeposit.checked_result art demoDeposit_safe demoDeposit_bounded S Err.invalidAccountData sp 0
+    hLen (noClock_exec _) ptr obs
+
+theorem demoTransferEntry_checked_result {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
+    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
+    {xIn : LeanSVM.Compiler.LowerObservation.Input}
+    (S : StrictInput.Prefix 3 c ms sg ix pid) (sp : UInt64) (hLen : 3 ≤ ms.length)
+    (ptr : xIn.ptr = ACC_MEM_LO)
+    (obs : CheckedCursorRuntimeObligations art demoTransferEntry lowerPriv xIn
+        { S.slots.sPre with stackSp := sp } ∨
+      DirectRuntimeObligations art demoTransferEntry lowerPriv xIn { S.slots.sPre with stackSp := sp }) :
+    Contract.CheckedResult art xIn (demoTransfer.model (Query.inputs c ms sg ix pid (prefixIndex 3 hLen)) 0)
+      (fun _ _ => False) ⟨pid, ms, sg⟩ c := by
+  rw [demoTransferEntry_eq] at obs
+  exact demoTransfer.checked_result art demoTransfer_safe demoTransfer_bounded S Err.invalidAccountData sp 0
+    hLen (noClock_exec _) ptr obs
+
+end CheckedInstances
 
 end LeanSVM.Verify.VerifiedHandlerTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedHandlerTest."

@@ -39,6 +39,21 @@ private def usage : String :=
 private def parseName (s : String) : Name :=
   s.splitOn "." |>.foldl (fun acc part => Name.str acc part) Name.anonymous
 
+/-- `VerifiedHandler`-DSL entries (`h.entry`, `h.entryNoClock`) go through the recursive
+    `parsePrefixStrict` and `List` spec checks, which the zero-allocation lowering rejects. -/
+private def dslEntryHint (env : Environment) (decl : Name) : Option String := do
+  let info ← env.find? decl
+  let value ← info.value?
+  let isDsl : Name → Bool
+    | .str (.str _ ty) fn =>
+      (fn == "entry" || fn == "entryNoClock") &&
+        (ty.splitOn "Handler").length > 1
+    | n => n == `LeanSVM.Verify.VerifiedHandler.parsePrefixStrict
+  guard (value.getUsedConstants.any isDsl)
+  return s!"hint: `{decl}` runs a VerifiedHandler DSL entry directly. Unroll it first:\n" ++
+    "  def myEntry (input : Ptr) : SolanaM Unit := dsl_entry h clock dupErr input   -- LeanSVM.Verify.DslGenericEntry\n" ++
+    "  theorem myEntry_eq : myEntry = h.entry clock dupErr := funext fun _ => DslEvent.verifiedBody_eq _ _"
+
 private partial def runOracleStdinLoop (stdin : IO.FS.Stream) : IO UInt32 := do
   let line ← stdin.getLine
   if line.isEmpty then return 0
@@ -198,6 +213,7 @@ def main (args : List String) : IO UInt32 := do
       match compileEntrypointCertifiedWith certificationMode env declName opts with
       | .error err =>
         IO.eprintln s!"compile error ({declStr}): {err}"
+        if let some hint := dslEntryHint env declName then IO.eprintln hint
         return 1
       | .ok res =>
         if let some parent := outPath.parent then
@@ -224,6 +240,7 @@ def main (args : List String) : IO UInt32 := do
       match compileEntrypoint env declName opts with
       | .error err =>
         IO.eprintln s!"compile error ({declStr}): {err}"
+        if let some hint := dslEntryHint env declName then IO.eprintln hint
         return 1
       | .ok res =>
         if let some parent := outPath.parent then

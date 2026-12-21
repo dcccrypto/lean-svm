@@ -1,5 +1,6 @@
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.OpContractAuto
+import LeanSVM.Verify.DslGenericEntry
 
 /-!
 Live non-vacuity smoke tests for `VerifiedCpiHandler` (Layer 2):
@@ -1419,8 +1420,12 @@ def demoClose : VerifiedCloseHandler (Fin 2) 0 Unit Unit where
   fields   := fun _ _ _ => Writes.put 0 0 Writes.nil
   event    := fun _ _ _ lam => ⟨99, lam, 0, 0, 0⟩
 
-@[inline] def demoCloseEntry (input : Ptr) : SolanaM Unit :=
-  demoClose.entryNoClock Err.invalidAccountData input
+/-- Compiled close entry (`unroll_entry`), tied back to `demoClose.entryNoClock` by `demoCloseEntry_eq`. -/
+def demoCloseEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (demoClose.entryNoClock Err.invalidAccountData input)
+
+theorem demoCloseEntry_eq : demoCloseEntry = demoClose.entryNoClock Err.invalidAccountData :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
 
 theorem demoClose_bounded : demoClose.toClose.Bounded :=
   demoClose.bounded (fun p hp => by
@@ -1475,8 +1480,9 @@ theorem demoClose_nonvacuous_ok :
     StrictInput.Prefix.ofLocal 2 (mkCloseSetup (u64Data RECEIPT_MAGIC) (by decide) [destKey])
   let x := Query.inputs c closeMetas [destKey] ByteArray.empty closePid (prefixIndex 2 (by decide))
   have hVal : (demoClose.model x 0).Validates (fun _ _ => False) ⟨closePid, closeMetas, [destKey]⟩ c
-      (demoCloseEntry ACC_MEM_LO (serializeTx c closeMetas [destKey] ByteArray.empty closePid)) :=
-    (demoClose.verify_prefix_noClock demoClose_safe demoClose_bounded P Err.invalidAccountData
+      (demoCloseEntry ACC_MEM_LO (serializeTx c closeMetas [destKey] ByteArray.empty closePid)) := by
+    rw [demoCloseEntry_eq]
+    exact (demoClose.verify_prefix_noClock demoClose_safe demoClose_bounded P Err.invalidAccountData
       STACK_MEM_HI (by decide)).valid
   have hEval : demoClose.eval x 0 = .ok [(0, 0)] := by
     rw [VerifiedCloseHandler.eval, Query.Close.eval_ok]
@@ -1526,6 +1532,7 @@ theorem demoClose_rejects_missing_signer (hCpi : VerifyCpiHandler) :
       (serializeTxWithCpi (mkCloseChain (u64Data RECEIPT_MAGIC)) closeMetas [] ByteArray.empty closePid hCpi) ≠
       .ok () post := by
   intro post hOk
+  rw [demoCloseEntry_eq] at hOk
   let S := mkCloseSetup (u64Data RECEIPT_MAGIC) (by decide) []
   have hPost := demoClose.backward_ok_prefix demoClose_bounded S.slots hCpi STACK_MEM_HI
     Err.invalidAccountData (by decide) (fun _ => S.nonDup _) (noClock_exec _) hOk
@@ -1550,10 +1557,29 @@ theorem demoClose_rejects_aliased_prefix (hCpi : VerifyCpiHandler) :
       rcases hm with rfl | rfl
       all_goals decide)
   have hv := serializeTxWithCpi_valid_input_of_bounds c aliasMetas [receiptKey] ByteArray.empty closePid hCpi hB
-  unfold demoCloseEntry VerifiedCloseHandler.entryNoClock VerifiedCloseHandler.entry
+  rw [demoCloseEntry_eq]
+  unfold VerifiedCloseHandler.entryNoClock VerifiedCloseHandler.entry
   exact StrictInput.bind_error (parsePrefixStrict_reject_alias 2 Err.invalidAccountData hv
     (by unfold StrictInput.Aliased
         decide) (by decide))
+
+/-- Certified-ELF instance: for any checked artifact of `demoCloseEntry` (`lean-svm build ...
+    demoCloseEntry --certify`), the ELF halts, never traps, and commits exactly `demoClose.model`. -/
+theorem demoCloseEntry_checked_result {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
+    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
+    {xIn : LeanSVM.Compiler.LowerObservation.Input}
+    (S : StrictInput.Prefix 2 c ms sg ix pid) (sp : UInt64) (hLen : 2 ≤ ms.length)
+    (ptr : xIn.ptr = ACC_MEM_LO)
+    (obs : CheckedProgramAuto.CheckedCursorRuntimeObligations art demoCloseEntry lowerPriv xIn
+        { S.slots.sPre with stackSp := sp } ∨
+      CheckedProgramAuto.DirectRuntimeObligations art demoCloseEntry lowerPriv xIn
+        { S.slots.sPre with stackSp := sp }) :
+    Contract.CheckedResult art xIn (demoClose.model (Query.inputs c ms sg ix pid (prefixIndex 2 hLen)) 0)
+      (fun _ _ => False) ⟨pid, ms, sg⟩ c := by
+  rw [demoCloseEntry_eq] at obs
+  exact demoClose.checked_result art demoClose_safe demoClose_bounded S Err.invalidAccountData sp 0
+    hLen (noClock_exec _) ptr obs
 
 end LeanSVM.Verify.VerifiedCpiHandlerTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandlerTest."
