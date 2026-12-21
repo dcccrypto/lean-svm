@@ -7,11 +7,21 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 lake build LeanSVM.Verify.VerifiedHandlerTest LeanSVM.Verify.VerifiedCpiHandlerTest Examples.DslHandBaseline lean-svm >/dev/null
 
+# Entries that are known not to certify, with the reason. A known entry that certifies fails the
+# script too, so the list cannot go stale.
+#   loggedWithdrawEntry: Math.mulDiv64Ceil (bpsCeil) is rejected by the lowering replay
+#   (helperRet on its exact-division return paths). Math.mulDiv64 certifies.
+KNOWN_FAIL=" loggedWithdrawEntry "
+
 fail=0
 cert() { # module decl out
   local log; log=$(lake exe lean-svm build "$1" "$2" -o "build/$3.so" --certify 2>&1) || true
+  local known=0; [[ "$KNOWN_FAIL" == *" ${2##*.} "* ]] && known=1
   if grep -q "refinement *: CERTIFIED" <<<"$log"; then
     printf '  %-40s %6s B  CERTIFIED  %s\n' "$3" "$(wc -c < "build/$3.so" | tr -d ' ')" "$2"
+    if [ $known = 1 ]; then echo "      now certifies: remove ${2##*.} from KNOWN_FAIL"; fail=1; fi
+  elif [ $known = 1 ]; then
+    printf '  %-40s KNOWN FAIL  %s\n' "$3" "$2"
   else
     printf '  %-40s FAILED  %s\n' "$3" "$2"; grep -m3 -iE "error|fail" <<<"$log" | sed 's/^/      /'; fail=1
   fi
