@@ -314,7 +314,7 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← inferType e
   let (e', _) ← dsimp workExpr ctx (simprocs := #[simprocs])
-  let e' ← betaReduceFinCases e'
+  let e' ← DslLoop.reduceFinLitMatches (← betaReduceFinCases e')
   let (e'', hPk?) ← DslEvent.lowerPubkeyEq4 e'
   let proof ← match stepPrf?, hPk? with
     | some p, none => pure p

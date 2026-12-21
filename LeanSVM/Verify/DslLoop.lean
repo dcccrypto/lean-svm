@@ -675,6 +675,27 @@ def unrollLoopDecls : Array Name := #[
   ``ArrayLayout.elemOff, ``List.finRange, ``List.ofFn, ``Fin.foldr, ``Fin.foldr.loop, ``Fin.succ,
   ``List.map, ``List.flatMap, ``List.append]
 
+open Lean Meta in
+/-- Beta-reduce, fold `Fin.val` of `Fin` literals / `Fin.mk`, and reduce `match` on the resulting
+    `Nat` literals, everywhere including instance arguments (kernel definitional). `dsimp` skips the
+    `Decidable` instance of `if c then ..`, and leaves `match (k : Fin n).val with ..` stuck because
+    `Fin` literals are values; left in place, the match compiles to `Nat.decEq` (rejected by
+    certification) behind a lambda-lifted closure. -/
+partial def reduceFinLitMatches (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun sub => do
+    if sub.isHeadBetaTarget then
+      return .visit sub.headBeta
+    if sub.isAppOfArity ``Fin.val 2 then
+      let x := sub.appArg!
+      if x.isAppOfArity ``Fin.mk 3 then
+        return .visit (x.getArg! 1)
+      if let some ⟨_, v⟩ ← getFinValue? x then
+        return .done (mkNatLit v.val)
+    if (← isMatcherApp sub) then
+      if let .reduced r ← reduceMatcher? sub then
+        return .visit r.headBeta
+    return .continue)
+
 open Lean Meta Elab Term in
 /-- Pure kernel-definitional compile-time unroller for `SlotTable` loops, emitting straight-line
     zero-allocation `SolanaM` code anchored to the declarative expression by `Eq.refl`. -/
@@ -694,6 +715,7 @@ elab "unroll_loop " "[" ids:ident,* "]" t:term : term => do
     (simpTheorems := #[simpThms])
   let simprocs ← Simp.getSimprocs
   let (e', _) ← Lean.Meta.dsimp e ctx #[simprocs]
+  let e' ← reduceFinLitMatches e'
   return mkApp4 (mkConst ``verifiedLoop) ty e' e (mkApp2 (mkConst ``Eq.refl [u]) ty e)
 
 end LeanSVM.Verify.DslLoop
