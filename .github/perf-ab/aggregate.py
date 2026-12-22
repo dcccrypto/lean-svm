@@ -1,51 +1,50 @@
 #!/usr/bin/env python3
-"""Aggregate per-pair times.tsv files into a table (median, min, max, per-pair ratios)."""
-import csv, glob, json, statistics as st, sys, os
+"""Aggregate times.tsv files (res/*/*/times.tsv) per variant: median, min-max, per-pair change.
+Only complete pairs count (both sides rc=0 for lake_build); certify entries only when rc=0 on both sides."""
+import csv, glob, json, os, statistics as st, sys
 
 root = sys.argv[1]
 rows = []
-for f in sorted(glob.glob(os.path.join(root, "*", "times.tsv"))):
+for f in sorted(glob.glob(os.path.join(root, "*", "*", "times.tsv"))):
     with open(f) as fh:
         rows += list(csv.DictReader(fh, delimiter="\t"))
-pairs = {}
+data = {}  # variant -> rep -> side -> phase -> (rc, wall, cpu)
 for r in rows:
-    if r["rc"] != "0":
-        continue
-    p = pairs.setdefault(int(r["rep"]), {"base": {}, "patched": {}})
-    p[r["side"]][r["phase"]] = (float(r["wall_s"]), float(r["user_s"]) + float(r["sys_s"]))
+    data.setdefault(r["variant"], {}).setdefault(int(r["rep"]), {"base": {}, "patched": {}})[r["side"]][r["phase"]] = (
+        int(r["rc"]), float(r["wall_s"]), float(r["user_s"]) + float(r["sys_s"]))
 
-def phase_total(side, rep, kind):
-    d = pairs[rep][side]
-    ph = [k for k in d if k.startswith("certify_")]
-    if kind == "build":
-        return d.get("lake_build")
-    if not ph:
-        return None
-    return (sum(d[k][0] for k in ph), sum(d[k][1] for k in ph))
+def total(d, prefix, ok_phases):
+    ph = [k for k in d if k.startswith(prefix) and k in ok_phases]
+    return sum(d[k][1] for k in ph), sum(d[k][2] for k in ph), len(ph)
 
-out = {}
-lines = []
-for kind in ("build", "certify"):
-    for i, name in ((0, "wall"), (1, "cpu")):
-        b, p, ratios = [], [], []
-        for rep in sorted(pairs):
-            x, y = phase_total("base", rep, kind), phase_total("patched", rep, kind)
-            if x is None or y is None:
+out, lines = {}, []
+for variant, reps in sorted(data.items()):
+    for kind in ("lake_build", "certify_", "std_"):
+        for idx, name in ((1, "wall"), (2, "cpu")):
+            b, p, ratios = [], [], []
+            for rep, sides in sorted(reps.items()):
+                B, P = sides["base"], sides["patched"]
+                if kind == "lake_build":
+                    if "lake_build" not in B or "lake_build" not in P or B["lake_build"][0] or P["lake_build"][0]:
+                        continue
+                    x, y = B["lake_build"][idx], P["lake_build"][idx]
+                else:
+                    ok = {k for k in B if k in P and B[k][0] == 0 and P[k][0] == 0}
+                    if not ok or "lake_build" not in B or "lake_build" not in P:
+                        continue
+                    x = sum(B[k][idx] for k in ok if k.startswith(kind)); y = sum(P[k][idx] for k in ok if k.startswith(kind))
+                    if x == 0:
+                        continue
+                b.append(x); p.append(y); ratios.append(y / x - 1)
+            if not b:
                 continue
-            b.append(x[i]); p.append(y[i]); ratios.append(y[i] / x[i] - 1.0)
-        if not b:
-            continue
-        key = f"{kind}_{name}"
-        out[key] = dict(n=len(b), base=b, patched=p, ratio_pct=[round(100 * r, 2) for r in ratios],
-                        base_median=st.median(b), patched_median=st.median(p),
-                        median_pair_delta_pct=round(100 * st.median(ratios), 2),
-                        delta_of_medians_pct=round(100 * (st.median(p) / st.median(b) - 1), 2))
-        lines.append(
-            f"| {kind} {name} | {len(b)} | {st.median(b):.1f} ({min(b):.1f}-{max(b):.1f}) | "
-            f"{st.median(p):.1f} ({min(p):.1f}-{max(p):.1f}) | "
-            f"{100 * st.median(ratios):+.1f}% (pairs {min(ratios)*100:+.1f}..{max(ratios)*100:+.1f}%) |")
-hdr = ["| metric (s) | pairs | base median (min-max) | patched median (min-max) | per-pair change, median (range) |",
-       "|---|---|---|---|---|"]
+            label = {"lake_build": "lake build", "certify_": "certify phase", "std_": "plain ELF builds"}[kind]
+            out[f"{variant}/{label}/{name}"] = dict(n=len(b), base=b, patched=p, pair_change_pct=[round(100 * r, 2) for r in ratios])
+            lines.append(f"| {variant} | {label} {name} | {len(b)} | {st.median(b):.1f} ({min(b):.1f}-{max(b):.1f}) | "
+                         f"{st.median(p):.1f} ({min(p):.1f}-{max(p):.1f}) | "
+                         f"{100 * st.median(ratios):+.1f}% ({100*min(ratios):+.1f}..{100*max(ratios):+.1f}%) |")
+hdr = ["| variant | metric (s) | complete pairs | base median (min-max) | variant median (min-max) | per-pair change, median (range) |",
+       "|---|---|---|---|---|---|"]
 txt = "\n".join(hdr + lines)
 print(txt)
 json.dump(out, open(os.path.join(root, "summary.json"), "w"), indent=1)

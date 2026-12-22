@@ -1,7 +1,7 @@
 name: perf-ab
-# Manual A/B of a build speed-up: base and patched are built cold, one after the other, on the SAME
-# GitHub-hosted runner (one job per pair; order swapped between pairs). Reports wall and CPU time
-# for `lake build` and for the `--certify` / `certify --kernel-proof` phase.
+# Manual A/B of build speed-ups: for each variant, base and variant are built cold, one after the
+# other, on the SAME GitHub-hosted runner (one job per pair; order swapped between pairs).
+# Reports wall and CPU time for `lake build` (and, for variants with certify=1, the certify phase).
 on:
   push:
     branches: ['perf/ab-*']
@@ -10,17 +10,13 @@ on:
       base:
         description: base commit
         default: 3f45601a798befb52394f1e715f50bfe99c539c2
-      patched:
-        description: patched commit
-        default: 57ced2d
-      reps:
-        description: pairs (JSON list)
-        default: '[1,2,3,4,5,6]'
-permissions:
-  contents: read
+      jobs:
+        description: 'JSON list of {name, ref, certify, rep}; one A/B pair each'
+        default: ''
 env:
   BASE_REF: ${{ inputs.base || '3f45601a798befb52394f1e715f50bfe99c539c2' }}
-  PATCH_REF: ${{ inputs.patched || '57ced2d' }}
+permissions:
+  contents: read
 jobs:
   pair:
     runs-on: ubuntu-latest
@@ -28,11 +24,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: ${{ fromJSON(inputs.reps || '[1,2,3,4,5,6]') }}
+        job: ${{ fromJSON(inputs.jobs || '[{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":1},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":2},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":3},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":4},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":5},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":6},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":7},{"name":"full","ref":"57ced2d3a6003069d806f300afbb3e2bda5f83b0","certify":1,"rep":8},{"name":"facade","ref":"origin/perf/split-facade","certify":0,"rep":1},{"name":"facade","ref":"origin/perf/split-facade","certify":0,"rep":2},{"name":"facade","ref":"origin/perf/split-facade","certify":0,"rep":3},{"name":"facade","ref":"origin/perf/split-facade","certify":0,"rep":4},{"name":"facade","ref":"origin/perf/split-facade","certify":0,"rep":5},{"name":"checker","ref":"origin/perf/split-checker","certify":0,"rep":1},{"name":"checker","ref":"origin/perf/split-checker","certify":0,"rep":2},{"name":"checker","ref":"origin/perf/split-checker","certify":0,"rep":3},{"name":"checker","ref":"origin/perf/split-checker","certify":0,"rep":4},{"name":"checker","ref":"origin/perf/split-checker","certify":0,"rep":5},{"name":"imports","ref":"origin/perf/split-imports","certify":0,"rep":1},{"name":"imports","ref":"origin/perf/split-imports","certify":0,"rep":2},{"name":"imports","ref":"origin/perf/split-imports","certify":0,"rep":3},{"name":"imports","ref":"origin/perf/split-imports","certify":0,"rep":4},{"name":"imports","ref":"origin/perf/split-imports","certify":0,"rep":5}]') }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Extra swap (the build can starve the runner agent)
+        run: |
+          sudo fallocate -l 8G /extra.swap && sudo chmod 600 /extra.swap && sudo mkswap /extra.swap && sudo swapon /extra.swap
+          free -g
       - name: Install elan and the pinned toolchain
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
@@ -40,21 +40,22 @@ jobs:
           export PATH="$HOME/.elan/bin:$PATH"
           elan toolchain install "$(cat lean-toolchain)"
           lean --version
-      - name: Resolve commits
-        run: |
-          git rev-parse --verify "$BASE_REF^{commit}"
-          git rev-parse --verify "$PATCH_REF^{commit}"
       - name: A/B pair
+        env:
+          VAR_REF: ${{ matrix.job.ref }}
+          VAR_NAME: ${{ matrix.job.name }}
+          VAR_CERT: ${{ matrix.job.certify }}
+          REP: ${{ matrix.job.rep }}
         run: |
-          .github/perf-ab/pair.sh "${{ matrix.rep }}" \
+          .github/perf-ab/pair.sh "$REP" \
             "$(git rev-parse "$BASE_REF^{commit}")" \
-            "$(git rev-parse "$PATCH_REF^{commit}")" \
-            "$PWD/out/pair-${{ matrix.rep }}"
+            "$(git rev-parse "$VAR_REF^{commit}")" \
+            "$PWD/out/$VAR_NAME-$REP" "$VAR_NAME" "$VAR_CERT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pair-${{ matrix.rep }}
-          path: out/pair-${{ matrix.rep }}
+          name: pair-${{ matrix.job.name }}-${{ matrix.job.rep }}
+          path: out/
   summary:
     needs: pair
     if: always()
@@ -67,8 +68,8 @@ jobs:
       - name: Aggregate
         run: |
           python3 -I .github/perf-ab/aggregate.py res | tee -a "$GITHUB_STEP_SUMMARY"
-          cat res/*/runner.txt | head -n 12 | tee -a "$GITHUB_STEP_SUMMARY"
-          cat res/*/elf_identity.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          cat res/*/*/runner.txt | sort | uniq -c | sort -rn | head -n 12 | tee -a "$GITHUB_STEP_SUMMARY"
+          cat res/*/*/elf_identity.txt | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: summary
