@@ -16,7 +16,8 @@
     3: `metas = [payer, payee]`,        `infos = [payer]`
     4: `metas = [payer, payee, payee]`, `infos = [payee, payer]`
 -/
-import LeanSVM
+import LeanSVM.Input
+import LeanSVM.CPI
 
 open LeanSVM
 

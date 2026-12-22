@@ -11,8 +11,10 @@
   Instruction data:
     8 bytes little-endian `UInt64` transfer amount in lamports.
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Verify.ConstructiveAuto
+import LeanSVM.Verify.SplTransferAuto
+import LeanSVM.Verify.Hygiene
 
 open LeanSVM
 

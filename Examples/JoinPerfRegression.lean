@@ -5,7 +5,7 @@
   exercising `LowerEdgeFast.protectedAllForSet`, `LowerControl.checkJpFast`,
   `LowerControl.checkJmpFast`, `LowerControl.blockAtFast`, and `LowerTrace.inferMasks`.
 -/
-import LeanSVM
+import LeanSVM.Input
 
 open LeanSVM
 

@@ -9,7 +9,7 @@
   Accounts:
     0. `[writable]` State account (>= 40 bytes: `[0..32]` = sha256(ix_data), `[32..40]` = slot u64)
 -/
-import LeanSVM
+import LeanSVM.Input
 
 open LeanSVM
 

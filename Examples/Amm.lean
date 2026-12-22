@@ -28,8 +28,14 @@
     3 (RemoveLiquidity) : [3, lpBurn:u64, minA:u64, minB:u64]
       Accounts (11): [user(S), pool(W), pdaAuth, mintA, mintB, vaultA(W), vaultB(W), userA(W), userB(W), tokProgA, tokProgB]
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Math
+import LeanSVM.CPI
+import LeanSVM.Token2022
+import LeanSVM.Verify.AccountFrameAuto
+import LeanSVM.Verify.TxCommitAuto
+import LeanSVM.Verify.SplTransferAuto
+import LeanSVM.Verify.Hygiene
 
 open LeanSVM
 open LeanSVM.Math

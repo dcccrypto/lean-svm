@@ -27,8 +27,9 @@
     4: `set_then_null_size_probe(payload)` — calls `sol_set_return_data(payload)`, calls
        `sol_get_return_data(0, 0, 0)`, stores returned length at `data[0..8)`.
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Ed25519
+import LeanSVM.Verify.CryptoPda
 
 open LeanSVM
 

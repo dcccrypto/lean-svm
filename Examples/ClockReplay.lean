@@ -1,4 +1,5 @@
-import LeanSVM
+import LeanSVM.Runtime
+import LeanSVM.Compiler.ReplaySyscall
 open LeanSVM
 
 namespace Examples.ClockReplay

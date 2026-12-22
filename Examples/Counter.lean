@@ -11,8 +11,9 @@
     `2` + `u64_le` : Add (checked count + delta)
     `3`            : Reset (requires signer; set count = 0)
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Verify.ConstructiveAuto
+import LeanSVM.Verify.Hygiene
 
 open LeanSVM
 

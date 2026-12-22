@@ -23,8 +23,14 @@
     [128..136] endSlot      : u64
     [136..144] settledPrice : u64
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Math
+import LeanSVM.CPI
+import LeanSVM.Token2022
+import LeanSVM.Verify.TxCommitAuto
+import LeanSVM.Verify.SplTokenSpecs
+import LeanSVM.Verify.SplTransferAuto
+import LeanSVM.Verify.Hygiene
 
 open LeanSVM
 open LeanSVM.Math
