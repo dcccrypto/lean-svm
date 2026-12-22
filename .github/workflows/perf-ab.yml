@@ -3,6 +3,8 @@ name: perf-ab
 # GitHub-hosted runner (one job per pair; order swapped between pairs). Reports wall and CPU time
 # for `lake build` and for the `--certify` / `certify --kernel-proof` phase.
 on:
+  push:
+    branches: ['perf/ab-*']
   workflow_dispatch:
     inputs:
       base:
@@ -16,6 +18,9 @@ on:
         default: '[1,2,3,4,5,6]'
 permissions:
   contents: read
+env:
+  BASE_REF: ${{ inputs.base || '3f45601a798befb52394f1e715f50bfe99c539c2' }}
+  PATCH_REF: ${{ inputs.patched || '57ced2d' }}
 jobs:
   pair:
     runs-on: ubuntu-latest
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: ${{ fromJSON(inputs.reps) }}
+        rep: ${{ fromJSON(inputs.reps || '[1,2,3,4,5,6]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,13 +42,13 @@ jobs:
           lean --version
       - name: Resolve commits
         run: |
-          git rev-parse --verify "${{ inputs.base }}^{commit}"
-          git rev-parse --verify "${{ inputs.patched }}^{commit}"
+          git rev-parse --verify "$BASE_REF^{commit}"
+          git rev-parse --verify "$PATCH_REF^{commit}"
       - name: A/B pair
         run: |
           .github/perf-ab/pair.sh "${{ matrix.rep }}" \
-            "$(git rev-parse '${{ inputs.base }}^{commit}')" \
-            "$(git rev-parse '${{ inputs.patched }}^{commit}')" \
+            "$(git rev-parse "$BASE_REF^{commit}")" \
+            "$(git rev-parse "$PATCH_REF^{commit}")" \
             "$PWD/out/pair-${{ matrix.rep }}"
       - uses: actions/upload-artifact@v4
         if: always()
