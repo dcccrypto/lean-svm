@@ -4448,9 +4448,12 @@ private structure InitInfo where
     read before being written: by direct loads, syscall buffers, callee reads through passed
     buffers (`EscSummary.reads`, after their `mustWrites`), and, at descriptor syscalls and calls
     to helpers with `deepReads`, every buffer whose pointer is stored in frame memory (or passed to
-    that helper). Zeroing exactly those words at entry reproduces `SolanaM`'s fresh zeros; every
+    that helper). Facts are the block's branch-refined ones where it has them. A read whose address
+    or length still has no fact counts every buffer (or parameter) its pointer may reach, so an
+    unknown range is zeroed, never skipped. Zeroing exactly those words at entry reproduces `SolanaM`'s fresh zeros; every
     other byte is written before it is read. -/
 private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (facts : Std.HashMap VReg IvFact)
+    (blkFacts : Std.HashMap BlockId (Std.HashMap VReg IvFact))
     (allocExt : Std.HashMap VReg Nat) (summaries : Std.HashMap String EscSummary) : InitInfo := Id.run do
   let fs : Int := st.frameSize
   let fsN := fs.toNat
@@ -4473,50 +4476,24 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
   let allocBits (d : VReg) : Nat := match allocOff.get? d, allocExt.get? d with
     | some o, some n => bits o (o + n)
     | _, _ => 0
-  -- Where `v + off` (a span of `n` bytes) may lie: `.inl` frame range, `.inr (k, range)` behind param `k`.
-  let where? (v : VReg) (off : Int) (n : Nat) (exact : Bool) : Option ((Int × Int) ⊕ (Nat × Int × Int)) :=
-    match facts.get? v with
-    | some (.ptr (.alloc a) lo hi) =>
-      match allocOff.get? a with
-      | some o => if exact && lo != hi then none else some (.inl (o + lo + off, o + hi + off + n))
-      | none => none
-    | some (.ptr (.sym (.param k)) lo hi) =>
-      if k < nV && !(exact && lo != hi) then some (.inr (k, lo + off, hi + off + n)) else none
-    | _ => none
-  -- A read through a value that may be any of several bases must count every base. Missing one
-  -- would leave a stale sBPF word unzeroed (lean-svm#53). Writes stay on `where?`, which refuses
-  -- `alts`, so a multi-base store is not treated as a must-write.
-  let addAlt (rdF : Nat) (rdP : Array (Nat × Int × Int)) (v : VReg) (off len : Int) :
-      Option (Nat × Array (Nat × Int × Int)) :=
-    match facts.get? v with
-    | some (.alts bs) =>
-      let locs : List ((Int × Int) ⊕ (Nat × Int × Int)) :=
-        if bs.isEmpty then [.inl (-fs, 0)]
-        else
-          bs.map fun (b, lo, hi) =>
-            match b with
-            | .alloc a =>
-              match allocOff.get? a with
-              | some o => .inl (o + lo + off, o + hi + off + len)
-              | none => .inl (-fs, 0)
-            | .sym (.param k) =>
-              if k < nV then .inr (k, lo + off, hi + off + len) else .inl (-fs, 0)
-            | .sym (.slot ..) => .inl (-fs, 0)
-      some (locs.foldl (fun acc loc =>
-        match loc with
-        | .inl (l, h) => (acc.1 ||| bits l h, acc.2)
-        | .inr (k, l, h) => (acc.1, acc.2.push (k, l, h))) (rdF, rdP))
-    | _ => none
   let framesIn (m : Nat) : Nat := Id.run do
     let mut r := 0
     for i in [0:st.srcs.size] do
       if m &&& (1 <<< i) != 0 then
         if let .frame d := st.srcs[i]! then r := r ||| allocBits d
     return r
-  let lenOf (args : Array VReg) (j mul : Nat) : Option (Nat × Nat) :=
-    match facts.get? (args.getD j 0) with
-    | some (.scalar lo hi) => some (lo * mul, hi * mul)
-    | _ => none
+  -- Every byte a read through `v` may touch when its address or length has no fact.
+  let anyOf (v : VReg) : Nat × Array (Nat × Int × Int) := Id.run do
+    let m := st.mask v
+    let mut fr := 0
+    let mut ps : Array (Nat × Int × Int) := #[]
+    for i in [0:st.srcs.size] do
+      if m &&& (1 <<< i) != 0 then
+        match st.srcs[i]! with
+        | .frame d => fr := fr ||| (let b := allocBits d; if b == 0 then bits (-fs) 0 else b)
+        | .param k => if k < nV then ps := ps.push (k, 0, (pw : Int))
+        | _ => pure ()
+    return (fr, ps)
   let mut deep := false
   for (i, _) in st.acc do
     if let some (.slot ..) := st.srcs[i]? then deep := true
@@ -4556,6 +4533,46 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
       reads := Array.replicate nV 0
       extraReads := #[]
       for blk in f.blocks do
+        let refined := blkFacts.getD blk.id {}
+        let factOf (v : VReg) : Option IvFact := refined.get? v <|> facts.get? v
+        -- Where `v + off` (a span of `n` bytes) may lie: `.inl` frame range, `.inr (k, range)` behind param `k`.
+        let where? (v : VReg) (off : Int) (n : Nat) (exact : Bool) : Option ((Int × Int) ⊕ (Nat × Int × Int)) :=
+          match factOf v with
+          | some (.ptr (.alloc a) lo hi) =>
+            match allocOff.get? a with
+            | some o => if exact && lo != hi then none else some (.inl (o + lo + off, o + hi + off + n))
+            | none => none
+          | some (.ptr (.sym (.param k)) lo hi) =>
+            if k < nV && !(exact && lo != hi) then some (.inr (k, lo + off, hi + off + n)) else none
+          | _ => none
+        -- A read through a value that may be any of several bases must count every base. Missing one
+        -- would leave a stale sBPF word unzeroed (lean-svm#53). Writes stay on `where?`, which refuses
+        -- `alts`, so a multi-base store is not treated as a must-write.
+        let addAlt (rdF : Nat) (rdP : Array (Nat × Int × Int)) (v : VReg) (off len : Int) :
+            Option (Nat × Array (Nat × Int × Int)) :=
+          match factOf v with
+          | some (.alts bs) =>
+            let locs : List ((Int × Int) ⊕ (Nat × Int × Int)) :=
+              if bs.isEmpty then [.inl (-fs, 0)]
+              else
+                bs.map fun (b, lo, hi) =>
+                  match b with
+                  | .alloc a =>
+                    match allocOff.get? a with
+                    | some o => .inl (o + lo + off, o + hi + off + len)
+                    | none => .inl (-fs, 0)
+                  | .sym (.param k) =>
+                    if k < nV then .inr (k, lo + off, hi + off + len) else .inl (-fs, 0)
+                  | .sym (.slot ..) => .inl (-fs, 0)
+            some (locs.foldl (fun acc loc =>
+              match loc with
+              | .inl (l, h) => (acc.1 ||| bits l h, acc.2)
+              | .inr (k, l, h) => (acc.1, acc.2.push (k, l, h))) (rdF, rdP))
+          | _ => none
+        let lenOf (args : Array VReg) (j mul : Nat) : Option (Nat × Nat) :=
+          match factOf (args.getD j 0) with
+          | some (.scalar lo hi) => some (lo * mul, hi * mul)
+          | _ => none
         let init : Nat × Array Nat :=
           if blk.id == entryId then (zeroMask, Array.replicate nV 0)
           else
@@ -4591,7 +4608,10 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                 match where? base off.toInt (memSizeBytes' sz) false with
                 | some (.inl (l, h)) => rdF := bits l h
                 | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-                | none => pure ()
+                | none => do
+                  let (af, ap) := anyOf base
+                  rdF := rdF ||| af
+                  rdP := rdP ++ ap
           | .syscall _ sym args =>
             for (i, r?, isWrite) in syscallBufs sym (lenOf args) do
               match r?, isWrite with
@@ -4604,20 +4624,27 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                   match where? (args.getD i 0) 0 hi false with
                   | some (.inl (l, h)) => rdF := rdF ||| bits l h
                   | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-                  | none => pure ()
+                  | none => do
+                    let (af, ap) := anyOf (args.getD i 0)
+                    rdF := rdF ||| af
+                    rdP := rdP ++ ap
               | some (lo, _), true =>
                 match where? (args.getD i 0) 0 lo true with
                 | some (.inl (l, h)) => wrF := wrF ||| bits l h
                 | some (.inr (k, l, h)) => wrP := wrP.push (k, pbits l h)
                 | none => pure ()
-              | none, _ => pure ()
+              | none, false => do
+                let (af, ap) := anyOf (args.getD i 0)
+                rdF := rdF ||| af
+                rdP := rdP ++ ap
+              | none, true => pure ()
             if isDescriptorSyscall sym || !isModeledSyscall sym then rdF := rdF ||| framesIn st.allFrame
           | .call _ lbl args =>
             match summaries.get? lbl with
             | some sm =>
               let directCnt := if sm.usesPack then min sm.numVals 4 else sm.numVals
               let packBase? : Option Int := if sm.usesPack then
-                  (facts.get? (args.getD 4 0)).bind fun
+                  (factOf (args.getD 4 0)).bind fun
                     | .ptr (.alloc a) lo hi => if lo == hi then (allocOff.get? a).map (· + lo) else none
                     | _ => none
                 else none
@@ -4626,6 +4653,9 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                 else packBase?.bind fun pb => lastStackStore.get? (pb + ((k - 4) * 8 : Int))
               if sm.final then
                 for (k, rlo, rhi) in sm.reads do
+                  if (argV k).isNone then
+                    rdF := rdF ||| bits (-fs) 0
+                    for j in [0:nV] do rdP := rdP.push (j, 0, (pw : Int))
                   if let some v := argV k then
                     match addAlt rdF rdP v rlo (rhi - rlo) with
                     | some (f, p) =>
@@ -4635,7 +4665,10 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                       match where? v rlo 0 false with
                       | some (.inl (l, h)) => rdF := rdF ||| bits l (h + rhi - rlo)
                       | some (.inr (j, l, h)) => rdP := rdP.push (j, l, h + rhi - rlo)
-                      | none => pure ()
+                      | none => do
+                        let (af, ap) := anyOf v
+                        rdF := rdF ||| af
+                        rdP := rdP ++ ap
                 for (k, wlo, whi) in sm.mustWrites do
                   if let some v := argV k then
                     match where? v wlo 0 true with
@@ -6181,7 +6214,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     | _ => none
   let init : InitInfo :=
     if layoutOnly || st.escape.isSome then {}
-    else uninitZeroWords f valRegs st facts allocExt summaries
+    else uninitZeroWords f valRegs st facts escFacts.blkFacts allocExt summaries
   let clear (m : Nat) : Nat := natAndNot m st.frameBits
   let summary : EscSummary := { shape with
     deepReads := init.deepReads
