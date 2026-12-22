@@ -1371,15 +1371,40 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let allName := pfx ++ `Audit ++ `AllPromises
   let regName := pfx ++ `Audit ++ `promiseWitnesses
   let instNames := (Meta.instanceExtension.getState env).instanceNames
-  let (auditConsts, implUserDecls, proofUserDecls) :=
-    env.constants.fold (init := (#[], #[], #[])) fun (auds, impls, prfs) n ci =>
-      match declSubDir env pfx n with
-      | some "Audit" => (auds.push n, impls, prfs)
+  let (auditConsts, implUserDecls, proofUserDecls) := Id.run do
+    let mut auds : Array Name := #[]
+    let mut impls : Array Name := #[]
+    let mut prfs : Array Name := #[]
+    for i in [0:mods.size] do
+      match subDirOf pfx mods[i]! with
+      | some "Audit" =>
+        let md := env.header.moduleData[i]!
+        for n in md.constNames do
+          auds := auds.push n
       | some "Impl" =>
-        if isUserDecl env instNames n ci then (auds, impls.push n, prfs) else (auds, impls, prfs)
+        let md := env.header.moduleData[i]!
+        for j in [0:md.constNames.size] do
+          let n := md.constNames[j]!
+          let ci := md.constants[j]!
+          if isUserDecl env instNames n ci then
+            impls := impls.push n
       | some "Proofs" =>
-        if isUserDecl env instNames n ci then (auds, impls, prfs.push n) else (auds, impls, prfs)
-      | _ => (auds, impls, prfs)
+        let md := env.header.moduleData[i]!
+        for j in [0:md.constNames.size] do
+          let n := md.constNames[j]!
+          let ci := md.constants[j]!
+          if isUserDecl env instNames n ci then
+            prfs := prfs.push n
+      | _ => pure ()
+    for (n, ci) in env.constants.map₂.toList do
+      match subDirOf pfx ((privateToUserName? n).getD n) with
+      | some "Audit" => auds := auds.push n
+      | some "Impl" =>
+        if isUserDecl env instNames n ci then impls := impls.push n
+      | some "Proofs" =>
+        if isUserDecl env instNames n ci then prfs := prfs.push n
+      | _ => pure ()
+    return (auds, impls, prfs)
   let allDefOpt : Option DefinitionVal :=
     match env.find? allName with
     | some (.defnInfo d) => some d
@@ -1585,14 +1610,23 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let mut masks : Std.HashMap Name (Array Bool) := {}
   let isSvmCountedMod (m : Name) : Bool :=
     isSvmAuditedMod m || (isSvmProgramRuntimeMod m && !safeExtra.contains m)
-  let isTrackedMod (m : Name) : Bool :=
-    isSvmCountedMod m || safeExtra.contains m ||
-      match subDirOf pfx m with
-      | some d => ["Impl", "Audit", "Proofs", "Abi"].contains d
-      | none => false
+  let (svmRanges, svmRangeErrs) ← collectModRanges env pfx reach isSvmCountedMod
+  for e in svmRangeErrs do errs := errs.push e
+  let (progImplRanges, progRangeErrs) ← collectModRanges env pfx reach (safeExtra.contains ·)
+  for e in progRangeErrs do errs := errs.push e
+  let mut neededSet : NameSet := {}
+  for (_, m, _, _) in svmRanges do
+    neededSet := neededSet.insert m
+  for (_, m, _, _) in progImplRanges do
+    neededSet := neededSet.insert m
+  let isProgDirMod (m : Name) : Bool :=
+    match subDirOf pfx m with
+    | some d => ["Impl", "Audit", "Proofs", "Abi"].contains d
+    | none => false
   let allTrackedMods :=
-    let imported := mods.toList.filter isTrackedMod
-    if isTrackedMod env.mainModule && !imported.contains env.mainModule then
+    let imported := mods.toList.filter fun m => isProgDirMod m || neededSet.contains m
+    if (isProgDirMod env.mainModule || neededSet.contains env.mainModule) &&
+        !imported.contains env.mainModule then
       env.mainModule :: imported
     else imported
   for m in allTrackedMods do
@@ -1605,12 +1639,8 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     else
       unless allowInMemory && m == env.mainModule do
         errs := errs.push s!"SURFACE RULE [{pfx}]: source file not found for module {m}"
-  let (svmRanges, svmRangeErrs) ← collectModRanges env pfx reach isSvmCountedMod
-  for e in svmRangeErrs do errs := errs.push e
   let (svmAud, svmSumErrs) := sumAuditedRanges pfx masks svmRanges
   for e in svmSumErrs do errs := errs.push e
-  let (progImplRanges, progRangeErrs) ← collectModRanges env pfx reach (safeExtra.contains ·)
-  for e in progRangeErrs do errs := errs.push e
   let (progImplLoc, progSumErrs) := sumAuditedRanges pfx masks progImplRanges
   for e in progSumErrs do errs := errs.push e
   -- Exact code-line count of non-handler `Impl/` vocabulary referenced by `Audit/` (`ImplInAudit`)
