@@ -284,12 +284,6 @@ theorem matcherEntry_cpi_elim {cs cs' : SvmState} {spec : SerializedAccSpec} {ix
 
 /-! ### `writeU64PairToByteArray` & Concrete `matcherCalleeIff` (P1-4) -/
 
-def writeU64PairToByteArray (ba : ByteArray) (v0 v8 : UInt64) : ByteArray :=
-  ByteArray.mk (Array.ofFn fun i : Fin ba.size =>
-    if i.val < 8 then u64Byte v0 i.val
-    else if i.val < 16 then u64Byte v8 (i.val - 8)
-    else ba[i.val]!)
-
 private theorem writeU64PairToByteArray_size (ba : ByteArray) (v0 v8 : UInt64) :
     (writeU64PairToByteArray ba v0 v8).size = ba.size := by
   dsimp only [writeU64PairToByteArray, ByteArray.size]
@@ -352,26 +346,6 @@ theorem readByteArray_writeU64_twice_eq {sPre : SvmState} {d0 : Ptr} {ba : ByteA
           omega) hOut8]
         rw [u64_add_0, mem_writeU64_outside_span _ d0 (d0 + UInt64.ofNat i) v0 (by omega) hOut0]
         simpa [byteArrayRead, hi1] using hOrig i hi1
-
-def updateAcctU64Pair (c : Chain) (k : Pubkey) (v0 v8 : UInt64) : Chain :=
-  { c with
-    accts := fun x =>
-      if x == k then
-        match c.accts k with
-        | some a => some { a with data := writeU64PairToByteArray a.data v0 v8 }
-        | none => none
-      else c.accts x
-    keysConsistent := by
-      intro x a hx
-      split at hx
-      · next he =>
-        cases hC : c.accts k with
-        | none => simp [hC] at hx
-        | some a0 =>
-          simp only [hC, Option.some.injEq] at hx
-          subst hx
-          exact (c.keysConsistent k a0 hC).trans (beq_iff_eq.mp he).symm
-      · exact c.keysConsistent x a hx }
 
 def matcherCalleeIff : CalleeIffContract (Fin 1) where
   programId := matcherProgId

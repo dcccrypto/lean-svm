@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCalleeComp
+import LeanSVM.Verify.DslCalleeCompDefs
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
 
@@ -160,12 +161,6 @@ def routerEntry (input : Ptr) : SolanaM Unit :=
 def mkRouterData (cnt tot : UInt64) (storedTarget : Pubkey) : ByteArray :=
   ByteArray.mk ((u64ToLeBytes cnt).toArray ++ (u64ToLeBytes tot).toArray ++
     #[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] ++ (pubkeyToBytes storedTarget).toArray)
-
-def mkMatcherData (fills vol : UInt64) : ByteArray :=
-  ByteArray.mk ((u64ToLeBytes fills).toArray ++ (u64ToLeBytes vol).toArray)
-
-def mkIxU64 (v : UInt64) : ByteArray :=
-  ByteArray.mk (u64ToLeBytes v).toArray
 
 def mkMatcherDirectIx (tag : UInt8) (amt : UInt64) : ByteArray :=
   ByteArray.mk (#[tag] ++ (u64ToLeBytes amt).toArray)
@@ -345,7 +340,7 @@ def linkedMatcherNested : VerifyCpiHandler :=
 private def nestedMetas : List TxAccMeta :=
   [⟨routerStateKey, true⟩, ⟨escrowAcctKey, true⟩, ⟨matcherProgId, false⟩]
 
-private def runTwoProgAndCommittedScenario : Bool := Id.run do
+def runTwoProgAndCommittedScenario : Bool := Id.run do
   let g0 := mkGenesis matcherProgId
   let gWrong := mkGenesis wrongProgId
   let keys := [routerStateKey, matcherAcctKey, matcherProgId, observerKey, escrowAcctKey]
@@ -394,8 +389,6 @@ private def runTwoProgAndCommittedScenario : Bool := Id.run do
     (c4.acctOrEmpty observerKey).lamports == 777 &&
     escrowBal cCommitted == 20 && escrowBal cDirect == 10 &&
     errWrong && errZero
-
-#guard runTwoProgAndCommittedScenario
 
 /-! ### 7. P1-1 Concrete Instantiation of `compose_verifiedCpi_callee_step` on `routerHandler` -/
 

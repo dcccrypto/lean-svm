@@ -316,21 +316,6 @@ theorem witness_concrete_four_step_joint_inv :
 /-! ### 2. `lean-svm#170` Tests: Repeated Self-Authority Accounts, `composedStep_iff`,
          `twoProg_composeLiveness3`, & `twoProg_trace` -/
 
-/-- Self-authority repeated-account CPI metas (`[vault, mint, dst, vault]` — `#34` pattern,
-    explicitly NOT `Nodup`!). -/
-def selfAuthVaultKey : Pubkey := ⟨0x501, 0, 0, 0⟩
-def selfAuthMintKey  : Pubkey := ⟨0x502, 0, 0, 0⟩
-def selfAuthDstKey   : Pubkey := ⟨0x503, 0, 0, 0⟩
-
-def selfAuthRepeatedMetas : List TxAccMeta :=
-  [⟨selfAuthVaultKey, true⟩, ⟨selfAuthMintKey, false⟩,
-   ⟨selfAuthDstKey, true⟩, ⟨selfAuthVaultKey, false⟩]
-
-/-- Proof that `selfAuthRepeatedMetas` genuinely repeats `selfAuthVaultKey` (NOT `Nodup`)! -/
-theorem selfAuthRepeatedMetas_not_nodup :
-    ¬ (selfAuthRepeatedMetas.map TxAccMeta.key).Nodup := by
-  decide
-
 /-- Bidirectional `composedStep_iff` instantiated on a caller × repeated-account self-authority
     callee (`[vault, mint, dst, vault]`): exercises BOTH forward and backward directions! -/
 theorem witness_selfAuth_composedStep_iff {ιA : Type}

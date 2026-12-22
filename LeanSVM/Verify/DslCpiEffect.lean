@@ -1,7 +1,7 @@
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.Token2022Specs
 import LeanSVM.Verify.Token2022Cpi
-import LeanSVM.Verify.CpiChainStepAuto
+import LeanSVM.Verify.CpiInvokeAuto
 
 /-! First-class declarative `CpiEffect` combinator and Token-2022 170B+ ATA + mint TLV guards over
 `VerifiedCpiHandler2` / `Query.CpiUpdate2`. Unconditionally rejects `PermanentDelegate` (type 12) even

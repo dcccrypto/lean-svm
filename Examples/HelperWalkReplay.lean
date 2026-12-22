@@ -1,4 +1,5 @@
-import LeanSVM
+import LeanSVM.Input
+import LeanSVM.CPI
 
 open LeanSVM
 

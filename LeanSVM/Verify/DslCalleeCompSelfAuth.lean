@@ -1,4 +1,5 @@
-import LeanSVM.Verify.DslCalleeCompAuditTest
+import LeanSVM.Verify.DslCalleeCompIff
+import LeanSVM.Verify.DslCalleeCompDefs
 import LeanSVM.Verify.DslTrailAndMatcher
 
 /-!

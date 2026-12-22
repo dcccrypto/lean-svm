@@ -563,6 +563,95 @@ private theorem payoutV1_eval_ok (c : Chain) (ms : List TxAccMeta)
     .ok ((100, 200, 25, PDA_BUMP), (75, 225), [(8, 75)], [(8, 225)]) :=
   mkPayoutHandler_eval_ok PayoutAcc.config PayoutAcc.ledger (.splTransfer payoutSpl) _ 42 rfl rfl hCfg hLdg hWr0 hWr1
 
+private theorem v1_post_facts {cPost : Chain}
+    (hCom : cPost.accts = (expectedContract chainV1.acctOrEmpty).commit ⟨kPid, metasV1, []⟩ chainV1) :
+    (cPost.acctOrEmpty kPda).splAmount = 975 ∧
+    (cPost.acctOrEmpty kDst).splAmount = 75 ∧
+    byteArrayReadU64 (cPost.acctOrEmpty kConfig).data 8 = 75 ∧
+    byteArrayReadU64 (cPost.acctOrEmpty kLedger).data 8 = 225 := by
+  have hApp := expected_apply_at chainV1.acctOrEmpty
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold Chain.acctOrEmpty
+    rw [congrFun hCom kPda, Contract.commit, hApp.1]
+    simp only [show metaIsWritable metasV1 kPda = true from rfl, ↓reduceIte,
+      show (chainV1.acctOrEmpty kPda) = mkSelfAuthTok165 1000 from rfl,
+      show ((mkSelfAuthTok165 1000).lamports == 0) = false by decide]
+    change byteArrayReadU64 (patch (mkSelfAuthTok165 1000).data 64
+      (u64ToLeBytes ((mkSelfAuthTok165 1000).splAmount - 25))) 64 = 975
+    rw [tok165_selfAuth_facts.1.1]
+    exact Contract.byteArrayReadU64_patch_u64 (by
+      rw [mkSelfAuthTok165, size_patchFieldList 165 _]
+      decide)
+  · unfold Chain.acctOrEmpty
+    rw [congrFun hCom kDst, Contract.commit, hApp.2.1]
+    simp only [show metaIsWritable metasV1 kDst = true from rfl, ↓reduceIte,
+      show (chainV1.acctOrEmpty kDst) = mkDstTok165 50 from rfl,
+      show ((mkDstTok165 50).lamports == 0) = false by decide]
+    change byteArrayReadU64 (patch (mkDstTok165 50).data 64
+      (u64ToLeBytes ((mkDstTok165 50).splAmount + 25))) 64 = 75
+    rw [tok165_selfAuth_facts.2.1]
+    exact Contract.byteArrayReadU64_patch_u64 (by
+      rw [mkDstTok165, size_patchFieldList 165 _]
+      decide)
+  · unfold Chain.acctOrEmpty
+    rw [congrFun hCom kConfig, Contract.commit, hApp.2.2.1]
+    simp only [show metaIsWritable metasV1 kConfig = true from rfl, ↓reduceIte,
+      show (chainV1.acctOrEmpty kConfig) = mkConfigAcct 100 42 from rfl,
+      show ((mkConfigAcct 100 42).lamports == 0) = false by decide]
+    exact Contract.byteArrayReadU64_patch_u64 (by
+      rw [mkConfigAcct, size_patchFieldList 24 _]
+      decide)
+  · unfold Chain.acctOrEmpty
+    rw [congrFun hCom kLedger, Contract.commit, hApp.2.2.2]
+    simp only [show metaIsWritable metasV1 kLedger = true from rfl, ↓reduceIte,
+      show (chainV1.acctOrEmpty kLedger) = mkLedgerAcct 200 from rfl,
+      show ((mkLedgerAcct 200).lamports == 0) = false by decide]
+    exact Contract.byteArrayReadU64_patch_u64 (by
+      rw [mkLedgerAcct, size_patchFieldList 24 _]
+      decide)
+
+private theorem t22_post_facts {cPost : Chain}
+    (hCom : cPost.accts = (expectedContract chain22.acctOrEmpty).commit ⟨kPid, metas22, []⟩ chain22) :
+    (cPost.acctOrEmpty kPda).splAmount = 975 ∧ (cPost.acctOrEmpty kPda).data.size = 170 ∧
+    byteArrayRead (cPost.acctOrEmpty kPda).data 165 = 2 ∧
+    byteArrayReadU16 (cPost.acctOrEmpty kPda).data 166 = 7 ∧
+    byteArrayReadU16 (cPost.acctOrEmpty kPda).data 168 = 0 ∧
+    (cPost.acctOrEmpty kDst).splAmount = 75 ∧ (cPost.acctOrEmpty kDst).data.size = 170 ∧
+    byteArrayRead (cPost.acctOrEmpty kDst).data 165 = 2 ∧
+    byteArrayReadU16 (cPost.acctOrEmpty kDst).data 166 = 7 ∧
+    byteArrayReadU16 (cPost.acctOrEmpty kDst).data 168 = 0 := by
+  have hApp := expected_apply_at chain22.acctOrEmpty
+  have hSrcTlv := patch64_ata170_of_layout (mkSelfAuthAta170 1000) 975
+    (size_patchFieldList 170 _) ata170_selfAuth_facts.1.2.1
+  have hDstTlv := patch64_ata170_of_layout (mkDstAta170 50) 75
+    (size_patchFieldList 170 _) ata170_selfAuth_facts.2.2.1
+  have hPostSrc : cPost.acctOrEmpty kPda =
+      { mkSelfAuthAta170 1000 with data := patch (mkSelfAuthAta170 1000).data 64 (u64ToLeBytes 975) } := by
+    unfold Chain.acctOrEmpty
+    rw [congrFun hCom kPda, Contract.commit, hApp.1]
+    simp only [show metaIsWritable metas22 kPda = true from rfl, ↓reduceIte,
+      show (chain22.acctOrEmpty kPda) = mkSelfAuthAta170 1000 from rfl,
+      show ((mkSelfAuthAta170 1000).lamports == 0) = false by decide,
+      show (mkSelfAuthAta170 1000).splAmount - 25 = 975 by
+        rw [ata170_selfAuth_facts.1.1]
+        decide]
+    rfl
+  have hPostDst : cPost.acctOrEmpty kDst =
+      { mkDstAta170 50 with data := patch (mkDstAta170 50).data 64 (u64ToLeBytes 75) } := by
+    unfold Chain.acctOrEmpty
+    rw [congrFun hCom kDst, Contract.commit, hApp.2.1]
+    simp only [show metaIsWritable metas22 kDst = true from rfl, ↓reduceIte,
+      show (chain22.acctOrEmpty kDst) = mkDstAta170 50 from rfl,
+      show ((mkDstAta170 50).lamports == 0) = false by decide,
+      show (mkDstAta170 50).splAmount + 25 = 75 by
+        rw [ata170_selfAuth_facts.2.1]
+        decide]
+    rfl
+  exact ⟨hPostSrc ▸ hSrcTlv.1, hPostSrc ▸ hSrcTlv.2.1, hPostSrc ▸ hSrcTlv.2.2.1,
+    hPostSrc ▸ hSrcTlv.2.2.2.1, hPostSrc ▸ hSrcTlv.2.2.2.2,
+    hPostDst ▸ hDstTlv.1, hPostDst ▸ hDstTlv.2.1, hPostDst ▸ hDstTlv.2.2.1,
+    hPostDst ▸ hDstTlv.2.2.2.1, hPostDst ▸ hDstTlv.2.2.2.2⟩
+
 /-- Concrete serialized execution witness for `verifiedCpiEffect_spl_selfAuth_iff` over custom
     non-`Fin n` index type `PayoutAcc`, self-authority `auth = src = kPda`, AND third-party
     delegate `delOpt = 1, delegate = kOther ≠ kPda` (proving `srcNoDel` is genuinely gone!). -/
@@ -628,46 +717,7 @@ theorem exec_selfAuth_v1_generic_ok :
   have hOk := ok_of_succeeded (hIff.1.mpr hP)
   have hCom := (hIff.2.2.2 hP).trans
     (payoutV1_commit_eq _ chainV1 ⟨kPid, metasV1, []⟩ rfl rfl rfl rfl hEv)
-  have hApp := expected_apply_at chainV1.acctOrEmpty
-  refine ⟨hOk, ?_, ?_, ?_, ?_⟩
-  · unfold Chain.acctOrEmpty
-    rw [congrFun hCom kPda, Contract.commit, hApp.1]
-    simp only [show metaIsWritable metasV1 kPda = true from rfl, ↓reduceIte,
-      show (chainV1.acctOrEmpty kPda) = mkSelfAuthTok165 1000 from rfl,
-      show ((mkSelfAuthTok165 1000).lamports == 0) = false by decide]
-    change byteArrayReadU64 (patch (mkSelfAuthTok165 1000).data 64
-      (u64ToLeBytes ((mkSelfAuthTok165 1000).splAmount - 25))) 64 = 975
-    rw [tok165_selfAuth_facts.1.1]
-    exact Contract.byteArrayReadU64_patch_u64 (by
-      rw [mkSelfAuthTok165, size_patchFieldList 165 _]
-      decide)
-  · unfold Chain.acctOrEmpty
-    rw [congrFun hCom kDst, Contract.commit, hApp.2.1]
-    simp only [show metaIsWritable metasV1 kDst = true from rfl, ↓reduceIte,
-      show (chainV1.acctOrEmpty kDst) = mkDstTok165 50 from rfl,
-      show ((mkDstTok165 50).lamports == 0) = false by decide]
-    change byteArrayReadU64 (patch (mkDstTok165 50).data 64
-      (u64ToLeBytes ((mkDstTok165 50).splAmount + 25))) 64 = 75
-    rw [tok165_selfAuth_facts.2.1]
-    exact Contract.byteArrayReadU64_patch_u64 (by
-      rw [mkDstTok165, size_patchFieldList 165 _]
-      decide)
-  · unfold Chain.acctOrEmpty
-    rw [congrFun hCom kConfig, Contract.commit, hApp.2.2.1]
-    simp only [show metaIsWritable metasV1 kConfig = true from rfl, ↓reduceIte,
-      show (chainV1.acctOrEmpty kConfig) = mkConfigAcct 100 42 from rfl,
-      show ((mkConfigAcct 100 42).lamports == 0) = false by decide]
-    exact Contract.byteArrayReadU64_patch_u64 (by
-      rw [mkConfigAcct, size_patchFieldList 24 _]
-      decide)
-  · unfold Chain.acctOrEmpty
-    rw [congrFun hCom kLedger, Contract.commit, hApp.2.2.2]
-    simp only [show metaIsWritable metasV1 kLedger = true from rfl, ↓reduceIte,
-      show (chainV1.acctOrEmpty kLedger) = mkLedgerAcct 200 from rfl,
-      show ((mkLedgerAcct 200).lamports == 0) = false by decide]
-    exact Contract.byteArrayReadU64_patch_u64 (by
-      rw [mkLedgerAcct, size_patchFieldList 24 _]
-      decide)
+  exact ⟨hOk, v1_post_facts hCom⟩
 
 /-! ### 5. Witness 2 & 3: `VerifiedCpiClockHandler` Dynamic SPL v1 ∨ Token-2022 170B ATA `iff` -/
 
@@ -788,39 +838,7 @@ theorem exec_clock_selfAuth_t22_ata170_ok :
   have hOk := ok_of_succeeded (hIff.1.mpr hP)
   have hCom := (hIff.2.2.2 hP).trans
     (clock22_commit_eq _ chain22 ⟨kPid, metas22, []⟩ rfl rfl rfl rfl hGuard hEv)
-  have hApp := expected_apply_at chain22.acctOrEmpty
-  have hSrcTlv := patch64_ata170_of_layout (mkSelfAuthAta170 1000) 975
-    (size_patchFieldList 170 _) ata170_selfAuth_facts.1.2.1
-  have hDstTlv := patch64_ata170_of_layout (mkDstAta170 50) 75
-    (size_patchFieldList 170 _) ata170_selfAuth_facts.2.2.1
-  have hPostSrc : (commitStep chain22 ⟨kPid, metas22, []⟩
-      (withdrawClockHandler.entry (pure 42) Err.invalidAccountData ACC_MEM_LO st)).acctOrEmpty kPda =
-      { mkSelfAuthAta170 1000 with data := patch (mkSelfAuthAta170 1000).data 64 (u64ToLeBytes 975) } := by
-    unfold Chain.acctOrEmpty
-    rw [congrFun hCom kPda, Contract.commit, hApp.1]
-    simp only [show metaIsWritable metas22 kPda = true from rfl, ↓reduceIte,
-      show (chain22.acctOrEmpty kPda) = mkSelfAuthAta170 1000 from rfl,
-      show ((mkSelfAuthAta170 1000).lamports == 0) = false by decide,
-      show (mkSelfAuthAta170 1000).splAmount - 25 = 975 by
-        rw [ata170_selfAuth_facts.1.1]
-        decide]
-    rfl
-  have hPostDst : (commitStep chain22 ⟨kPid, metas22, []⟩
-      (withdrawClockHandler.entry (pure 42) Err.invalidAccountData ACC_MEM_LO st)).acctOrEmpty kDst =
-      { mkDstAta170 50 with data := patch (mkDstAta170 50).data 64 (u64ToLeBytes 75) } := by
-    unfold Chain.acctOrEmpty
-    rw [congrFun hCom kDst, Contract.commit, hApp.2.1]
-    simp only [show metaIsWritable metas22 kDst = true from rfl, ↓reduceIte,
-      show (chain22.acctOrEmpty kDst) = mkDstAta170 50 from rfl,
-      show ((mkDstAta170 50).lamports == 0) = false by decide,
-      show (mkDstAta170 50).splAmount + 25 = 75 by
-        rw [ata170_selfAuth_facts.2.1]
-        decide]
-    rfl
-  exact ⟨hOk, hPostSrc ▸ hSrcTlv.1, hPostSrc ▸ hSrcTlv.2.1, hPostSrc ▸ hSrcTlv.2.2.1,
-    hPostSrc ▸ hSrcTlv.2.2.2.1, hPostSrc ▸ hSrcTlv.2.2.2.2,
-    hPostDst ▸ hDstTlv.1, hPostDst ▸ hDstTlv.2.1, hPostDst ▸ hDstTlv.2.2.1,
-    hPostDst ▸ hDstTlv.2.2.2.1, hPostDst ▸ hDstTlv.2.2.2.2⟩
+  exact ⟨hOk, t22_post_facts hCom⟩
 
 /-- Concrete serialized execution witness for the EXACT SAME `withdrawClockHandler` dynamically
     dispatched to **classic SPL Token v1 165B** (`tokProg = splTokenProgId`, `auth = src = kPda`,

@@ -31,8 +31,15 @@
     [40..48]  debtShares  : u64 (principal scaled at debtIndex)
     [48..56]  debtIndex   : u64
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Math
+import LeanSVM.CPI
+import LeanSVM.Token2022
+import LeanSVM.Verify.LoopAuto
+import LeanSVM.Verify.AccountFrameAuto
+import LeanSVM.Verify.TxCommitAuto
+import LeanSVM.Verify.SplTransferAuto
+import LeanSVM.Verify.Hygiene
 
 open LeanSVM
 open LeanSVM.Math

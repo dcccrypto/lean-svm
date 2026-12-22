@@ -17,8 +17,9 @@
        into `data[0..64)` on `rc == 0` (leaving `data[0..64)` untouched on error), and writes `rc`
        (`u64`) into `data[64..72)`.
 -/
-import LeanSVM
-import LeanSVM.Verify
+import LeanSVM.Input
+import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.CryptoPda
 
 open LeanSVM
 
