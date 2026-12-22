@@ -1,0 +1,70 @@
+name: perf-ab
+# Manual A/B of a build speed-up: base and patched are built cold, one after the other, on the SAME
+# GitHub-hosted runner (one job per pair; order swapped between pairs). Reports wall and CPU time
+# for `lake build` and for the `--certify` / `certify --kernel-proof` phase.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: base commit
+        default: 3f45601a798befb52394f1e715f50bfe99c539c2
+      patched:
+        description: patched commit
+        default: 57ced2d
+      reps:
+        description: pairs (JSON list)
+        default: '[1,2,3,4,5,6]'
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install elan and the pinned toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          lean --version
+      - name: Resolve commits
+        run: |
+          git rev-parse --verify "${{ inputs.base }}^{commit}"
+          git rev-parse --verify "${{ inputs.patched }}^{commit}"
+      - name: A/B pair
+        run: |
+          .github/perf-ab/pair.sh "${{ matrix.rep }}" \
+            "$(git rev-parse '${{ inputs.base }}^{commit}')" \
+            "$(git rev-parse '${{ inputs.patched }}^{commit}')" \
+            "$PWD/out/pair-${{ matrix.rep }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pair-${{ matrix.rep }}
+          path: out/pair-${{ matrix.rep }}
+  summary:
+    needs: pair
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: res
+      - name: Aggregate
+        run: |
+          python3 -I .github/perf-ab/aggregate.py res | tee -a "$GITHUB_STEP_SUMMARY"
+          cat res/*/runner.txt | head -n 12 | tee -a "$GITHUB_STEP_SUMMARY"
+          cat res/*/elf_identity.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary
+          path: res/summary.*
