@@ -5,6 +5,246 @@ defaultTargets = ["LeanSVM", "Examples", "lean-svm", "Tests"]
 [[lean_lib]]
 name = "LeanSVM"
 
+# Precompiled native libraries for build-time `#eval` metaprograms (`Hygiene`, `Checker`,
+# `Driver`, `CertifyDriver`). Engine libraries keep `precompileLibrary = false` so internal
+# `.olean` compilation never waits on `.c.o`/`.dylib`, while the 1-module facade libraries
+# trigger a single shared-lib link from `.c.o.export` objects already compiled for `lean-svm`.
+[[lean_lib]]
+name = "LeanSVMHygiene"
+roots = ["LeanSVM.Verify.Hygiene"]
+globs = ["LeanSVM.Verify.Hygiene"]
+precompileLibrary = true
+
+[[lean_lib]]
+name = "LeanSVMChecker"
+roots = ["LeanSVM.Svm.Checker"]
+globs = ["LeanSVM.Svm.Checker"]
+precompileLibrary = true
+
+[[lean_lib]]
+name = "LeanSVMDriverEngine"
+roots = [
+  "LeanSVM.Blake3",
+  "LeanSVM.Compiler.CodeGen",
+  "LeanSVM.Compiler.IR",
+  "LeanSVM.Compiler.Lower",
+  "LeanSVM.Compiler.LowerProofs",
+  "LeanSVM.Compiler.Optimize",
+  "LeanSVM.Compiler.ProgramRefinement",
+  "LeanSVM.Compiler.Proofs",
+  "LeanSVM.Compiler.RegAlloc",
+  "LeanSVM.Compiler.SpillSafe",
+  "LeanSVM.Compiler.Validate",
+  "LeanSVM.Ed25519",
+  "LeanSVM.Keccak256",
+  "LeanSVM.Rodata",
+  "LeanSVM.Runtime",
+  "LeanSVM.SBPF.ELF",
+  "LeanSVM.SBPF.ElfReadback",
+  "LeanSVM.SBPF.ISA",
+  "LeanSVM.SBPF.IsaSemantics",
+  "LeanSVM.SBPF.LongBranch",
+  "LeanSVM.SBPF.Peephole",
+  "LeanSVM.Sha256",
+  "LeanSVM.Types"
+]
+globs = [
+  "LeanSVM.Blake3",
+  "LeanSVM.Compiler.CodeGen",
+  "LeanSVM.Compiler.IR",
+  "LeanSVM.Compiler.Lower",
+  "LeanSVM.Compiler.LowerProofs",
+  "LeanSVM.Compiler.Optimize",
+  "LeanSVM.Compiler.ProgramRefinement",
+  "LeanSVM.Compiler.Proofs",
+  "LeanSVM.Compiler.RegAlloc",
+  "LeanSVM.Compiler.SpillSafe",
+  "LeanSVM.Compiler.Validate",
+  "LeanSVM.Ed25519",
+  "LeanSVM.Keccak256",
+  "LeanSVM.Rodata",
+  "LeanSVM.Runtime",
+  "LeanSVM.SBPF.ELF",
+  "LeanSVM.SBPF.ElfReadback",
+  "LeanSVM.SBPF.ISA",
+  "LeanSVM.SBPF.IsaSemantics",
+  "LeanSVM.SBPF.LongBranch",
+  "LeanSVM.SBPF.Peephole",
+  "LeanSVM.Sha256",
+  "LeanSVM.Types"
+]
+
+[[lean_lib]]
+name = "LeanSVMDriverPrecomp"
+roots = ["LeanSVM.Compiler.Driver"]
+globs = ["LeanSVM.Compiler.Driver"]
+precompileLibrary = true
+
+[[lean_lib]]
+name = "LeanSVMCertifyEngine"
+roots = [
+  "LeanSVM.CPI",
+  "LeanSVM.Compiler.CertifiedIR",
+  "LeanSVM.Compiler.CertifiedImage",
+  "LeanSVM.Compiler.CertifyBase",
+  "LeanSVM.Compiler.CompileProofs",
+  "LeanSVM.Compiler.EntrypointSemantics",
+  "LeanSVM.Compiler.LowerABIBase",
+  "LeanSVM.Compiler.LowerABIEndToEnd",
+  "LeanSVM.Compiler.LowerABIFrames",
+  "LeanSVM.Compiler.LowerABIInline",
+  "LeanSVM.Compiler.LowerABIOrdinary",
+  "LeanSVM.Compiler.LowerArithmetic",
+  "LeanSVM.Compiler.LowerBoolMaterialize",
+  "LeanSVM.Compiler.LowerCertificate",
+  "LeanSVM.Compiler.LowerClockNoEscape",
+  "LeanSVM.Compiler.LowerClockRegionSim",
+  "LeanSVM.Compiler.LowerClockRelocate",
+  "LeanSVM.Compiler.LowerControl",
+  "LeanSVM.Compiler.LowerCursorABILift",
+  "LeanSVM.Compiler.LowerCursorCore",
+  "LeanSVM.Compiler.LowerCursorDisplaced",
+  "LeanSVM.Compiler.LowerCursorDisplacedBranched",
+  "LeanSVM.Compiler.LowerCursorHeader",
+  "LeanSVM.Compiler.LowerCursorScratch",
+  "LeanSVM.Compiler.LowerCursorScratchCompose",
+  "LeanSVM.Compiler.LowerDisplacedLayout",
+  "LeanSVM.Compiler.LowerEdgeFast",
+  "LeanSVM.Compiler.LowerEffects",
+  "LeanSVM.Compiler.LowerEndToEnd",
+  "LeanSVM.Compiler.LowerExtract",
+  "LeanSVM.Compiler.LowerFold",
+  "LeanSVM.Compiler.LowerFoldedBoolArm",
+  "LeanSVM.Compiler.LowerHelperABI",
+  "LeanSVM.Compiler.LowerHelpers",
+  "LeanSVM.Compiler.LowerHelpersSupport",
+  "LeanSVM.Compiler.LowerIRBridge",
+  "LeanSVM.Compiler.LowerInline",
+  "LeanSVM.Compiler.LowerLayout",
+  "LeanSVM.Compiler.LowerMemory",
+  "LeanSVM.Compiler.LowerNarrowMask",
+  "LeanSVM.Compiler.LowerObservation",
+  "LeanSVM.Compiler.LowerPairJoinLayout",
+  "LeanSVM.Compiler.LowerPairJoinReturn",
+  "LeanSVM.Compiler.LowerRegFacts",
+  "LeanSVM.Compiler.LowerReturn",
+  "LeanSVM.Compiler.LowerRodata",
+  "LeanSVM.Compiler.LowerScalar",
+  "LeanSVM.Compiler.LowerScalarJoin",
+  "LeanSVM.Compiler.LowerScratchCore",
+  "LeanSVM.Compiler.LowerSemantics",
+  "LeanSVM.Compiler.LowerSource",
+  "LeanSVM.Compiler.LowerStackAlloc",
+  "LeanSVM.Compiler.LowerStructJoinReturn",
+  "LeanSVM.Compiler.LowerSyscallFraming",
+  "LeanSVM.Compiler.LowerTailTaggedWait",
+  "LeanSVM.Compiler.LowerTailWrapper",
+  "LeanSVM.Compiler.LowerTrace",
+  "LeanSVM.Compiler.LowerValue",
+  "LeanSVM.Compiler.LowerWidenZeroStep",
+  "LeanSVM.Compiler.ObservationCore",
+  "LeanSVM.Compiler.OptimizeEndToEnd",
+  "LeanSVM.Compiler.OptimizeForwardProofs",
+  "LeanSVM.Compiler.OptimizeProofs",
+  "LeanSVM.Compiler.ParGuard",
+  "LeanSVM.Compiler.ProgramBlockRefinement",
+  "LeanSVM.Compiler.ProgramCallRefinement",
+  "LeanSVM.Compiler.ProgramCopy",
+  "LeanSVM.Compiler.ProgramEdgeRefinement",
+  "LeanSVM.Compiler.ProgramEndToEnd",
+  "LeanSVM.Compiler.ProgramMachine",
+  "LeanSVM.Compiler.SyscallSemantics",
+  "LeanSVM.Input",
+  "LeanSVM.Verify.Memory"
+]
+globs = [
+  "LeanSVM.CPI",
+  "LeanSVM.Compiler.CertifiedIR",
+  "LeanSVM.Compiler.CertifiedImage",
+  "LeanSVM.Compiler.CertifyBase",
+  "LeanSVM.Compiler.CompileProofs",
+  "LeanSVM.Compiler.EntrypointSemantics",
+  "LeanSVM.Compiler.LowerABIBase",
+  "LeanSVM.Compiler.LowerABIEndToEnd",
+  "LeanSVM.Compiler.LowerABIFrames",
+  "LeanSVM.Compiler.LowerABIInline",
+  "LeanSVM.Compiler.LowerABIOrdinary",
+  "LeanSVM.Compiler.LowerArithmetic",
+  "LeanSVM.Compiler.LowerBoolMaterialize",
+  "LeanSVM.Compiler.LowerCertificate",
+  "LeanSVM.Compiler.LowerClockNoEscape",
+  "LeanSVM.Compiler.LowerClockRegionSim",
+  "LeanSVM.Compiler.LowerClockRelocate",
+  "LeanSVM.Compiler.LowerControl",
+  "LeanSVM.Compiler.LowerCursorABILift",
+  "LeanSVM.Compiler.LowerCursorCore",
+  "LeanSVM.Compiler.LowerCursorDisplaced",
+  "LeanSVM.Compiler.LowerCursorDisplacedBranched",
+  "LeanSVM.Compiler.LowerCursorHeader",
+  "LeanSVM.Compiler.LowerCursorScratch",
+  "LeanSVM.Compiler.LowerCursorScratchCompose",
+  "LeanSVM.Compiler.LowerDisplacedLayout",
+  "LeanSVM.Compiler.LowerEdgeFast",
+  "LeanSVM.Compiler.LowerEffects",
+  "LeanSVM.Compiler.LowerEndToEnd",
+  "LeanSVM.Compiler.LowerExtract",
+  "LeanSVM.Compiler.LowerFold",
+  "LeanSVM.Compiler.LowerFoldedBoolArm",
+  "LeanSVM.Compiler.LowerHelperABI",
+  "LeanSVM.Compiler.LowerHelpers",
+  "LeanSVM.Compiler.LowerHelpersSupport",
+  "LeanSVM.Compiler.LowerIRBridge",
+  "LeanSVM.Compiler.LowerInline",
+  "LeanSVM.Compiler.LowerLayout",
+  "LeanSVM.Compiler.LowerMemory",
+  "LeanSVM.Compiler.LowerNarrowMask",
+  "LeanSVM.Compiler.LowerObservation",
+  "LeanSVM.Compiler.LowerPairJoinLayout",
+  "LeanSVM.Compiler.LowerPairJoinReturn",
+  "LeanSVM.Compiler.LowerRegFacts",
+  "LeanSVM.Compiler.LowerReturn",
+  "LeanSVM.Compiler.LowerRodata",
+  "LeanSVM.Compiler.LowerScalar",
+  "LeanSVM.Compiler.LowerScalarJoin",
+  "LeanSVM.Compiler.LowerScratchCore",
+  "LeanSVM.Compiler.LowerSemantics",
+  "LeanSVM.Compiler.LowerSource",
+  "LeanSVM.Compiler.LowerStackAlloc",
+  "LeanSVM.Compiler.LowerStructJoinReturn",
+  "LeanSVM.Compiler.LowerSyscallFraming",
+  "LeanSVM.Compiler.LowerTailTaggedWait",
+  "LeanSVM.Compiler.LowerTailWrapper",
+  "LeanSVM.Compiler.LowerTrace",
+  "LeanSVM.Compiler.LowerValue",
+  "LeanSVM.Compiler.LowerWidenZeroStep",
+  "LeanSVM.Compiler.ObservationCore",
+  "LeanSVM.Compiler.OptimizeEndToEnd",
+  "LeanSVM.Compiler.OptimizeForwardProofs",
+  "LeanSVM.Compiler.OptimizeProofs",
+  "LeanSVM.Compiler.ParGuard",
+  "LeanSVM.Compiler.ProgramBlockRefinement",
+  "LeanSVM.Compiler.ProgramCallRefinement",
+  "LeanSVM.Compiler.ProgramCopy",
+  "LeanSVM.Compiler.ProgramEdgeRefinement",
+  "LeanSVM.Compiler.ProgramEndToEnd",
+  "LeanSVM.Compiler.ProgramMachine",
+  "LeanSVM.Compiler.SyscallSemantics",
+  "LeanSVM.Input",
+  "LeanSVM.Verify.Memory"
+]
+
+[[lean_lib]]
+name = "LeanSVMCertifyPrecomp"
+roots = ["LeanSVM.Compiler.CertifyDriver"]
+globs = ["LeanSVM.Compiler.CertifyDriver"]
+precompileLibrary = true
+
+[[lean_lib]]
+name = "LeanSVMLowerTraceToExpr"
+roots = ["LeanSVM.Compiler.LowerTraceToExpr"]
+globs = ["LeanSVM.Compiler.LowerTraceToExpr"]
+precompileLibrary = true
+
 [[lean_lib]]
 name = "Examples"
 
