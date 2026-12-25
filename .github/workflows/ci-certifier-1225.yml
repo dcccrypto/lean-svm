@@ -108,9 +108,12 @@ jobs:
             LEAN_PATH="$lp" "$bin" build LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.slotSelEntry \
               -o "$dir/slot.so" --certify --certify-artifact "$dir/slot.cert" > "$dir/slot_build.log" 2>&1
             LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.slotSelEntry \
-              --dump-cert "$dir/SlotCert.lean" SlotCert > "$dir/slot_dump.log" 2>&1
-            # Refused programs: must fail with exact same error message on both build --certify and certify!
+              > "$dir/slot_certify.log" 2>&1
+            # Refused programs (and slotSelEntry --dump-cert): must fail with exact same rc and message!
             set +e
+            LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.slotSelEntry \
+              --dump-cert "$dir/SlotCert.lean" SlotCert > "$dir/slot_dump.out" 2> "$dir/slot_dump.err"
+            echo "rc=$?" > "$dir/slot_dump.rc"
             LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.finSelEntry \
               > "$dir/refused_fin_certify.out" 2> "$dir/refused_fin_certify.err"
             echo "rc=$?" > "$dir/refused_fin_certify.rc"
@@ -125,7 +128,7 @@ jobs:
             echo "rc=$?" > "$dir/refused_pair_build.rc"
             set -e
             sha256sum "$dir/counter.so" "$dir/counter.cert" "$dir/CounterCert.lean" \
-                      "$dir/slot.so" "$dir/slot.cert" "$dir/SlotCert.lean" > "$dir/hashes.sha256"
+                      "$dir/slot.so" "$dir/slot.cert" > "$dir/hashes.sha256"
             cat "$dir/hashes.sha256"
             lake env lean --run "$ROOT/dump_env.lean" "$dir/decls.tsv"
             wc -l "$dir/decls.tsv"
@@ -138,17 +141,18 @@ jobs:
           lake build LeanSVM.Compiler.LowerRegFacts LeanSVM.Compiler.LowerNarrowMask LeanSVM.Compiler.CertifyDriver LeanSVM.Compiler.StrictElfDischarge LeanSVM.Compiler.StrictElfDischargeCursor lean-svm 2>&1 | tee "$OUT/c1_build.log"
           run_checks c1
 
-          echo "=== 3. Build Base (36a0656) and run checks ==="
+          echo "=== 3. Build Base (e5d7b990) and run checks ==="
           git checkout -q "$BASE_SHA" -- LeanSVM/Compiler/LowerRegFacts.lean LeanSVM/Compiler/LowerNarrowMask.lean LeanSVM/Compiler/CertifyDriver.lean
           lake build LeanSVM.Compiler.LowerRegFacts LeanSVM.Compiler.LowerNarrowMask LeanSVM.Compiler.CertifyDriver LeanSVM.Compiler.StrictElfDischarge LeanSVM.Compiler.StrictElfDischargeCursor lean-svm 2>&1 | tee "$OUT/base_build.log"
           run_checks base
 
           echo "=== 4. Byte-for-byte identity & theorem/axiom identity checks (base vs c1 vs c2) ==="
-          for f in counter.so counter.cert CounterCert.lean slot.so slot.cert SlotCert.lean \
-                   refused_fin_certify.rc refused_fin_certify.err \
-                   refused_fin_build.rc refused_fin_build.err \
-                   refused_pair_certify.rc refused_pair_certify.err \
-                   refused_pair_build.rc refused_pair_build.err; do
+          for f in counter.so counter.cert counter_certify.log CounterCert.lean \
+                   slot.so slot.cert slot_certify.log slot_dump.rc slot_dump.out slot_dump.err \
+                   refused_fin_certify.rc refused_fin_certify.out refused_fin_certify.err \
+                   refused_fin_build.rc refused_fin_build.out refused_fin_build.err \
+                   refused_pair_certify.rc refused_pair_certify.out refused_pair_certify.err \
+                   refused_pair_build.rc refused_pair_build.out refused_pair_build.err; do
             cmp -s "$OUT/base/$f" "$OUT/c1/$f" || { echo "MISMATCH base vs c1 on $f"; diff -u "$OUT/base/$f" "$OUT/c1/$f" | head -n 40; exit 1; }
             cmp -s "$OUT/base/$f" "$OUT/c2/$f" || { echo "MISMATCH base vs c2 on $f"; diff -u "$OUT/base/$f" "$OUT/c2/$f" | head -n 40; exit 1; }
             echo "IDENTICAL: $f"
