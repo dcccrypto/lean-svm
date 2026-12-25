@@ -1223,11 +1223,6 @@ def checkNarrowFacts (p : Program) (cert : NarrowFactsCert) : Bool :=
     p.helpers.toList.all fun f =>
       checkNarrowFuncWith outs cert f && checkHelperEntryNarrow sites cert f
 
-/-! ## Untrusted fast worklist solver (independently validated by `checkNarrowFacts`) -/
-
-private def uniqueNarrowFacts (fs : List NarrowFact) : List NarrowFact :=
-  fs.foldl (fun acc f => if acc.contains f then acc else f :: acc) [] |>.reverse
-
 private def scanAndTransferNarrowAux (outs : List OutSlotSummary) (fs : List NarrowFact)
     (acc : List NarrowCallSite) :
     List Stmt → List NarrowFact × List NarrowCallSite
@@ -1242,20 +1237,805 @@ private def scanAndTransferNarrow (outs : List OutSlotSummary) (fs0 : List Narro
     (ss : List Stmt) : List NarrowFact × List NarrowCallSite :=
   scanAndTransferNarrowAux outs fs0 [] ss
 
-private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact :=
-  match ins with
+private def narrowBucketKey (f : NarrowFact) : Nat :=
+  match f.reg? with
+  | some r => r + 1
+  | none => 0
+
+private theorem hasMaskNarrow_filter_key (out : List NarrowFact) (r : VReg) (m : UInt64) :
+    hasMaskNarrow (out.filter (fun g => narrowBucketKey g == r + 1)) r m =
+      hasMaskNarrow out r m := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [hasMaskNarrow, List.any_eq_true, List.mem_filter]
+  constructor
+  · rintro ⟨g, ⟨hg, _⟩, hok⟩
+    exact ⟨g, hg, hok⟩
+  · rintro ⟨g, hg, hok⟩
+    refine ⟨g, ⟨hg, ?_⟩, hok⟩
+    cases g with
+    | reg rf =>
+      cases rf with
+      | masked r' m' | eqImm r' w | isBit r' =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hok
+        simp [narrowBucketKey, NarrowFact.reg?, RegFact.reg?, hok.1]
+      | _ => simp at hok
+    | _ => simp at hok
+
+private theorem hasStackSlotMask_filter_key (out : List NarrowFact) (off : Int16) (m : UInt64) :
+    hasStackSlotMask (out.filter (fun g => narrowBucketKey g == 0)) off m =
+      hasStackSlotMask out off m := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [hasStackSlotMask, List.any_eq_true, List.mem_filter]
+  constructor
+  · rintro ⟨g, ⟨hg, _⟩, hok⟩
+    exact ⟨g, hg, hok⟩
+  · rintro ⟨g, hg, hok⟩
+    refine ⟨g, ⟨hg, ?_⟩, hok⟩
+    cases g with
+    | stackSlot _ _ => simp [narrowBucketKey, NarrowFact.reg?]
+    | _ => simp at hok
+
+private theorem entailsNarrowFact_filter_key (out : List NarrowFact) (f : NarrowFact) :
+    entailsNarrowFact (out.filter (fun g => narrowBucketKey g == narrowBucketKey f)) f =
+      entailsNarrowFact out f := by
+  cases f with
+  | reg rf =>
+    cases rf with
+    | masked r m =>
+      simpa [entailsNarrowFact, narrowBucketKey, NarrowFact.reg?, RegFact.reg?] using
+        hasMaskNarrow_filter_key out r m
+    | isBit r =>
+      simpa [entailsNarrowFact, narrowBucketKey, NarrowFact.reg?, RegFact.reg?] using
+        hasMaskNarrow_filter_key out r 1
+    | eqImm _ _ | neZero _ | stackPtrOff _ _ | stackSlotMask _ _ | packMask _ _ _ =>
+      apply Bool.eq_iff_iff.mpr
+      simp [entailsNarrowFact, List.mem_filter]
+  | stackSlot off m =>
+    simpa [entailsNarrowFact, narrowBucketKey, NarrowFact.reg?] using
+      hasStackSlotMask_filter_key out off m
+  | stackBase _ _ | packSlot _ _ _ | ptrSlot _ _ =>
+    apply Bool.eq_iff_iff.mpr
+    simp [entailsNarrowFact, List.mem_filter]
+
+private theorem scanAndTransferNarrowAux_eq (outs : List OutSlotSummary) (fs : List NarrowFact)
+    (acc : List NarrowCallSite) (ss : List Stmt) :
+    scanAndTransferNarrowAux outs fs acc ss =
+      (transferNarrowBlockWith outs fs ss, acc.reverse ++ scanNarrowCallsWith outs fs ss) := by
+  induction ss generalizing fs acc with
+  | nil => simp [scanAndTransferNarrowAux, transferNarrowBlockWith, scanNarrowCallsWith]
+  | cons s ss ih =>
+    cases s <;> simp [scanAndTransferNarrowAux, transferNarrowBlockWith, scanNarrowCallsWith, ih,
+      List.reverse_cons, List.append_assoc]
+
+private theorem scanAndTransferNarrow_eq (outs : List OutSlotSummary) (fs : List NarrowFact)
+    (ss : List Stmt) :
+    scanAndTransferNarrow outs fs ss =
+      (transferNarrowBlockWith outs fs ss, scanNarrowCallsWith outs fs ss) := by
+  simpa [scanAndTransferNarrow] using scanAndTransferNarrowAux_eq outs fs [] ss
+
+private def checkNarrowBlockEdgesFast (certMap : Std.HashMap (String × BlockId) (List NarrowFact))
+    (blkMap : Std.HashMap BlockId Block) (f : Func) (after : List NarrowFact) (t : Term) : Bool :=
+  (narrowEdges after t).all fun e =>
+    match blkMap[e.target]? with
+    | none => true
+    | some tb =>
+      let tgtFacts := certMap.getD (f.name, e.target) []
+      if tgtFacts.isEmpty then true
+      else
+        let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
+        let buckets := buildGroupMap narrowBucketKey out
+        tgtFacts.all fun fact => entailsNarrowFact (buckets.getD (narrowBucketKey fact) []) fact
+
+private theorem checkNarrowBlockEdgesFast_eq (cert : NarrowFactsCert) (f : Func)
+    (after : List NarrowFact) (t : Term) :
+    checkNarrowBlockEdgesFast (buildLookupMap cert) (buildBlockMap f.blocks.toList) f after t =
+      (narrowEdges after t).all fun e =>
+        match findBlock? f.blocks.toList e.target with
+        | none => true
+        | some tb =>
+          let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
+          (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact := by
+  unfold checkNarrowBlockEdgesFast
+  congr 1
+  funext e
+  rw [buildBlockMap_getElem?]
+  cases findBlock? f.blocks.toList e.target with
+  | none => rfl
+  | some tb =>
+    dsimp only
+    have hent : (buildLookupMap cert).getD (f.name, e.target) [] = entryNarrowFacts cert f e.target := by
+      rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryNarrowFacts]
+    rw [hent]
+    cases entryNarrowFacts cert f e.target with
+    | nil => rfl
+    | cons hd tl =>
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+      congr 1
+      funext fact
+      rw [buildGroupMap_getD, entailsNarrowFact_filter_key]
+
+private def checkNarrowFuncAndSitesAcc (outs : List OutSlotSummary)
+    (certMap : Std.HashMap (String × BlockId) (List NarrowFact))
+    (blkMap : Std.HashMap BlockId Block) (f : Func) (reach : Array Bool) (ur : Bool)
+    (sitesRev : List (List NarrowCallSite)) : List Block → Bool × List NarrowCallSite
+  | [] => (true, sitesRev.reverse.flatten)
+  | b :: bs =>
+    if ur && !(reach[b.id]?.getD false) then
+      checkNarrowFuncAndSitesAcc outs certMap blkMap f reach ur sitesRev bs
+    else
+      let st := scanAndTransferNarrow outs (certMap.getD (f.name, b.id) []) b.stmts.toList
+      if checkNarrowBlockEdgesFast certMap blkMap f st.1 b.term then
+        checkNarrowFuncAndSitesAcc outs certMap blkMap f reach ur (st.2 :: sitesRev) bs
+      else (false, [])
+
+private theorem checkNarrowFuncAndSitesAcc_spec (outs : List OutSlotSummary) (cert : NarrowFactsCert)
+    (f : Func) (reach : Array Bool) (ur : Bool)
+    (sitesRev : List (List NarrowCallSite)) (bs : List Block) :
+    let res := checkNarrowFuncAndSitesAcc outs (buildLookupMap cert) (buildBlockMap f.blocks.toList)
+      f reach ur sitesRev bs
+    res.1 = bs.all (fun b =>
+      (ur && !(reach[b.id]?.getD false)) ||
+      let after := transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList
+      (narrowEdges after b.term).all fun e =>
+        match findBlock? f.blocks.toList e.target with
+        | none => true
+        | some tb =>
+          let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
+          (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact) ∧
+    (res.1 = true → res.2 = sitesRev.reverse.flatten ++ bs.flatMap fun b =>
+      if ur && !(reach[b.id]?.getD false) then []
+      else scanNarrowCallsWith outs (entryNarrowFacts cert f b.id) b.stmts.toList) := by
+  induction bs generalizing sitesRev with
+  | nil => simp [checkNarrowFuncAndSitesAcc]
+  | cons b bs ih =>
+    dsimp only [checkNarrowFuncAndSitesAcc]
+    by_cases hskip : (ur && !(reach[b.id]?.getD false)) = true
+    · simp only [hskip, ↓reduceIte, List.all_cons, Bool.true_or, Bool.true_and,
+        List.flatMap_cons, List.nil_append]
+      exact ih sitesRev
+    · have hskipF : (ur && !(reach[b.id]?.getD false)) = false := Bool.eq_false_iff.mpr hskip
+      have hent : (buildLookupMap cert).getD (f.name, b.id) [] = entryNarrowFacts cert f b.id := by
+        rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryNarrowFacts]
+      simp only [hskipF, Bool.false_eq_true, ↓reduceIte, hent, scanAndTransferNarrow_eq,
+        checkNarrowBlockEdgesFast_eq, List.all_cons, Bool.false_or, List.flatMap_cons]
+      cases hok : (narrowEdges (transferNarrowBlockWith outs (entryNarrowFacts cert f b.id)
+            b.stmts.toList) b.term).all fun e =>
+          match findBlock? f.blocks.toList e.target with
+          | none => true
+          | some tb =>
+            let out := paramNarrowFacts
+              (transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList ++ e.extra)
+              tb.params e.args
+            (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact with
+      | false => simp
+      | true =>
+        simp only [↓reduceIte, Bool.true_and]
+        obtain ⟨h1, h2⟩ := ih
+          (scanNarrowCallsWith outs (entryNarrowFacts cert f b.id) b.stmts.toList :: sitesRev)
+        refine ⟨h1, fun ht => ?_⟩
+        rw [h2 ht, List.reverse_cons, List.flatten_append, List.flatten_singleton, List.append_assoc]
+
+private def checkNarrowFuncAndSitesFast (outs : List OutSlotSummary)
+    (certMap : Std.HashMap (String × BlockId) (List NarrowFact))
+    (nonEmpty : Bool) (f : Func) : Bool × List NarrowCallSite :=
+  let reach := reachableSet f
+  let blkMap := buildBlockMap f.blocks.toList
+  let ur := useReachFast nonEmpty f reach blkMap
+  checkNarrowFuncAndSitesAcc outs certMap blkMap f reach ur [] f.blocks.toList
+
+private theorem checkNarrowFuncAndSitesFast_spec (outs : List OutSlotSummary)
+    (cert : NarrowFactsCert) (f : Func) :
+    let res := checkNarrowFuncAndSitesFast outs (buildLookupMap cert) (!cert.isEmpty) f
+    res.1 = checkNarrowFuncWith outs cert f ∧
+    (res.1 = true → res.2 =
+      let reach := reachableSet f
+      let ur := useReachNarrow cert f
+      f.blocks.toList.flatMap fun b =>
+        if ur && !(reach[b.id]?.getD false) then []
+        else scanNarrowCallsWith outs (entryNarrowFacts cert f b.id) b.stmts.toList) := by
+  dsimp only [checkNarrowFuncAndSitesFast]
+  rw [useReachFast_eq]
+  have h := checkNarrowFuncAndSitesAcc_spec outs cert f (reachableSet f)
+    (useReachFor (!cert.isEmpty) f) [] f.blocks.toList
+  simpa [checkNarrowFuncWith, useReachNarrow] using h
+
+private def checkNarrowHelpersSitesAcc (outs : List OutSlotSummary)
+    (certMap : Std.HashMap (String × BlockId) (List NarrowFact))
+    (nonEmpty : Bool) (sitesRev : List (List NarrowCallSite)) :
+    List Func → Bool × List NarrowCallSite
+  | [] => (true, sitesRev.reverse.flatten)
+  | f :: fs =>
+    let r := checkNarrowFuncAndSitesFast outs certMap nonEmpty f
+    if r.1 then checkNarrowHelpersSitesAcc outs certMap nonEmpty (r.2 :: sitesRev) fs
+    else (false, [])
+
+private theorem checkNarrowHelpersSitesAcc_spec (outs : List OutSlotSummary)
+    (cert : NarrowFactsCert) (sitesRev : List (List NarrowCallSite)) (fs : List Func) :
+    let res := checkNarrowHelpersSitesAcc outs (buildLookupMap cert) (!cert.isEmpty) sitesRev fs
+    res.1 = fs.all (checkNarrowFuncWith outs cert) ∧
+    (res.1 = true → res.2 = sitesRev.reverse.flatten ++ fs.flatMap fun f =>
+      let reach := reachableSet f
+      let ur := useReachNarrow cert f
+      f.blocks.toList.flatMap fun b =>
+        if ur && !(reach[b.id]?.getD false) then []
+        else scanNarrowCallsWith outs (entryNarrowFacts cert f b.id) b.stmts.toList) := by
+  induction fs generalizing sitesRev with
+  | nil => simp [checkNarrowHelpersSitesAcc]
+  | cons f fs ih =>
+    dsimp only [checkNarrowHelpersSitesAcc]
+    obtain ⟨h1, h2⟩ := checkNarrowFuncAndSitesFast_spec outs cert f
+    rw [h1]
+    cases hok : checkNarrowFuncWith outs cert f with
+    | false =>
+      simp [hok]
+    | true =>
+      simp only [↓reduceIte, List.all_cons, hok, Bool.true_and, List.flatMap_cons]
+      obtain ⟨ih1, ih2⟩ := ih
+        ((checkNarrowFuncAndSitesFast outs (buildLookupMap cert) (!cert.isEmpty) f).2 :: sitesRev)
+      refine ⟨ih1, fun ht => ?_⟩
+      rw [ih2 ht, List.reverse_cons, List.flatten_append, List.flatten_singleton,
+        List.append_assoc, h2 (h1.trans hok)]
+
+private def checkHelperEntryNarrowFast (sitesMap : Std.HashMap String (List NarrowCallSite))
+    (certMap : Std.HashMap (String × BlockId) (List NarrowFact)) (f : Func) : Bool :=
+  let entries := certMap.getD (f.name, 0) []
+  if entries.isEmpty then true
+  else
+    let ss := sitesMap.getD f.labelPrefix []
+    entries.all fun
+      | .reg (.masked r m) => supportsMaskNarrow ss f r m
+      | .packSlot ptr off m => supportsPackSlotNarrow ss f ptr off m
+      | _ => false
+
+private theorem checkHelperEntryNarrowFast_eq (S : List NarrowCallSite) (cert : NarrowFactsCert)
+    (f : Func) :
+    checkHelperEntryNarrowFast (buildGroupMap Prod.fst S) (buildLookupMap cert) f =
+      checkHelperEntryNarrow S cert f := by
+  unfold checkHelperEntryNarrowFast checkHelperEntryNarrow
+  have hent : (buildLookupMap cert).getD (f.name, 0) [] = entryNarrowFacts cert f 0 := by
+    rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryNarrowFacts]
+  rw [hent]
+  cases entryNarrowFacts cert f 0 with
+  | nil => rfl
+  | cons hd tl =>
+    simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+    have hss : (buildGroupMap Prod.fst S).getD f.labelPrefix [] = narrowCallsTo S f := by
+      rw [buildGroupMap_getD, narrowCallsTo]
+    rw [hss]
+
+/-- Runtime form of `checkNarrowFacts`: indexes certificate lookup, block tables, call-site
+    buckets, and per-edge entailment with `Std.HashMap`, and transfers each reachable block once. -/
+def checkNarrowFactsFast (p : Program) (cert : NarrowFactsCert) : Bool :=
+  let certMap := buildLookupMap cert
+  if !(certMap.getD (p.entry.name, 0) []).isEmpty then false
+  else
+    let outs := helperOutSummaries p cert
+    let nonEmpty := !cert.isEmpty
+    let er := checkNarrowFuncAndSitesFast outs certMap nonEmpty p.entry
+    if !er.1 then false
+    else
+      let hr := checkNarrowHelpersSitesAcc outs certMap nonEmpty [er.2] p.helpers.toList
+      if !hr.1 then false
+      else
+        let sitesMap := buildGroupMap Prod.fst hr.2
+        p.helpers.toList.all fun f => checkHelperEntryNarrowFast sitesMap certMap f
+
+@[csimp] theorem checkNarrowFacts_eq_fast : @checkNarrowFacts = @checkNarrowFactsFast := by
+  funext p cert
+  unfold checkNarrowFacts checkNarrowFactsFast
+  dsimp only
+  have hent0 : (buildLookupMap cert).getD (p.entry.name, 0) [] = entryNarrowFacts cert p.entry 0 := by
+    rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryNarrowFacts]
+  rw [hent0]
+  cases h0 : (entryNarrowFacts cert p.entry 0).isEmpty with
+  | false => simp
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+    obtain ⟨he1, he2⟩ := checkNarrowFuncAndSitesFast_spec (helperOutSummaries p cert) cert p.entry
+    rw [he1]
+    cases hfe : checkNarrowFuncWith (helperOutSummaries p cert) cert p.entry with
+    | false => simp
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+      obtain ⟨hh1, hh2⟩ := checkNarrowHelpersSitesAcc_spec (helperOutSummaries p cert) cert
+        [(checkNarrowFuncAndSitesFast (helperOutSummaries p cert) (buildLookupMap cert)
+          (!cert.isEmpty) p.entry).2] p.helpers.toList
+      rw [hh1]
+      have hall : (p.helpers.toList.all fun f =>
+            checkNarrowFuncWith (helperOutSummaries p cert) cert f &&
+              checkHelperEntryNarrow (narrowSitesWith (helperOutSummaries p cert) p cert) cert f) =
+          (p.helpers.toList.all (checkNarrowFuncWith (helperOutSummaries p cert) cert) &&
+            p.helpers.toList.all (checkHelperEntryNarrow
+              (narrowSitesWith (helperOutSummaries p cert) p cert) cert)) := by
+        induction p.helpers.toList with
+        | nil => rfl
+        | cons x xs ih =>
+          simp only [List.all_cons, ih]
+          cases checkNarrowFuncWith (helperOutSummaries p cert) cert x <;>
+            cases checkHelperEntryNarrow (narrowSitesWith (helperOutSummaries p cert) p cert) cert x <;>
+            simp
+      rw [hall]
+      cases hhf : p.helpers.toList.all (checkNarrowFuncWith (helperOutSummaries p cert) cert) with
+      | false => simp
+      | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+        have hsites : (checkNarrowHelpersSitesAcc (helperOutSummaries p cert) (buildLookupMap cert)
+            (!cert.isEmpty)
+            [(checkNarrowFuncAndSitesFast (helperOutSummaries p cert) (buildLookupMap cert)
+              (!cert.isEmpty) p.entry).2] p.helpers.toList).2 =
+            narrowSitesWith (helperOutSummaries p cert) p cert := by
+          rw [hh2 (hh1.trans hhf), List.reverse_singleton, List.flatten_singleton,
+            he2 (he1.trans hfe), narrowSitesWith, List.flatMap_cons]
+        rw [hsites]
+        congr 1
+        funext f
+        exact (checkHelperEntryNarrowFast_eq
+          (narrowSitesWith (helperOutSummaries p cert) p cert) cert f).symm
+
+/-! ## Untrusted fast worklist solver (independently validated by `checkNarrowFacts`) -/
+
+private def uniqueNarrowFacts (fs : List NarrowFact) : List NarrowFact :=
+  fs.foldl (fun acc f => if acc.contains f then acc else f :: acc) [] |>.reverse
+
+private def mergeNatNarrowAux {α : Type} :
+    Nat → List (Nat × α) → List (Nat × α) → List (Nat × α)
+  | 0, xs, ys => xs ++ ys
+  | _, [], ys => ys
+  | _, xs, [] => xs
+  | n + 1, x :: xs, y :: ys =>
+    if x.1 ≤ y.1 then x :: mergeNatNarrowAux n xs (y :: ys)
+    else y :: mergeNatNarrowAux n (x :: xs) ys
+
+private def mergeNatNarrowPass {α : Type} : List (List (Nat × α)) → List (List (Nat × α))
   | [] => []
-  | [only] => uniqueNarrowFacts only
-  | first :: rest =>
-    let exact := first.filter fun f => rest.all fun xs => xs.contains f
-    let regs := ((first.filterMap NarrowFact.reg?).foldl
-      (fun acc r => if acc.contains r then acc else r :: acc) []).reverse
-    let widened := regs.flatMap fun r =>
-      match strongestMask (fun m => hasMaskNarrow first r m && rest.all (fun xs => hasMaskNarrow xs r m)) with
-      | some m =>
-        if hasMaskNarrow exact r m then [] else [.reg (.masked r m)]
-      | none => []
-    uniqueNarrowFacts (exact ++ widened)
+  | [x] => [x]
+  | x :: y :: rest => mergeNatNarrowAux (x.length + y.length) x y :: mergeNatNarrowPass rest
+
+private def sortNatNarrowAux {α : Type} : Nat → List (List (Nat × α)) → List (Nat × α)
+  | _, [] => []
+  | _, [xs] => xs
+  | 0, xss => xss.flatten
+  | n + 1, xss => sortNatNarrowAux n (mergeNatNarrowPass xss)
+
+private def sortBySeqNarrow {α : Type} (xs : List (Nat × α)) : List α :=
+  (sortNatNarrowAux (xs.length + 1) (xs.map fun x => [x])).map Prod.snd
+
+private def bytesLtNarrow : List UInt8 → List UInt8 → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => if a == b then bytesLtNarrow as bs else a < b
+
+private def strLtNarrow (a b : String) : Bool :=
+  bytesLtNarrow a.toUTF8.data.toList b.toUTF8.data.toList
+
+private def mergeLabelsNarrowAux : Nat → List (String × Nat) → List (String × Nat) →
+    List (String × Nat)
+  | 0, xs, ys => xs ++ ys
+  | _, [], ys => ys
+  | _, xs, [] => xs
+  | n + 1, x :: xs, y :: ys =>
+    if strLtNarrow x.1 y.1 then x :: mergeLabelsNarrowAux n xs (y :: ys)
+    else if strLtNarrow y.1 x.1 then y :: mergeLabelsNarrowAux n (x :: xs) ys
+    else (if x.2 ≤ y.2 then x else y) :: mergeLabelsNarrowAux n xs ys
+
+private def mergePassNarrow : List (List (String × Nat)) → List (List (String × Nat))
+  | [] => []
+  | [x] => [x]
+  | x :: y :: rest =>
+    mergeLabelsNarrowAux (x.length + y.length) x y :: mergePassNarrow rest
+
+private def sortLabelsNarrowAux : Nat → List (List (String × Nat)) → List (String × Nat)
+  | _, [] => []
+  | _, [xs] => xs
+  | 0, xss => xss.flatten
+  | n + 1, xss => sortLabelsNarrowAux n (mergePassNarrow xss)
+
+private def sortLabelsNarrow (xs : List (String × Nat)) : Array (String × Nat) :=
+  (sortLabelsNarrowAux (xs.length + 1) (xs.map fun x => [x])).toArray
+
+private def bsearchLabelNarrowAux (tbl : Array (String × Nat)) (lbl : String) :
+    Nat → Nat → Nat → Option Nat
+  | 0, _, _ => none
+  | fuel + 1, lo, hi =>
+    if lo ≥ hi then none
+    else
+      let mid := (lo + hi) / 2
+      match tbl[mid]? with
+      | none => none
+      | some (k, v) =>
+        if lbl == k then some v
+        else if strLtNarrow lbl k then bsearchLabelNarrowAux tbl lbl fuel lo mid
+        else bsearchLabelNarrowAux tbl lbl fuel (mid + 1) hi
+
+private def lookupLabelNarrow (tbl : Array (String × Nat)) (lbl : String) : Option Nat :=
+  bsearchLabelNarrowAux tbl lbl (tbl.size + 1) 0 tbl.size
+
+private def funcMaxRegNarrow (f : Func) : Nat :=
+  let stmtUses : Stmt → List VReg
+    | .constImm _ _ | .constRodata _ _ | .loadStack _ _ _ | .storeStackImm _ _ _
+    | .stackAddr _ _ => []
+    | .mov _ s | .binImm _ _ s _ | .neg64 _ s | .load _ _ s _
+    | .storeImm _ s _ _ | .storeStack _ _ s | .rodataLoad _ _ s _ _ => [s]
+    | .binOp _ _ l r | .cmp _ _ l r | .store _ l _ r => [l, r]
+    | .syscall _ _ args | .call _ _ args => args.toList
+  let termUses : Term → List VReg
+    | .jmp _ args => args.toList
+    | .br c _ tArgs _ eArgs => c :: (tArgs.toList ++ eArgs.toList)
+    | .brCmp _ l r _ tArgs _ eArgs => l :: r :: (tArgs.toList ++ eArgs.toList)
+    | .brCmpImm _ l _ _ tArgs _ eArgs => l :: (tArgs.toList ++ eArgs.toList)
+    | .ret v => [v]
+    | .unreach => []
+  f.blocks.toList.foldl (fun mx b =>
+    let mx1 := b.params.toList.foldl max mx
+    let mx2 := b.stmts.toList.foldl (fun m s =>
+      let m' := match s.defReg? with | some d => max m d | none => m
+      (stmtUses s).foldl max m') mx1
+    (termUses b.term).foldl max mx2) (f.params.toList.foldl max 0)
+
+/-- Reusable per-function register/slot bucket scratch for O(|fs|) dedup, entailment, and join. -/
+private structure NarrowBucketScratch where
+  byReg : Array (List NarrowFact)
+  touched : List VReg
+  inTouched : Array Bool
+  slots : List NarrowFact
+
+private def NarrowBucketScratch.mkEmpty (cap : Nat) : NarrowBucketScratch :=
+  ⟨Array.replicate cap [], [], Array.replicate cap false, []⟩
+
+private def NarrowBucketScratch.clear (bs : NarrowBucketScratch) : NarrowBucketScratch :=
+  let (b', t') := bs.touched.foldl (fun (arr, flags) r =>
+    if r < arr.size then (arr.set! r [], flags.set! r false) else (arr, flags))
+    (bs.byReg, bs.inTouched)
+  ⟨b', [], t', []⟩
+
+private def NarrowBucketScratch.getReg (bs : NarrowBucketScratch) (r : VReg) : List NarrowFact :=
+  bs.byReg[r]?.getD []
+
+private def NarrowBucketScratch.bucketOf (bs : NarrowBucketScratch) (f : NarrowFact) :
+    List NarrowFact :=
+  match f.reg? with
+  | some r => bs.getReg r
+  | none => bs.slots
+
+private def NarrowBucketScratch.push (bs : NarrowBucketScratch) (f : NarrowFact) :
+    NarrowBucketScratch :=
+  match f.reg? with
+  | none => { bs with slots := f :: bs.slots }
+  | some r =>
+    if r < bs.byReg.size then
+      let b' := bs.byReg.set! r (f :: bs.byReg[r]!)
+      if bs.inTouched[r]?.getD false then { bs with byReg := b' }
+      else { bs with byReg := b', touched := r :: bs.touched, inTouched := bs.inTouched.set! r true }
+    else bs
+
+private def NarrowBucketScratch.loadList (bs : NarrowBucketScratch) (fs : List NarrowFact) :
+    NarrowBucketScratch :=
+  fs.foldl NarrowBucketScratch.push bs
+
+private def uniqueNarrowFactsSc (bs : NarrowBucketScratch) (fs : List NarrowFact) :
+    NarrowBucketScratch × List NarrowFact :=
+  let (bs1, rev) := fs.foldl (fun (b, acc) f =>
+    if (b.bucketOf f).contains f then (b, acc)
+    else (b.push f, f :: acc)) (bs, [])
+  (bs1.clear, rev.reverse)
+
+private def entailsNarrowFactSc (bs : NarrowBucketScratch) : NarrowFact → Bool
+  | .reg (.masked r m) => hasMaskNarrow (bs.getReg r) r m
+  | .reg (.isBit r) => hasMaskNarrow (bs.getReg r) r 1
+  | .stackSlot off m => hasStackSlotMask bs.slots off m
+  | f => (bs.bucketOf f).contains f
+
+private def joinNarrowPairSc (bs1 bs2 : NarrowBucketScratch)
+    (prev out : List NarrowFact) :
+    NarrowBucketScratch × NarrowBucketScratch × List NarrowFact :=
+  let bs1 := bs1.loadList out
+  let exact := prev.filter fun f => (bs1.bucketOf f).contains f
+  let bs2 := bs2.loadList prev
+  let regs := bs2.touched.reverse
+  let candWidened := regs.filterMap fun r =>
+    let pReg := bs2.getReg r
+    let oReg := bs1.getReg r
+    (strongestMask fun m => hasMaskNarrow pReg r m && hasMaskNarrow oReg r m).map fun m => (r, m)
+  let bs1 := bs1.clear
+  let bs2 := bs2.clear
+  let (bs1, widened) :=
+    if candWidened.isEmpty then (bs1, [])
+    else
+      let bs1 := bs1.loadList exact
+      let w := candWidened.filterMap fun (r, m) =>
+        if hasMaskNarrow (bs1.getReg r) r m then none else some (.reg (.masked r m))
+      (bs1.clear, w)
+  let (bs1, uniq) := uniqueNarrowFactsSc bs1 (exact ++ widened)
+  (bs1, bs2, uniq)
+
+/-- Reusable per-function indexed fact state for O(1)-per-statement narrow transfer. -/
+private structure NarrowScratch where
+  byReg : Array (List (Nat × NarrowFact))
+  touched : List VReg
+  inTouched : Array Bool
+  memRegs : List VReg
+  stackSlots : List (Nat × NarrowFact)
+  nextSeq : Nat
+
+private def NarrowScratch.mkEmpty (cap : Nat) : NarrowScratch :=
+  ⟨Array.replicate cap [], [], Array.replicate cap false, [], [], 0⟩
+
+private def NarrowScratch.clear (sc : NarrowScratch) : NarrowScratch :=
+  let (b', t') := sc.touched.foldl (fun (arr, flags) r =>
+    if r < arr.size then (arr.set! r [], flags.set! r false) else (arr, flags))
+    (sc.byReg, sc.inTouched)
+  ⟨b', [], t', [], [], 0⟩
+
+private def NarrowScratch.getReg (sc : NarrowScratch) (r : VReg) : List (Nat × NarrowFact) :=
+  sc.byReg[r]?.getD []
+
+private def NarrowScratch.killReg (sc : NarrowScratch) (d : Option VReg) : NarrowScratch :=
+  match d with
+  | none => sc
+  | some r =>
+    if r < sc.byReg.size && !(sc.byReg[r]!.isEmpty) then
+      { sc with byReg := sc.byReg.set! r [] }
+    else sc
+
+private def NarrowScratch.setRegNew (sc : NarrowScratch) (r : VReg) (fs : List NarrowFact)
+    (hasMem : Bool := false) : NarrowScratch :=
+  if r < sc.byReg.size then
+    let (tagged, seq') := fs.foldl (fun (acc, s) f => ((s, f) :: acc, s + 1)) ([], sc.nextSeq)
+    let ordered := tagged.reverse
+    let b' := sc.byReg.set! r ordered
+    let (touched', inT') :=
+      if !ordered.isEmpty && !(sc.inTouched[r]?.getD false) then
+        (r :: sc.touched, sc.inTouched.set! r true)
+      else (sc.touched, sc.inTouched)
+    let memRegs' := if hasMem then r :: sc.memRegs else sc.memRegs
+    { sc with byReg := b', touched := touched', inTouched := inT', memRegs := memRegs',
+              nextSeq := seq' }
+  else sc
+
+private def NarrowScratch.addOne (sc : NarrowScratch) (f : NarrowFact) : NarrowScratch :=
+  match f.reg? with
+  | none =>
+    { sc with stackSlots := sc.stackSlots ++ [(sc.nextSeq, f)], nextSeq := sc.nextSeq + 1 }
+  | some r =>
+    if r < sc.byReg.size then
+      let b' := sc.byReg.set! r (sc.byReg[r]! ++ [(sc.nextSeq, f)])
+      let (touched', inT') :=
+        if !(sc.inTouched[r]?.getD false) then (r :: sc.touched, sc.inTouched.set! r true)
+        else (sc.touched, sc.inTouched)
+      let memRegs' := if f.isMem then r :: sc.memRegs else sc.memRegs
+      { sc with byReg := b', touched := touched', inTouched := inT', memRegs := memRegs',
+                nextSeq := sc.nextSeq + 1 }
+    else sc
+
+private def NarrowScratch.loadList (sc : NarrowScratch) (fs : List NarrowFact) : NarrowScratch :=
+  fs.foldl NarrowScratch.addOne sc
+
+private def NarrowScratch.killMem (sc : NarrowScratch) : NarrowScratch :=
+  let b' := sc.memRegs.foldl (fun arr r =>
+    if r < arr.size then
+      let cur := arr[r]!
+      if cur.isEmpty then arr else arr.set! r (cur.filter fun q => !q.2.isMem)
+    else arr) sc.byReg
+  { sc with byReg := b', memRegs := [], stackSlots := [] }
+
+private def NarrowScratch.toList (sc : NarrowScratch) : List NarrowFact :=
+  let all := sc.touched.foldl (fun acc r => (sc.getReg r).foldl (fun a p => p :: a) acc)
+    sc.stackSlots
+  sortBySeqNarrow all
+
+private def hasMaskNarrowSc (bs : List (Nat × NarrowFact)) (r : VReg) (m : UInt64) : Bool :=
+  bs.any fun (_, f) =>
+    match f with
+    | .reg (.masked r' m') => r' == r && (m' &&& m == m')
+    | .reg (.eqImm r' w) => r' == r && (w &&& m == w)
+    | .reg (.isBit r') => r' == r && (1 &&& m == 1)
+    | _ => false
+
+private def keepStackStore8Sc (off : Int16) (sc : NarrowScratch) : NarrowScratch :=
+  let keepInFrame := inFrame8 off
+  let b' := sc.memRegs.foldl (fun arr r =>
+    if r < arr.size then
+      let cur := arr[r]!
+      if cur.isEmpty then arr
+      else arr.set! r (cur.filter fun (_, f) =>
+        match f with
+        | .reg rf => !rf.isMem
+        | .packSlot _ _ _ => keepInFrame
+        | .ptrSlot _ _ => false
+        | _ => true)
+    else arr) sc.byReg
+  let slots' := sc.stackSlots.filter fun (_, f) =>
+    match f with
+    | .stackSlot o _ => Nat.ble 8 (Int.natAbs (o.toInt - off.toInt))
+    | .reg rf => !rf.isMem
+    | _ => true
+  { sc with byReg := b', memRegs := if keepInFrame then sc.memRegs else [], stackSlots := slots' }
+
+private def callOutSlotFactsSc (outs : List OutSlotSummary) (sc : NarrowScratch)
+    (lbl : String) (args : Array VReg) : List NarrowFact :=
+  if outs.isEmpty then []
+  else
+    outs.flatMap fun (l, outIdx, m) =>
+      if l == lbl then
+        match args.toList[outIdx]? with
+        | none => []
+        | some ar =>
+          (sc.getReg ar).filterMap fun (_, f) =>
+            match f with
+            | .stackBase r' off => if r' == ar then some (.stackSlot off m) else none
+            | _ => none
+      else []
+
+private def transferNarrowStmtSc (outs : List OutSlotSummary) (sc : NarrowScratch)
+    (s : Stmt) : NarrowScratch :=
+  match s with
+  | .constImm d w => sc.setRegNew d (narrowKnown d w)
+  | .mov d r =>
+    let src := sc.getReg r
+    let copied := src.filterMap fun (_, f) =>
+      match f with
+      | .reg rf => if rf.reg? == some r then some (.reg (rf.atReg d)) else none
+      | .stackBase r' base => if r' == r then some (.stackBase d base) else none
+      | .packSlot ptr off m => if ptr == r then some (.packSlot d off m) else none
+      | .ptrSlot ptr m => if ptr == r then some (.ptrSlot d m) else none
+      | .stackSlot _ _ => none
+    let hasMem := copied.any NarrowFact.isMem
+    sc.setRegNew d copied hasMem
+  | .cmp _ d _ _ => sc.setRegNew d [.reg (.isBit d)]
+  | .stackAddr d off => sc.setRegNew d [.stackBase d off]
+  | .load .b8 d ptr off =>
+    let added := (sc.getReg ptr).filterMap fun (_, f) =>
+      match f with
+      | .packSlot p o m => if p == ptr && o == off then some (.reg (.masked d m)) else none
+      | _ => none
+    sc.setRegNew d added
+  | .loadStack .b8 d off =>
+    let added := sc.stackSlots.filterMap fun (_, f) =>
+      match f with
+      | .stackSlot o m => if o == off then some (.reg (.masked d m)) else none
+      | _ => none
+    sc.setRegNew d added
+  | .load sz d _ _ | .loadStack sz d _ =>
+    sc.setRegNew d ((loadMask sz).toList.map fun m => .reg (.masked d m))
+  | .storeStack .b8 off src =>
+    let m? := strongestMask (hasMaskNarrowSc (sc.getReg src) src)
+    let sc1 := keepStackStore8Sc off sc
+    match m? with
+    | none => sc1
+    | some m => sc1.addOne (.stackSlot off m)
+  | .storeStackImm .b8 off imm =>
+    let v := signExt32 imm
+    let m? := strongestMask (fun m => v &&& m == v)
+    let sc1 := keepStackStore8Sc off sc
+    match m? with
+    | none => sc1
+    | some m => sc1.addOne (.stackSlot off m)
+  | .store .b8 ptr off src =>
+    let m? := if off == 0 then strongestMask (hasMaskNarrowSc (sc.getReg src) src) else none
+    let sc1 := sc.killMem
+    match m? with
+    | none => sc1
+    | some m => sc1.addOne (.ptrSlot ptr m)
+  | .storeStack _ _ _ | .storeStackImm _ _ _ | .store _ _ _ _ | .storeImm _ _ _ _ =>
+    sc.killMem
+  | .syscall d _ _ =>
+    (sc.killReg d).killMem
+  | .call d lbl args =>
+    let added := callOutSlotFactsSc outs sc lbl args
+    let sc1 := (sc.killReg d).killMem
+    added.foldl NarrowScratch.addOne sc1
+  | .binImm .and64 d _ imm =>
+    sc.setRegNew d (narrowAndFacts d (fun m => signExt32 imm == m))
+  | .binImm op d _ _ =>
+    if op.is32 then sc.setRegNew d [.reg (.masked d 0xffffffff)] else sc.killReg (some d)
+  | .binOp .and64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (narrowAndFacts d (fun m => hasMaskNarrowSc bl l m || hasMaskNarrowSc br r m))
+  | .binOp .or64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (narrowAndFacts d (fun m => hasMaskNarrowSc bl l m && hasMaskNarrowSc br r m))
+  | .binOp .xor64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (narrowAndFacts d (fun m => hasMaskNarrowSc bl l m && hasMaskNarrowSc br r m))
+  | .binOp op d _ _ =>
+    if op.is32 then sc.setRegNew d [.reg (.masked d 0xffffffff)] else sc.killReg (some d)
+  | _ => sc.killReg s.defReg?
+
+private def narrowNeZeroExtraSc (sc : NarrowScratch) (r : VReg) : List NarrowFact :=
+  .reg (.neZero r) :: (if hasMaskNarrowSc (sc.getReg r) r 1 then narrowKnown r 1 else [])
+
+private def narrowEdgesSc (sc : NarrowScratch) : Term → List NarrowEdge
+  | .jmp b a => [⟨b, a, []⟩]
+  | .br r t ta e ea =>
+    [⟨t, ta, narrowNeZeroExtraSc sc r⟩,
+     ⟨e, ea, narrowKnown r 0⟩]
+  | .brCmp _ _ _ t ta e ea => [⟨t, ta, []⟩, ⟨e, ea, []⟩]
+  | .brCmpImm op r k t ta e ea =>
+    let te := match op with
+      | .eq => narrowKnown r (signExt32 k)
+      | .ne => if k == 0 then narrowNeZeroExtraSc sc r else []
+      | _ => []
+    let fe := match op with
+      | .ne => narrowKnown r (signExt32 k)
+      | .eq => if k == 0 then narrowNeZeroExtraSc sc r else []
+      | _ => []
+    [⟨t, ta, te⟩, ⟨e, ea, fe⟩]
+  | _ => []
+
+private def keepNarrowRegFact (keepRegs : Option (Array Bool)) (rf : RegFact) : Bool :=
+  let smallOk := match rf with
+    | .eqImm _ w => w.toNat ≤ 65535
+    | _ => true
+  smallOk && match keepRegs with
+    | none => true
+    | some kr => kr[rf.reg]?.getD false
+
+private def edgeOutNarrowFromSc (sc : NarrowScratch) (extra : List NarrowFact)
+    (ps args : Array VReg) (keepRegs : Option (Array Bool)) (loadSlots : List Int16) :
+    List NarrowFact :=
+  let keepReg (r : VReg) : Bool :=
+    match keepRegs with
+    | none => true
+    | some kr => kr[r]?.getD false
+  let pairs := ps.toList.zip args.toList
+  let regPart :=
+    if pairs.isEmpty then
+      let surv := sc.touched.foldl (fun acc r =>
+        if keepReg r then
+          (sc.getReg r).foldl (fun a (seq, f) =>
+            match f with
+            | .reg rf =>
+              if !rf.isBlockLocal && keepNarrowRegFact keepRegs rf then (seq, f) :: a else a
+            | _ => a) acc
+        else acc) []
+      let sorted := sortBySeqNarrow surv
+      let extraKept := extra.filter fun f =>
+        match f with
+        | .reg rf => !rf.isBlockLocal && keepNarrowRegFact keepRegs rf
+        | _ => false
+      sorted ++ extraKept
+    else
+      let origForReg (r : VReg) : List RegFact :=
+        ((sc.getReg r).filterMap fun (_, f) =>
+          match f with
+          | .reg rf => if !rf.isBlockLocal then some rf else none
+          | _ => none) ++
+        (extra.filterMap fun f =>
+          match f with
+          | .reg rf => if !rf.isBlockLocal && rf.reg? == some r then some rf else none
+          | _ => none)
+      let bound := pairs.foldl (fun (acc : List (VReg × List NarrowFact)) (d, s) =>
+        let copied := (origForReg s).filterMap fun rf =>
+          let rf' := rf.atReg d
+          if keepNarrowRegFact keepRegs rf' then some (.reg rf') else none
+        acc.filter (fun q => q.1 != d) ++ [(d, copied)]) []
+      let isBound (r : VReg) : Bool := bound.any fun q => q.1 == r
+      let surv := sc.touched.foldl (fun acc r =>
+        if keepReg r && !isBound r then
+          (sc.getReg r).foldl (fun a (seq, f) =>
+            match f with
+            | .reg rf =>
+              if !rf.isBlockLocal && keepNarrowRegFact keepRegs rf then (seq, f) :: a else a
+            | _ => a) acc
+        else acc) []
+      let sorted := sortBySeqNarrow surv
+      let extraKept := extra.filter fun f =>
+        match f with
+        | .reg rf => !rf.isBlockLocal && !isBound rf.reg && keepNarrowRegFact keepRegs rf
+        | _ => false
+      let boundFs := bound.flatMap Prod.snd
+      sorted ++ extraKept ++ boundFs
+  let slotPart :=
+    if loadSlots.isEmpty then []
+    else sc.stackSlots.filterMap fun (_, f) =>
+      match f with
+      | .stackSlot off _ => if loadSlots.contains off then some f else none
+      | _ => none
+  regPart ++ slotPart
 
 private def bb0PackLoads (f : Func) : List (VReg × Int16) :=
   match findBlock? f.blocks.toList 0 with
@@ -1309,20 +2089,6 @@ private def crossBlockLoadSlots (f : Func) : List Int16 :=
       | .loadStack .b8 _ off => if a.contains off then a else off :: a
       | _ => a) acc) []
 
-private def filterOutNarrow (keepRegs : Option (Array Bool)) (loadSlots : List Int16)
-    (fs : List NarrowFact) : List NarrowFact :=
-  fs.filter fun fact =>
-    match fact with
-    | .reg rf =>
-      let smallOk := match rf with
-        | .eqImm _ w => w.toNat ≤ 65535
-        | _ => true
-      smallOk && match keepRegs with
-        | none => true
-        | some kr => kr[rf.reg]?.getD false
-    | .stackSlot off _ => loadSlots.contains off
-    | .stackBase _ _ | .packSlot _ _ _ | .ptrSlot _ _ => false
-
 private def pushNarrowQ (inQ : Array Bool) (back : List Nat) (bid : Nat) :
     Array Bool × List Nat :=
   if inQ[bid]?.getD false then (inQ, back)
@@ -1330,10 +2096,11 @@ private def pushNarrowQ (inQ : Array Bool) (back : List Nat) (bid : Nat) :
 
 private def drainNarrowQ (outs : List OutSlotSummary)
     (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (loadSlots : List Int16) :
-    Nat → List Nat → List Nat → Array Bool → Array Bool → Array (List NarrowFact) →
+    Nat → NarrowScratch → NarrowBucketScratch → NarrowBucketScratch →
+    List Nat → List Nat → Array Bool → Array Bool → Array (List NarrowFact) →
     Array Bool × Array (List NarrowFact)
-  | 0, _, _, _, visited, ent => (visited, ent)
-  | fuel + 1, front, back, inQ, visited, ent =>
+  | 0, _, _, _, _, _, _, visited, ent => (visited, ent)
+  | fuel + 1, sc, bs1, bs2, front, back, inQ, visited, ent =>
     let pop? := match front with
       | x :: xs => some (x, xs, back)
       | [] => match back.reverse with
@@ -1345,35 +2112,38 @@ private def drainNarrowQ (outs : List OutSlotSummary)
       let inQ0 := inQ.set! bid false
       match blocks[bid]? with
       | some (some b) =>
-        let after := transferNarrowBlockWith outs (ent[bid]?.getD []) b.stmts.toList
-        let (inQ1, back1, visited1, ent1) := (narrowEdges after b.term).foldl
-          (fun (iq, bk, vis, cur) edge =>
-            if edge.target == 0 then (iq, bk, vis, cur)
+        let sc1 := b.stmts.toList.foldl (transferNarrowStmtSc outs) (sc.loadList (ent[bid]?.getD []))
+        let (bs1, bs2, inQ1, back1, visited1, ent1) := (narrowEdgesSc sc1 b.term).foldl
+          (fun (b1, b2, iq, bk, vis, cur) edge =>
+            if edge.target == 0 then (b1, b2, iq, bk, vis, cur)
             else match blocks[edge.target]? with
             | some (some tb) =>
-              let rawOut := paramNarrowFacts (after ++ edge.extra) tb.params edge.args
-              let out := filterOutNarrow keepRegs loadSlots rawOut
+              let out := edgeOutNarrowFromSc sc1 edge.extra tb.params edge.args keepRegs loadSlots
               if !(vis[edge.target]?.getD false) then
-                let ufs := uniqueNarrowFacts out
+                let (b1, ufs) := uniqueNarrowFactsSc b1 out
                 let (iq', bk') := pushNarrowQ iq bk edge.target
-                (iq', bk', vis.set! edge.target true, cur.set! edge.target ufs)
+                (b1, b2, iq', bk', vis.set! edge.target true, cur.set! edge.target ufs)
               else
                 let prev := cur[edge.target]?.getD []
-                if prev.all (fun fact => entailsNarrowFact out fact) then
-                  (iq, bk, vis, cur)
+                let b1 := b1.loadList out
+                let ok := prev.all (entailsNarrowFactSc b1)
+                let b1 := b1.clear
+                if ok then (b1, b2, iq, bk, vis, cur)
                 else
-                  let merged := joinNarrowEdgeFacts [prev, out]
+                  let (b1, b2, merged) := joinNarrowPairSc b1 b2 prev out
                   if merged != prev then
                     let (iq', bk') := pushNarrowQ iq bk edge.target
-                    (iq', bk', vis, cur.set! edge.target merged)
-                  else (iq, bk, vis, cur)
-            | _ => (iq, bk, vis, cur))
-          (inQ0, back', visited, ent)
-        drainNarrowQ outs blocks keepRegs loadSlots fuel front' back1 inQ1 visited1 ent1
-      | _ => drainNarrowQ outs blocks keepRegs loadSlots fuel front' back' inQ0 visited ent
+                    (b1, b2, iq', bk', vis, cur.set! edge.target merged)
+                  else (b1, b2, iq, bk, vis, cur)
+            | _ => (b1, b2, iq, bk, vis, cur))
+          (bs1, bs2, inQ0, back', visited, ent)
+        drainNarrowQ outs blocks keepRegs loadSlots fuel sc1.clear bs1 bs2
+          front' back1 inQ1 visited1 ent1
+      | _ => drainNarrowQ outs blocks keepRegs loadSlots fuel sc bs1 bs2
+          front' back' inQ0 visited ent
 
 private def solveFuncNarrow (outs : List OutSlotSummary) (f : Func)
-    (blocks : Array (Option Block)) (keepRegs : Option (Array Bool))
+    (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (regCap : Nat)
     (bb0Facts : List NarrowFact) : Array (List NarrowFact) :=
   let sz := blocks.size
   let loadSlots := crossBlockLoadSlots f
@@ -1381,44 +2151,60 @@ private def solveFuncNarrow (outs : List OutSlotSummary) (f : Func)
   let vis0 := (Array.replicate sz false).set! 0 true
   let inQ0 := (Array.replicate sz false).set! 0 true
   let fuel := max 64 (sz * 12)
-  (drainNarrowQ outs blocks keepRegs loadSlots fuel [0] [] inQ0 vis0 ent0).2
+  let sc := NarrowScratch.mkEmpty regCap
+  let bs1 := NarrowBucketScratch.mkEmpty regCap
+  let bs2 := NarrowBucketScratch.mkEmpty regCap
+  (drainNarrowQ outs blocks keepRegs loadSlots fuel sc bs1 bs2 [0] [] inQ0 vis0 ent0).2
 
-private def findLabelIdxAux (lbl : String) : Nat → List Func → Option Nat
-  | _, [] => none
-  | idx, f :: rest =>
-    if f.labelPrefix == lbl then some idx else findLabelIdxAux lbl (idx + 1) rest
+private def scanCallsBlockNarrowSc (outs : List OutSlotSummary) (sc : NarrowScratch)
+    (acc : List NarrowCallSite) : List Stmt → NarrowScratch × List NarrowCallSite
+  | [] => (sc, acc.reverse)
+  | s :: rest =>
+    let acc' := match s with
+      | .call _ l a => (l, a, sc.toList) :: acc
+      | _ => acc
+    scanCallsBlockNarrowSc outs (transferNarrowStmtSc outs sc s) acc' rest
 
-private def scanFuncCallsNarrow (outs : List OutSlotSummary) (funcs : List Func) (f : Func)
+private def scanFuncCallsNarrow (outs : List OutSlotSummary) (labelTbl : Array (String × Nat))
+    (f : Func) (reach : Array Bool) (regCap : Nat)
     (ent : Array (List NarrowFact)) : List (Nat × NarrowCallSite) :=
-  let reach := reachableSet f
-  f.blocks.toList.foldl (fun calls b =>
-    if !(reach[b.id]?.getD false) then calls
+  let initSc := NarrowScratch.mkEmpty regCap
+  (f.blocks.toList.foldl (fun (sc, calls) b =>
+    if !(reach[b.id]?.getD false) then (sc, calls)
     else
-      let (_, cs) := scanAndTransferNarrow outs (ent[b.id]?.getD []) b.stmts.toList
-      cs.foldl (fun acc site =>
-        match findLabelIdxAux site.1 0 funcs with
+      let (sc1, cs) := scanCallsBlockNarrowSc outs (sc.loadList (ent[b.id]?.getD [])) [] b.stmts.toList
+      let calls' := cs.foldl (fun acc site =>
+        match lookupLabelNarrow labelTbl site.1 with
         | some ci => (ci, site) :: acc
-        | none => acc) calls) []
+        | none => acc) calls
+      (sc1.clear, calls')) (initSc, [])).2
 
 private def bb0IncomingNarrow (outs : List OutSlotSummary) (f : Func)
-    (blocks : Array (Option Block)) (ent : Array (List NarrowFact)) : List (List NarrowFact) :=
-  let reach := reachableSet f
+    (blocks : Array (Option Block)) (reach : Array Bool) (regCap : Nat)
+    (ent : Array (List NarrowFact)) : List (List NarrowFact) :=
   match blocks[0]? with
   | some (some b0) =>
-    f.blocks.toList.foldl (fun acc pred =>
-      if !(reach[pred.id]?.getD false) then acc
-      else
-        let after := transferNarrowBlockWith outs (ent[pred.id]?.getD []) pred.stmts.toList
-        (narrowEdges after pred.term).foldl (fun acc0 edge =>
+    let preds0 := f.blocks.toList.filter fun pred =>
+      (reach[pred.id]?.getD false) && (edges pred.term).any (fun e => e.target == 0)
+    if preds0.isEmpty then []
+    else
+      let initSc := NarrowScratch.mkEmpty regCap
+      (preds0.foldl (fun (sc, acc) pred =>
+        let sc1 := pred.stmts.toList.foldl (transferNarrowStmtSc outs)
+          (sc.loadList (ent[pred.id]?.getD []))
+        let after := sc1.toList
+        let acc1 := (narrowEdgesSc sc1 pred.term).foldl (fun acc0 edge =>
           if edge.target == 0 then
             paramNarrowFacts (after ++ edge.extra) b0.params edge.args :: acc0
-          else acc0) acc) []
+          else acc0) acc
+        (sc1.clear, acc1)) (initSc, [])).2
   | _ => []
 
 private def computeHelperBb0Narrow (outs : List OutSlotSummary) (f : Func)
-    (blocks : Array (Option Block)) (ent : Array (List NarrowFact))
+    (blocks : Array (Option Block)) (reach : Array Bool) (regCap : Nat)
+    (ent : Array (List NarrowFact))
     (incomingSites : List NarrowCallSite) (packLoads : List (VReg × Int16)) : List NarrowFact :=
-  let ins := bb0IncomingNarrow outs f blocks ent
+  let ins := bb0IncomingNarrow outs f blocks reach regCap ent
   let regEntry := f.params.toList.flatMap fun r =>
     (strongestMask fun m =>
       supportsMaskNarrow incomingSites f r m &&
@@ -1444,58 +2230,80 @@ private def entriesToCert (funcs : Array Func) (entries : Array (Array (List Nar
         if fs.isEmpty then none else some ((f.name, b.id), fs)
 
 private def interprocNarrowLoop (outs : List OutSlotSummary) (funcs : Array Func)
+    (labelTbl : Array (String × Nat))
     (blocksArr : Array (Array (Option Block))) (keepsArr : Array (Option (Array Bool)))
-    (packLoadsArr : Array (List (VReg × Int16))) :
-    Nat → Array (Array (List NarrowFact)) → Array (Array (List NarrowFact))
-  | 0, entries => entries
-  | fuel + 1, entries =>
-    let funcList := funcs.toList
-    let allCalls := (List.range funcs.size).flatMap fun fi =>
-      match funcs[fi]? with
-      | none => []
-      | some f => scanFuncCallsNarrow outs funcList f (entries[fi]?.getD #[])
+    (packLoadsArr : Array (List (VReg × Int16))) (reachArr : Array (Array Bool))
+    (regCapArr : Array Nat) :
+    Nat → Array (Array (List NarrowFact)) → Array (List (Nat × NarrowCallSite)) → Array Bool →
+    Array (Array (List NarrowFact))
+  | 0, entries, _, _ => entries
+  | fuel + 1, entries, callsByCaller, dirtyCaller =>
+    let callsByCaller1 := (List.range funcs.size).foldl (fun arr fi =>
+      if !(dirtyCaller[fi]?.getD false) then arr
+      else match funcs[fi]? with
+      | none => arr
+      | some f =>
+        arr.set! fi (scanFuncCallsNarrow outs labelTbl f
+          (reachArr[fi]?.getD #[]) (regCapArr[fi]?.getD 1) (entries[fi]?.getD #[]))) callsByCaller
+    let allCalls := (List.range funcs.size).flatMap fun fi => callsByCaller1[fi]?.getD []
     let callsByFunc := allCalls.foldl
       (fun (arr : Array (List NarrowCallSite)) (ci, site) =>
         arr.set! ci (site :: arr[ci]?.getD []))
       (Array.replicate funcs.size [])
-    let (nextEntries, changed) := (List.range funcs.size).foldl (fun (cur, ch) fi =>
-      if fi == 0 then (cur, ch)
-      else match funcs[fi]? with
-      | none => (cur, ch)
-      | some f =>
-        let curFi := cur[fi]?.getD #[]
-        let oldBb0 := curFi[0]?.getD []
-        let blocksFi := blocksArr[fi]?.getD #[]
-        let keepsFi := keepsArr[fi]?.getD none
-        let newBb0 := computeHelperBb0Narrow outs f blocksFi curFi
-          (callsByFunc[fi]?.getD []) (packLoadsArr[fi]?.getD [])
-        if newBb0 != oldBb0 then
-          let solved := solveFuncNarrow outs f blocksFi keepsFi newBb0
-          (cur.set! fi solved, true)
-        else (cur, ch)) (entries, false)
+    let (nextEntries, nextDirty, changed) := (List.range funcs.size).foldl
+      (fun (cur, dc, ch) fi =>
+        if fi == 0 then (cur, dc, ch)
+        else match funcs[fi]? with
+        | none => (cur, dc, ch)
+        | some f =>
+          let curFi := cur[fi]?.getD #[]
+          let oldBb0 := curFi[0]?.getD []
+          let blocksFi := blocksArr[fi]?.getD #[]
+          let keepsFi := keepsArr[fi]?.getD none
+          let reachFi := reachArr[fi]?.getD #[]
+          let regCapFi := regCapArr[fi]?.getD 1
+          let newBb0 := computeHelperBb0Narrow outs f blocksFi reachFi regCapFi curFi
+            (callsByFunc[fi]?.getD []) (packLoadsArr[fi]?.getD [])
+          if newBb0 != oldBb0 then
+            let solved := solveFuncNarrow outs f blocksFi keepsFi regCapFi newBb0
+            (cur.set! fi solved, dc.set! fi true, true)
+          else (cur, dc, ch)) (entries, Array.replicate funcs.size false, false)
     if changed then
-      interprocNarrowLoop outs funcs blocksArr keepsArr packLoadsArr fuel nextEntries
+      interprocNarrowLoop outs funcs labelTbl blocksArr keepsArr packLoadsArr reachArr regCapArr
+        fuel nextEntries callsByCaller1 nextDirty
     else nextEntries
 
 def inferNarrowFacts (p : Program) : NarrowFactsCert :=
   let funcList := p.entry :: p.helpers.toList
   let funcs := funcList.toArray
+  let labelPairs := (List.range funcs.size).filterMap fun fi =>
+    match funcs[fi]? with
+    | some f => some (f.labelPrefix, fi)
+    | none => none
+  let labelTbl := sortLabelsNarrow labelPairs
   let blocksArr := (funcList.map indexBlocksNarrow).toArray
   let keepsArr := (funcList.map crossBlockRegsNarrow).toArray
   let packLoadsArr := (funcList.map bb0PackLoads).toArray
+  let reachArr := (funcList.map reachableSet).toArray
+  let regCapArr := (funcList.map fun f => funcMaxRegNarrow f + 1).toArray
   let init0 := ((List.range funcs.size).map fun fi =>
     match funcs[fi]? with
     | none => #[]
     | some f =>
-      solveFuncNarrow [] f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none) []).toArray
+      solveFuncNarrow [] f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none)
+        (regCapArr[fi]?.getD 1) []).toArray
   let outs0 := helperOutSummaries p (entriesToCert funcs init0)
   let initEntries := if outs0.isEmpty then init0
     else ((List.range funcs.size).map fun fi =>
       match funcs[fi]? with
       | none => #[]
       | some f =>
-        solveFuncNarrow outs0 f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none) []).toArray
-  let final := interprocNarrowLoop outs0 funcs blocksArr keepsArr packLoadsArr 6 initEntries
+        solveFuncNarrow outs0 f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none)
+          (regCapArr[fi]?.getD 1) []).toArray
+  let initCalls := Array.replicate funcs.size []
+  let allDirty := Array.replicate funcs.size true
+  let final := interprocNarrowLoop outs0 funcs labelTbl blocksArr keepsArr packLoadsArr
+    reachArr regCapArr 6 initEntries initCalls allDirty
   entriesToCert funcs final
 
 def computeNarrowFacts (p : Program) : NarrowFactsCert :=
