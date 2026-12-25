@@ -169,7 +169,7 @@ def diagnoseStrictValidate (r : CertifiedCompileResult) (ev : LowerEvidence) :
         else .error .imageCheckFailed
       else .error .machineValidateFailed
     else .error (.compileFailed "optimizer validation failed")
-  let lowerFailure : Except StrictStageError CertifiedCompileResult :=
+  let lowerFailure (_ : Unit) : Except StrictStageError CertifiedCompileResult :=
     let rf := LowerRegFacts.computeRegFacts r.rawProg
     let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, r.rawProg, ev.lowerCert⟩
     let usesCursor := ev.cursorScratch ||
@@ -191,14 +191,14 @@ def diagnoseStrictValidate (r : CertifiedCompileResult) (ev : LowerEvidence) :
     else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata r.rawProg
         ev.lowerCert then
       finish false
-    else lowerFailure
+    else lowerFailure ()
   else
     if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata r.rawProg ev.lowerCert then
       finish false
     else if LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata r.rawProg
         ev.lowerCert then
       finish true
-    else lowerFailure
+    else lowerFailure ()
 
 /-- Read-only strict compilation diagnostics. No production lowering, replay, or validator is changed.
 Core compilation errors retain their original message. Later checks report the first rejected stage. -/
@@ -208,6 +208,103 @@ def diagnoseStrict (env : Environment) (entry : Name) (opts : CompileOptions := 
   let (m, ro) ← diagnoseStrictExtract env entry
   let ev ← diagnoseStrictReplay entry (r.withOptions opts).rawProg m ro
   diagnoseStrictValidate (r.withOptions opts) ev
+
+private def strictFailedLowerNodesWith (rf : LowerRegFacts.RegFactsCert)
+    (nf : LowerNarrowMask.NarrowFactsCert) (p : Program) (ev : LowerEvidence) :
+    List (Nat × LowerCertificate.LowerRule) :=
+  let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, p, ev.lowerCert⟩
+  ev.lowerCert.nodes.toList.filterMap fun n =>
+    if LowerEndToEnd.validateLowerNode ctx n ||
+        (LowerABIEndToEnd.validateLowerNodeABICert rf nf ctx n &&
+          LowerABIEndToEnd.checkABICoreFactsCert rf nf ctx n) then
+      none else some (n.id, n.rule)
+
+private def strictFailedCursorScratchNodesWith (rf : LowerRegFacts.RegFactsCert)
+    (nf : LowerNarrowMask.NarrowFactsCert) (p : Program) (ev : LowerEvidence) :
+    List (Nat × LowerCertificate.LowerRule) :=
+  let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, p, ev.lowerCert⟩
+  ev.lowerCert.nodes.toList.filterMap fun n =>
+    if LowerABIEndToEnd.checkCursorScratchNodeCertWith rf nf ctx n then none
+    else some (n.id, n.rule)
+
+/-- Runtime form of `diagnoseStrict`: computes register and narrow facts once for replay,
+    validation, and (lazily) failure diagnostics, and reuses `validateOptProgram = true`
+    from `compileEntrypointCertifiedCore`. -/
+def diagnoseStrictFast (env : Environment) (entry : Name) (opts : CompileOptions := {}) :
+    Except StrictStageError CertifiedCompileResult := do
+  let r ← (compileEntrypointCertifiedCore env entry true).mapError StrictStageError.compileFailed
+  let r := r.withOptions opts
+  let (m, ro) ← diagnoseStrictExtract env entry
+  let rf := LowerRegFacts.computeRegFacts r.rawProg
+  let nf := LowerNarrowMask.computeNarrowFacts r.rawProg
+  let ev ← (LowerTrace.emitRawWith rf nf entry r.rawProg m ro).mapError
+    StrictStageError.replayFailed
+  let finish (cursor : Bool) : Except StrictStageError CertifiedCompileResult :=
+    if ProgramEndToEnd.validateMachineProgram r.optProg r.entryCert r.helperCerts then
+      if CertifiedElf.checkCertifiedImage r then
+        .ok { r with lowerEvidence? := some { ev with cursorScratch := cursor }
+                     translationValid := true }
+      else .error .imageCheckFailed
+    else .error .machineValidateFailed
+  let lowerFailure (_ : Unit) : Except StrictStageError CertifiedCompileResult :=
+    let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, r.rawProg, ev.lowerCert⟩
+    let usesCursor := ev.cursorScratch ||
+      ev.lowerCert.nodes.toList.any fun n =>
+        LowerCursorDisplaced.checkDisplacedClockCert rf ctx n ||
+          LowerCursorDisplacedBranched.checkBranchedClockCert rf ctx n ||
+          LowerABIEndToEnd.checkAllocABICert rf ctx n ||
+          LowerCursorHeader.checkRecursiveScalarHeaderCert rf ctx n ||
+          LowerCursorHeader.checkLoopScalarJoinReturn ctx n ||
+          LowerCursorDisplaced.checkSafeSyscallABI ctx n
+    let failed :=
+      if usesCursor then strictFailedCursorScratchNodesWith rf nf r.rawProg ev
+      else strictFailedLowerNodesWith rf nf r.rawProg ev
+    .error (.lowerValidateFailed failed)
+  if LowerTrace.prefersCursorScratch ev then
+    if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
+        ev.monoProg ev.rodata r.rawProg ev.lowerCert then
+      finish true
+    else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
+        ev.monoProg ev.rodata r.rawProg ev.lowerCert then
+      finish false
+    else lowerFailure ()
+  else
+    if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
+        ev.monoProg ev.rodata r.rawProg ev.lowerCert then
+      finish false
+    else if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
+        ev.monoProg ev.rodata r.rawProg ev.lowerCert then
+      finish true
+    else lowerFailure ()
+
+@[csimp] theorem diagnoseStrict_eq_fast : @diagnoseStrict = @diagnoseStrictFast := by
+  funext env entry opts
+  unfold diagnoseStrict diagnoseStrictFast
+  dsimp only [bind, Except.bind]
+  cases hc : compileEntrypointCertifiedCore env entry true with
+  | error msg => rfl
+  | ok c =>
+    have hopt : OptimizeProofs.validateOptProgram (c.withOptions opts).rawProg
+        (c.withOptions opts).optProg (c.withOptions opts).optCert = true :=
+      (Proofs.compileEntrypointCertifiedCore_facts env entry c hc).1.2.1
+    simp only [Except.mapError]
+    cases diagnoseStrictExtract env entry with
+    | error err => rfl
+    | ok pair =>
+      rcases pair with ⟨m, ro⟩
+      dsimp only
+      rw [diagnoseStrictReplay, ← LowerTrace.emitRaw_eq_with]
+      cases LowerTrace.emitRawWith (LowerRegFacts.computeRegFacts (c.withOptions opts).rawProg)
+          (LowerNarrowMask.computeNarrowFacts (c.withOptions opts).rawProg)
+          entry (c.withOptions opts).rawProg m ro with
+      | error msg => rfl
+      | ok ev =>
+        simp only [Except.mapError, diagnoseStrictValidate, hopt, ↓reduceIte,
+          LowerABIEndToEnd.validateLowerProgramABICursorScratch_with_eq,
+          LowerABIEndToEnd.validateLowerProgramABI_exact_eq,
+          strictFailedCursorScratchNodes, strictFailedCursorScratchNodesWith,
+          strictFailedLowerNodes, strictFailedLowerNodesWith]
+        all_goals rfl
 
 theorem diagnoseStrictExtract_ok (env : Environment) (entry : Name)
     (m : LowerSource.MonoProgram) (ro : LowerSemantics.MonoRodata)
