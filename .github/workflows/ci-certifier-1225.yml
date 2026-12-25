@@ -1,0 +1,233 @@
+name: ci-certifier-1225
+on:
+  push:
+    branches: ['perf/ci-certifier-1225']
+  workflow_dispatch:
+
+env:
+  BASE_SHA: '254aaba773e7f25f71c4b0007e6343e9e8aeee87'
+  C1_SHA: '23efc38a5c7c065de3f8164c534615bc8756ebcc'
+  C2_SHA: 'c356bb7ce3a058e9541841439c86ae8254a5812e'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extra swap
+        run: |
+          MNT_AVAIL=0
+          if [ -d /mnt ]; then MNT_AVAIL=$(df -BG --output=avail /mnt | tail -1 | tr -dc 0-9); fi
+          if [ "${MNT_AVAIL:-0}" -ge 32 ]; then F=/mnt/extra.swap; S=24G; else F=/extra.swap; S=8G; fi
+          sudo fallocate -l "$S" "$F" && sudo chmod 600 "$F" && sudo mkswap "$F" && sudo swapon "$F"
+          free -g
+      - name: Install elan and pinned toolchain
+        run: |
+          for i in 1 2 3 4 5 6; do
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh \
+              && sh /tmp/elan-init.sh -y --default-toolchain none && break
+            sleep $((i * 30))
+          done
+          export PATH="$HOME/.elan/bin:$PATH"; echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          for i in 1 2 3 4 5 6; do elan toolchain install "$(cat lean-toolchain)" && break; sleep $((i * 30)); done
+          lean --version
+      - name: Compile C2, C1, Base; verify refused messages, byte-identical certs, and theorem/axiom identity
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          OUT="$ROOT/out/verify-core"
+          mkdir -p "$OUT"
+          git worktree add -q --detach "$ROOT/w" "$C2_SHA"
+          cd "$ROOT/w"
+
+          echo "=== 1. Build C2 target modules + StrictElfDischarge + DslCertifyDiagTest + lean-svm ==="
+          lake build \
+            LeanSVM.Compiler.LowerRegFacts \
+            LeanSVM.Compiler.LowerNarrowMask \
+            LeanSVM.Compiler.CertifyDriver \
+            LeanSVM.Compiler.StrictElfDischarge \
+            LeanSVM.Compiler.StrictElfDischargeCursor \
+            LeanSVM.Verify.DslCertifyDiagTest \
+            Examples.Counter \
+            lean-svm 2>&1 | tee "$OUT/c2_build.log"
+
+          cat > "$ROOT/dump_env.lean" <<'EOF'
+          import Lean
+          open Lean
+          def main (args : List String) : IO Unit := do
+            let [outPath] := args | throw <| IO.userError "need outPath"
+            initSearchPath (← findSysroot)
+            let sp ← searchPathRef.get
+            searchPathRef.set (⟨".lake/build/lib/lean"⟩ :: sp)
+            let env ← importModules #[
+              { module := `LeanSVM.Compiler.LowerRegFacts },
+              { module := `LeanSVM.Compiler.LowerNarrowMask },
+              { module := `LeanSVM.Compiler.CertifyDriver },
+              { module := `LeanSVM.Compiler.StrictElfDischarge },
+              { module := `LeanSVM.Compiler.StrictElfDischargeCursor }
+            ] {}
+            let mut lines : Array String := #[]
+            for (nm, ci) in env.constants.map₁.toList do
+              let s := nm.toString
+              if (s.startsWith "LeanSVM.Compiler.LowerRegFacts." ||
+                  s.startsWith "LeanSVM.Compiler.LowerNarrowMask." ||
+                  s.startsWith "LeanSVM.Compiler.diagnoseStrict" ||
+                  s.startsWith "LeanSVM.Compiler.compileEntrypoint" ||
+                  s.startsWith "LeanSVM.Compiler.CertifyPar." ||
+                  s.startsWith "LeanSVM.Compiler.Proofs." ||
+                  s.startsWith "LeanSVM.Compiler.CertifiedEmission." ||
+                  s.startsWith "LeanSVM.Compiler.CertifiedElf.") &&
+                 !s.containsSubstr "._private" && !s.containsSubstr "._proof_" && !s.containsSubstr "._match_" &&
+                 !s.startsWith "_private." then
+                let (_, st) := (CollectAxioms.collect nm).run env {}
+                let axs := ",".intercalate (st.axioms.toList.map (·.toString) |>.mergeSort (· < ·))
+                let tyStr := (toString (← (Lean.PrettyPrinter.ppExpr ci.type).toIO' { fileName := "", fileMap := default } { env := env } |>.toIO fun e => IO.userError (toString e.toMessageData))).replace "\n" " "
+                lines := lines.push s!"{s}\t{axs}\t{tyStr}"
+            let sorted := lines.toList.mergeSort (· < ·)
+            IO.FS.writeFile outPath ("\n".intercalate sorted ++ "\n")
+          EOF
+
+          run_checks() {
+            local tag="$1"
+            local dir="$OUT/$tag"
+            mkdir -p "$dir"
+            local bin=".lake/build/bin/lean-svm"
+            local lp=".lake/build/lib/lean"
+            LEAN_PATH="$lp" "$bin" build Examples.Counter Examples.Counter.entrypoint \
+              -o "$dir/counter.so" --certify --certify-artifact "$dir/counter.cert" > "$dir/counter_build.log" 2>&1
+            LEAN_PATH="$lp" "$bin" certify Examples.Counter Examples.Counter.entrypoint \
+              > "$dir/counter_certify.log" 2>&1
+            LEAN_PATH="$lp" "$bin" certify Examples.Counter Examples.Counter.entrypoint \
+              --dump-cert "$dir/CounterCert.lean" CounterCert > "$dir/counter_dump.log" 2>&1
+            LEAN_PATH="$lp" "$bin" build LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.slotSelEntry \
+              -o "$dir/slot.so" --certify --certify-artifact "$dir/slot.cert" > "$dir/slot_build.log" 2>&1
+            LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.slotSelEntry \
+              --dump-cert "$dir/SlotCert.lean" SlotCert > "$dir/slot_dump.log" 2>&1
+            # Refused programs: must fail with exact same error message on both build --certify and certify!
+            set +e
+            LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.finSelEntry \
+              > "$dir/refused_fin_certify.out" 2> "$dir/refused_fin_certify.err"
+            echo "rc=$?" > "$dir/refused_fin_certify.rc"
+            LEAN_PATH="$lp" "$bin" build LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.finSelEntry \
+              -o "$dir/fin.so" --certify > "$dir/refused_fin_build.out" 2> "$dir/refused_fin_build.err"
+            echo "rc=$?" > "$dir/refused_fin_build.rc"
+            LEAN_PATH="$lp" "$bin" certify LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.pairFromIteEntry \
+              > "$dir/refused_pair_certify.out" 2> "$dir/refused_pair_certify.err"
+            echo "rc=$?" > "$dir/refused_pair_certify.rc"
+            LEAN_PATH="$lp" "$bin" build LeanSVM.Verify.DslCertifyDiagTest LeanSVM.Verify.DslCertifyDiagTest.pairFromIteEntry \
+              -o "$dir/pair.so" --certify > "$dir/refused_pair_build.out" 2> "$dir/refused_pair_build.err"
+            echo "rc=$?" > "$dir/refused_pair_build.rc"
+            set -e
+            sha256sum "$dir/counter.so" "$dir/counter.cert" "$dir/CounterCert.lean" \
+                      "$dir/slot.so" "$dir/slot.cert" "$dir/SlotCert.lean" > "$dir/hashes.sha256"
+            cat "$dir/hashes.sha256"
+            lake env lean --run "$ROOT/dump_env.lean" "$dir/decls.tsv"
+            wc -l "$dir/decls.tsv"
+          }
+
+          run_checks c2
+
+          echo "=== 2. Build C1 alone (CertifyDriver only) and run checks ==="
+          git checkout -q "$C1_SHA" -- LeanSVM/Compiler/LowerRegFacts.lean LeanSVM/Compiler/LowerNarrowMask.lean LeanSVM/Compiler/CertifyDriver.lean
+          lake build LeanSVM.Compiler.LowerRegFacts LeanSVM.Compiler.LowerNarrowMask LeanSVM.Compiler.CertifyDriver LeanSVM.Compiler.StrictElfDischarge LeanSVM.Compiler.StrictElfDischargeCursor lean-svm 2>&1 | tee "$OUT/c1_build.log"
+          run_checks c1
+
+          echo "=== 3. Build Base (36a0656) and run checks ==="
+          git checkout -q "$BASE_SHA" -- LeanSVM/Compiler/LowerRegFacts.lean LeanSVM/Compiler/LowerNarrowMask.lean LeanSVM/Compiler/CertifyDriver.lean
+          lake build LeanSVM.Compiler.LowerRegFacts LeanSVM.Compiler.LowerNarrowMask LeanSVM.Compiler.CertifyDriver LeanSVM.Compiler.StrictElfDischarge LeanSVM.Compiler.StrictElfDischargeCursor lean-svm 2>&1 | tee "$OUT/base_build.log"
+          run_checks base
+
+          echo "=== 4. Byte-for-byte identity & theorem/axiom identity checks (base vs c1 vs c2) ==="
+          for f in counter.so counter.cert CounterCert.lean slot.so slot.cert SlotCert.lean \
+                   refused_fin_certify.rc refused_fin_certify.err \
+                   refused_fin_build.rc refused_fin_build.err \
+                   refused_pair_certify.rc refused_pair_certify.err \
+                   refused_pair_build.rc refused_pair_build.err; do
+            cmp -s "$OUT/base/$f" "$OUT/c1/$f" || { echo "MISMATCH base vs c1 on $f"; diff -u "$OUT/base/$f" "$OUT/c1/$f" | head -n 40; exit 1; }
+            cmp -s "$OUT/base/$f" "$OUT/c2/$f" || { echo "MISMATCH base vs c2 on $f"; diff -u "$OUT/base/$f" "$OUT/c2/$f" | head -n 40; exit 1; }
+            echo "IDENTICAL: $f"
+          done
+          python3 - "$OUT/base/decls.tsv" "$OUT/c1/decls.tsv" "$OUT/c2/decls.tsv" <<'PY'
+          import sys
+          def load(p):
+              d = {}
+              for line in open(p):
+                  line = line.rstrip("\n")
+                  if not line: continue
+                  k, ax, ty = line.split("\t", 2)
+                  d[k] = (ax, ty)
+              return d
+          base, c1, c2 = load(sys.argv[1]), load(sys.argv[2]), load(sys.argv[3])
+          allowed = {"", "propext", "Classical.choice", "Quot.sound"}
+          for tag, cur in [("c1", c1), ("c2", c2)]:
+              missing = [k for k in base if k not in cur]
+              changed = [(k, base[k], cur[k]) for k in base if k in cur and base[k] != cur[k]]
+              added = [k for k in cur if k not in base]
+              bad_ax = []
+              for k in added:
+                  axs = set(cur[k][0].split(",")) if cur[k][0] else set()
+                  if not axs.issubset(allowed):
+                      bad_ax.append((k, cur[k][0]))
+              print(f"[{tag}] base={len(base)} cur={len(cur)} missing={len(missing)} changed={len(changed)} added={len(added)} bad_ax={len(bad_ax)}")
+              if added:
+                  print(f"[{tag}] added decls:", added)
+              if missing or changed or bad_ax:
+                  print("MISSING:", missing[:10])
+                  print("CHANGED:", changed[:10])
+                  print("BAD_AX:", bad_ax[:10])
+                  sys.exit(1)
+          print("ALL THEOREM & AXIOM IDENTITY CHECKS PASSED!")
+          PY
+          echo "ALL BYTE-IDENTITY & REFUSED-MESSAGE CHECKS PASSED!"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-core
+          path: out/verify-core/
+
+  full-lean-svm-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extra swap
+        run: |
+          MNT_AVAIL=0
+          if [ -d /mnt ]; then MNT_AVAIL=$(df -BG --output=avail /mnt | tail -1 | tr -dc 0-9); fi
+          if [ "${MNT_AVAIL:-0}" -ge 32 ]; then F=/mnt/extra.swap; S=24G; else F=/extra.swap; S=8G; fi
+          sudo fallocate -l "$S" "$F" && sudo chmod 600 "$F" && sudo mkswap "$F" && sudo swapon "$F"
+          free -g
+      - name: Install elan and pinned toolchain
+        run: |
+          for i in 1 2 3 4 5 6; do
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh \
+              && sh /tmp/elan-init.sh -y --default-toolchain none && break
+            sleep $((i * 30))
+          done
+          export PATH="$HOME/.elan/bin:$PATH"; echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          for i in 1 2 3 4 5 6; do elan toolchain install "$(cat lean-toolchain)" && break; sleep $((i * 30)); done
+          lean --version
+      - name: Full lake build of lean-svm (LeanSVM, Examples, Tests, lean-svm)
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          OUT="$ROOT/out/full-tests"
+          mkdir -p "$OUT"
+          git worktree add -q --detach "$ROOT/w" "$C2_SHA"
+          cd "$ROOT/w"
+          /usr/bin/time -f "wall=%e user=%U sys=%S maxrss_kb=%M" -o "$OUT/build.time" \
+            lake build 2>&1 | tee "$OUT/build.log"
+          cat "$OUT/build.time"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-tests
+          path: out/full-tests/
