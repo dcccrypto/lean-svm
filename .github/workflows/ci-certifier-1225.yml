@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
 
 env:
-  BASE_SHA: '254aaba773e7f25f71c4b0007e6343e9e8aeee87'
-  C1_SHA: '23efc38a5c7c065de3f8164c534615bc8756ebcc'
-  C2_SHA: 'c356bb7ce3a058e9541841439c86ae8254a5812e'
+  BASE_SHA: 'e5d7b990cb90295ee84dbb46f09de0801bbbd727'
+  C1_SHA: 'ca3d47775694ef66bde622f06159284efbbaeab6'
+  C2_SHA: '0c00c9f257526858dccd622f9f7c95789902a73f'
 
 permissions:
   contents: read
