@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.LowerCertificate
 import LeanSVM.Verify.Hygiene
+import Std.Data.HashMap
 
 namespace LeanSVM.Compiler.LowerRegFacts
 
@@ -905,15 +906,6 @@ def checkRegFacts (p : Program) (cert : RegFactsCert) : Bool :=
   ((entryFacts cert p.entry 0).isEmpty && checkFunc cert p.entry) &&
     p.helpers.toList.all fun f => checkFunc cert f && checkHelperEntry S cert f
 
-private def uniqueFactsFast (fs : List RegFact) : List RegFact :=
-  let size := fs.foldl (fun sz fact => max sz (fact.reg + 1)) 0
-  let step (st : Array (List RegFact) × List RegFact) (fact : RegFact) :
-      Array (List RegFact) × List RegFact :=
-    let values := st.1[fact.reg]?.getD []
-    if values.contains fact then st
-    else (st.1.set! fact.reg (fact :: values), fact :: st.2)
-  (fs.foldl step (Array.replicate size [], [])).2.reverse
-
 private def scanAndTransferAux (fs : List RegFact) (acc : List CallSite) :
     List Stmt → List RegFact × List CallSite
   | [] => (fs, acc.reverse)
@@ -926,6 +918,364 @@ private def scanAndTransferAux (fs : List RegFact) (acc : List CallSite) :
 private def scanAndTransfer (fs0 : List RegFact) (ss : List Stmt) :
     List RegFact × List CallSite :=
   scanAndTransferAux fs0 [] ss
+
+/-- Hash-indexed association-list lookup preserving first-match semantics (`List.lookup`). -/
+def buildLookupMap {α β : Type} [BEq α] [Hashable α] (xs : List (α × β)) : Std.HashMap α β :=
+  xs.foldl (fun t p => t.insertIfNew p.1 p.2) {}
+
+private theorem buildLookupMap_fold {α β : Type} [BEq α] [Hashable α] [LawfulBEq α]
+    [LawfulHashable α] (k : α) (xs : List (α × β)) (t : Std.HashMap α β) :
+    (xs.foldl (fun t p => t.insertIfNew p.1 p.2) t)[k]? = t[k]?.or (xs.lookup k) := by
+  induction xs generalizing t with
+  | nil => simp only [List.foldl_nil, List.lookup, Option.or_none]
+  | cons p xs ih =>
+    rw [List.foldl_cons, ih, Std.HashMap.getElem?_insertIfNew, List.lookup]
+    by_cases hp : p.1 = k
+    · subst hp
+      simp only [beq_self_eq_true, Std.HashMap.mem_iff_isSome_getElem?]
+      cases t[p.1]?
+      all_goals rfl
+    · have hne1 : (p.1 == k) = false := beq_eq_false_iff_ne.mpr hp
+      have hne2 : (k == p.1) = false := beq_eq_false_iff_ne.mpr (Ne.symm hp)
+      simp only [hne1, hne2, Bool.false_eq_true, false_and, ite_false]
+
+theorem buildLookupMap_getElem? {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
+    (xs : List (α × β)) (k : α) :
+    (buildLookupMap xs)[k]? = xs.lookup k := by
+  rw [buildLookupMap, buildLookupMap_fold, Std.HashMap.getElem?_empty, Option.none_or]
+
+/-- Hash-indexed block table preserving first-match semantics (`findBlock?`). -/
+def buildBlockMap (bs : List Block) : Std.HashMap BlockId Block :=
+  bs.foldl (fun t b => t.insertIfNew b.id b) {}
+
+private theorem buildBlockMap_fold (k : BlockId) (bs : List Block) (t : Std.HashMap BlockId Block) :
+    (bs.foldl (fun t b => t.insertIfNew b.id b) t)[k]? = t[k]?.or (findBlock? bs k) := by
+  induction bs generalizing t with
+  | nil => simp only [List.foldl_nil, findBlock?, List.find?_nil, Option.or_none]
+  | cons b bs ih =>
+    rw [List.foldl_cons, ih, Std.HashMap.getElem?_insertIfNew]
+    simp only [findBlock?, List.find?_cons]
+    by_cases hb : b.id = k
+    · subst hb
+      simp only [beq_self_eq_true, true_and, Std.HashMap.mem_iff_isSome_getElem?]
+      cases t[b.id]?
+      all_goals rfl
+    · simp only [beq_eq_false_iff_ne.mpr hb, Bool.false_eq_true, false_and, ↓reduceIte]
+
+theorem buildBlockMap_getElem? (bs : List Block) (k : BlockId) :
+    (buildBlockMap bs)[k]? = findBlock? bs k := by
+  rw [buildBlockMap, buildBlockMap_fold, Std.HashMap.getElem?_empty, Option.none_or]
+
+/-- Hash-indexed grouping preserving exact filter order (`xs.filter (fun x => key x == k)`). -/
+def buildGroupMap {α β : Type} [BEq α] [Hashable α] (key : β → α) (xs : List β) :
+    Std.HashMap α (List β) :=
+  xs.reverse.foldl (fun m x => m.insert (key x) (x :: m.getD (key x) [])) {}
+
+theorem buildGroupMap_getD {α β : Type} [BEq α] [Hashable α] [LawfulBEq α] [LawfulHashable α]
+    (key : β → α) (xs : List β) (k : α) :
+    (buildGroupMap key xs).getD k [] = xs.filter (fun x => key x == k) := by
+  rw [buildGroupMap, List.foldl_reverse]
+  induction xs with
+  | nil =>
+    simp only [List.foldr_nil, List.filter_nil, Std.HashMap.getD_eq_getD_getElem?,
+      Std.HashMap.getElem?_empty, Option.getD_none]
+  | cons x xs ih =>
+    simp only [List.foldr_cons, List.filter_cons, Std.HashMap.getD_eq_getD_getElem?,
+      Std.HashMap.getElem?_insert]
+    by_cases h : key x = k
+    · subst h
+      simp only [beq_self_eq_true, ↓reduceIte, Option.getD_some]
+      congr 1
+      simpa [Std.HashMap.getD_eq_getD_getElem?] using ih
+    · have hne : (key x == k) = false := beq_eq_false_iff_ne.mpr h
+      simp only [hne, Bool.false_eq_true, ↓reduceIte]
+      simpa [Std.HashMap.getD_eq_getD_getElem?] using ih
+
+def useReachFast (nonEmpty : Bool) (f : Func) (reach : Array Bool)
+    (blkMap : Std.HashMap BlockId Block) : Bool :=
+  nonEmpty && reach[0]?.getD false &&
+    f.blocks.toList.all fun b =>
+      !(reach[b.id]?.getD false) ||
+      (edges b.term).all fun e =>
+        match blkMap[e.target]? with
+        | none => true
+        | some _ => reach[e.target]?.getD false
+
+theorem useReachFast_eq (nonEmpty : Bool) (f : Func) :
+    useReachFast nonEmpty f (reachableSet f) (buildBlockMap f.blocks.toList) =
+      useReachFor nonEmpty f := by
+  unfold useReachFast useReachFor
+  simp only [buildBlockMap_getElem?]
+
+private theorem hasMask_filter_reg (out : List RegFact) (r : VReg) (m : UInt64) :
+    hasMask (out.filter (fun g => g.reg == r)) r m = hasMask out r m := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [hasMask, List.any_eq_true, List.mem_filter]
+  constructor
+  · rintro ⟨g, ⟨hg, _⟩, hok⟩
+    exact ⟨g, hg, hok⟩
+  · rintro ⟨g, hg, hok⟩
+    refine ⟨g, ⟨hg, ?_⟩, hok⟩
+    cases g with
+    | masked r' m' | eqImm r' w | isBit r' =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hok
+      simp [RegFact.reg, hok.1]
+    | _ => simp at hok
+
+private theorem factImplied_filter_reg (out : List RegFact) (f : RegFact) :
+    factImplied (out.filter (fun g => g.reg == f.reg)) f = factImplied out f := by
+  cases f with
+  | masked r m => exact hasMask_filter_reg out r m
+  | eqImm _ _ | neZero _ | isBit _ | stackPtrOff _ _ | stackSlotMask _ _ | packMask _ _ _ =>
+    simp [factImplied, List.mem_filter]
+
+private theorem scanAndTransferAux_eq (fs : List RegFact) (acc : List CallSite) (ss : List Stmt) :
+    scanAndTransferAux fs acc ss = (transferBlock fs ss, acc.reverse ++ scanCalls fs ss) := by
+  induction ss generalizing fs acc with
+  | nil => simp [scanAndTransferAux, transferBlock, scanCalls]
+  | cons s ss ih =>
+    cases s <;> simp [scanAndTransferAux, transferBlock, scanCalls, ih,
+      List.reverse_cons, List.append_assoc]
+
+private theorem scanAndTransfer_eq (fs : List RegFact) (ss : List Stmt) :
+    scanAndTransfer fs ss = (transferBlock fs ss, scanCalls fs ss) := by
+  simpa [scanAndTransfer] using scanAndTransferAux_eq fs [] ss
+
+private def checkBlockEdgesFast (certMap : Std.HashMap (String × BlockId) (List RegFact))
+    (blkMap : Std.HashMap BlockId Block) (f : Func) (after : List RegFact) (t : Term) : Bool :=
+  (edges t).all fun e =>
+    match blkMap[e.target]? with
+    | none => true
+    | some tb =>
+      let tgtFacts := certMap.getD (f.name, e.target) []
+      if tgtFacts.isEmpty then true
+      else
+        let out := paramFacts (after ++ e.extra) tb.params e.args
+        let buckets := buildGroupMap RegFact.reg out
+        tgtFacts.all fun fact => factImplied (buckets.getD fact.reg []) fact
+
+private theorem checkBlockEdgesFast_eq (cert : RegFactsCert) (f : Func)
+    (after : List RegFact) (t : Term) :
+    checkBlockEdgesFast (buildLookupMap cert) (buildBlockMap f.blocks.toList) f after t =
+      (edges t).all fun e =>
+        match findBlock? f.blocks.toList e.target with
+        | none => true
+        | some tb =>
+          let out := paramFacts (after ++ e.extra) tb.params e.args
+          (entryFacts cert f e.target).all (factImplied out) := by
+  unfold checkBlockEdgesFast
+  congr 1
+  funext e
+  rw [buildBlockMap_getElem?]
+  cases findBlock? f.blocks.toList e.target with
+  | none => rfl
+  | some tb =>
+    dsimp only
+    have hent : (buildLookupMap cert).getD (f.name, e.target) [] = entryFacts cert f e.target := by
+      rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryFacts]
+    rw [hent]
+    cases htf : entryFacts cert f e.target with
+    | nil => rfl
+    | cons hd tl =>
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+      congr 1
+      funext fact
+      rw [buildGroupMap_getD, factImplied_filter_reg]
+
+private def checkFuncAndSitesAcc (certMap : Std.HashMap (String × BlockId) (List RegFact))
+    (blkMap : Std.HashMap BlockId Block) (f : Func) (reach : Array Bool) (ur : Bool)
+    (sitesRev : List (List CallSite)) : List Block → Bool × List CallSite
+  | [] => (true, sitesRev.reverse.flatten)
+  | b :: bs =>
+    if ur && !(reach[b.id]?.getD false) then
+      checkFuncAndSitesAcc certMap blkMap f reach ur sitesRev bs
+    else
+      let st := scanAndTransfer (certMap.getD (f.name, b.id) []) b.stmts.toList
+      if checkBlockEdgesFast certMap blkMap f st.1 b.term then
+        checkFuncAndSitesAcc certMap blkMap f reach ur (st.2 :: sitesRev) bs
+      else (false, [])
+
+private theorem checkFuncAndSitesAcc_spec (cert : RegFactsCert) (f : Func)
+    (reach : Array Bool) (ur : Bool) (sitesRev : List (List CallSite)) (bs : List Block) :
+    let res := checkFuncAndSitesAcc (buildLookupMap cert) (buildBlockMap f.blocks.toList)
+      f reach ur sitesRev bs
+    res.1 = bs.all (fun b =>
+      (ur && !(reach[b.id]?.getD false)) ||
+      (edges b.term).all fun e =>
+        match findBlock? f.blocks.toList e.target with
+        | none => true
+        | some tb =>
+          let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
+            tb.params e.args
+          (entryFacts cert f e.target).all (factImplied out)) ∧
+    (res.1 = true → res.2 = sitesRev.reverse.flatten ++ bs.flatMap fun b =>
+      if ur && !(reach[b.id]?.getD false) then []
+      else scanCalls (entryFacts cert f b.id) b.stmts.toList) := by
+  induction bs generalizing sitesRev with
+  | nil => simp [checkFuncAndSitesAcc]
+  | cons b bs ih =>
+    dsimp only [checkFuncAndSitesAcc]
+    by_cases hskip : (ur && !(reach[b.id]?.getD false)) = true
+    · simp only [hskip, ↓reduceIte, List.all_cons, Bool.true_or, Bool.true_and,
+        List.flatMap_cons, List.nil_append]
+      exact ih sitesRev
+    · have hskipF : (ur && !(reach[b.id]?.getD false)) = false := Bool.eq_false_iff.mpr hskip
+      have hent : (buildLookupMap cert).getD (f.name, b.id) [] = entryFacts cert f b.id := by
+        rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryFacts]
+      simp only [hskipF, Bool.false_eq_true, ↓reduceIte, hent, scanAndTransfer_eq,
+        checkBlockEdgesFast_eq, List.all_cons, Bool.false_or, List.flatMap_cons]
+      cases hok : (edges b.term).all fun e =>
+          match findBlock? f.blocks.toList e.target with
+          | none => true
+          | some tb =>
+            let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
+              tb.params e.args
+            (entryFacts cert f e.target).all (factImplied out) with
+      | false =>
+        simp
+      | true =>
+        simp only [↓reduceIte, Bool.true_and]
+        obtain ⟨h1, h2⟩ := ih (scanCalls (entryFacts cert f b.id) b.stmts.toList :: sitesRev)
+        refine ⟨h1, fun ht => ?_⟩
+        rw [h2 ht, List.reverse_cons, List.flatten_append, List.flatten_singleton, List.append_assoc]
+
+private def checkFuncAndSitesFast (certMap : Std.HashMap (String × BlockId) (List RegFact))
+    (nonEmpty : Bool) (f : Func) : Bool × List CallSite :=
+  let reach := reachableSet f
+  let blkMap := buildBlockMap f.blocks.toList
+  let ur := useReachFast nonEmpty f reach blkMap
+  checkFuncAndSitesAcc certMap blkMap f reach ur [] f.blocks.toList
+
+private theorem checkFuncAndSitesFast_spec (cert : RegFactsCert) (f : Func) :
+    let res := checkFuncAndSitesFast (buildLookupMap cert) (!cert.isEmpty) f
+    res.1 = checkFunc cert f ∧
+    (res.1 = true → res.2 =
+      let reach := reachableSet f
+      let ur := useReach cert f
+      f.blocks.toList.flatMap fun b =>
+        if ur && !(reach[b.id]?.getD false) then []
+        else scanCalls (entryFacts cert f b.id) b.stmts.toList) := by
+  dsimp only [checkFuncAndSitesFast]
+  rw [useReachFast_eq]
+  have h := checkFuncAndSitesAcc_spec cert f (reachableSet f) (useReachFor (!cert.isEmpty) f)
+    [] f.blocks.toList
+  simpa [checkFunc, useReach] using h
+
+private def checkHelpersSitesAcc (certMap : Std.HashMap (String × BlockId) (List RegFact))
+    (nonEmpty : Bool) (sitesRev : List (List CallSite)) : List Func → Bool × List CallSite
+  | [] => (true, sitesRev.reverse.flatten)
+  | f :: fs =>
+    let r := checkFuncAndSitesFast certMap nonEmpty f
+    if r.1 then checkHelpersSitesAcc certMap nonEmpty (r.2 :: sitesRev) fs
+    else (false, [])
+
+private theorem checkHelpersSitesAcc_spec (cert : RegFactsCert)
+    (sitesRev : List (List CallSite)) (fs : List Func) :
+    let res := checkHelpersSitesAcc (buildLookupMap cert) (!cert.isEmpty) sitesRev fs
+    res.1 = fs.all (checkFunc cert) ∧
+    (res.1 = true → res.2 = sitesRev.reverse.flatten ++ fs.flatMap fun f =>
+      let reach := reachableSet f
+      let ur := useReach cert f
+      f.blocks.toList.flatMap fun b =>
+        if ur && !(reach[b.id]?.getD false) then []
+        else scanCalls (entryFacts cert f b.id) b.stmts.toList) := by
+  induction fs generalizing sitesRev with
+  | nil => simp [checkHelpersSitesAcc]
+  | cons f fs ih =>
+    dsimp only [checkHelpersSitesAcc]
+    obtain ⟨h1, h2⟩ := checkFuncAndSitesFast_spec cert f
+    rw [h1]
+    cases hok : checkFunc cert f with
+    | false =>
+      simp [hok]
+    | true =>
+      simp only [↓reduceIte, List.all_cons, hok, Bool.true_and, List.flatMap_cons]
+      obtain ⟨ih1, ih2⟩ := ih ((checkFuncAndSitesFast (buildLookupMap cert) (!cert.isEmpty) f).2 :: sitesRev)
+      refine ⟨ih1, fun ht => ?_⟩
+      rw [ih2 ht, List.reverse_cons, List.flatten_append, List.flatten_singleton,
+        List.append_assoc, h2 (h1.trans hok)]
+
+private def checkHelperEntryFast (sitesMap : Std.HashMap String (List CallSite))
+    (certMap : Std.HashMap (String × BlockId) (List RegFact)) (f : Func) : Bool :=
+  let entries := certMap.getD (f.name, 0) []
+  if entries.isEmpty then true
+  else
+    let ss := sitesMap.getD f.labelPrefix []
+    entries.all fun
+      | .masked r m => supportsMask ss f r m
+      | .packMask r off m => supportsPackMask ss f r off m
+      | _ => false
+
+private theorem checkHelperEntryFast_eq (S : List CallSite) (cert : RegFactsCert) (f : Func) :
+    checkHelperEntryFast (buildGroupMap Prod.fst S) (buildLookupMap cert) f =
+      checkHelperEntry S cert f := by
+  unfold checkHelperEntryFast checkHelperEntry
+  have hent : (buildLookupMap cert).getD (f.name, 0) [] = entryFacts cert f 0 := by
+    rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryFacts]
+  rw [hent]
+  cases entryFacts cert f 0 with
+  | nil => rfl
+  | cons hd tl =>
+    simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+    have hss : (buildGroupMap Prod.fst S).getD f.labelPrefix [] = callsTo S f := by
+      rw [buildGroupMap_getD, callsTo]
+    rw [hss]
+
+/-- Runtime form of `checkRegFacts`: indexes certificate lookup, block tables, call-site buckets,
+    and per-edge fact implication with `Std.HashMap`, and transfers each reachable block once. -/
+def checkRegFactsFast (p : Program) (cert : RegFactsCert) : Bool :=
+  let certMap := buildLookupMap cert
+  if !(certMap.getD (p.entry.name, 0) []).isEmpty then false
+  else
+    let nonEmpty := !cert.isEmpty
+    let er := checkFuncAndSitesFast certMap nonEmpty p.entry
+    if !er.1 then false
+    else
+      let hr := checkHelpersSitesAcc certMap nonEmpty [er.2] p.helpers.toList
+      if !hr.1 then false
+      else
+        let sitesMap := buildGroupMap Prod.fst hr.2
+        p.helpers.toList.all fun f => checkHelperEntryFast sitesMap certMap f
+
+@[csimp] theorem checkRegFacts_eq_fast : @checkRegFacts = @checkRegFactsFast := by
+  funext p cert
+  unfold checkRegFacts checkRegFactsFast
+  dsimp only
+  have hent0 : (buildLookupMap cert).getD (p.entry.name, 0) [] = entryFacts cert p.entry 0 := by
+    rw [Std.HashMap.getD_eq_getD_getElem?, buildLookupMap_getElem?, entryFacts]
+  rw [hent0]
+  cases h0 : (entryFacts cert p.entry 0).isEmpty with
+  | false => simp
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+    obtain ⟨he1, he2⟩ := checkFuncAndSitesFast_spec cert p.entry
+    rw [he1]
+    cases hfe : checkFunc cert p.entry with
+    | false => simp
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+      obtain ⟨hh1, hh2⟩ := checkHelpersSitesAcc_spec cert
+        [(checkFuncAndSitesFast (buildLookupMap cert) (!cert.isEmpty) p.entry).2] p.helpers.toList
+      rw [hh1]
+      have hall : (p.helpers.toList.all fun f => checkFunc cert f && checkHelperEntry (sites p cert) cert f) =
+          (p.helpers.toList.all (checkFunc cert) && p.helpers.toList.all (checkHelperEntry (sites p cert) cert)) := by
+        induction p.helpers.toList with
+        | nil => rfl
+        | cons x xs ih => simp only [List.all_cons, ih]; cases checkFunc cert x <;> cases checkHelperEntry (sites p cert) cert x <;> simp
+      rw [hall]
+      cases hhf : p.helpers.toList.all (checkFunc cert) with
+      | false => simp
+      | true =>
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+        have hsites : (checkHelpersSitesAcc (buildLookupMap cert) (!cert.isEmpty)
+            [(checkFuncAndSitesFast (buildLookupMap cert) (!cert.isEmpty) p.entry).2]
+            p.helpers.toList).2 = sites p cert := by
+          rw [hh2 (hh1.trans hhf), List.reverse_singleton, List.flatten_singleton,
+            he2 (he1.trans hfe), sites, List.flatMap_cons]
+        rw [hsites]
+        congr 1
+        funext f
+        exact (checkHelperEntryFast_eq (sites p cert) cert f).symm
 
 private def bytesLt : List UInt8 → List UInt8 → Bool
   | [], [] => false
@@ -1109,63 +1459,321 @@ private def crossBlockKeepRegs (f : Func) : Option (Array Bool) :=
       (termUseRegs b.term).foldl (fun a u =>
         if defs.contains u then a else a.set! u true) keep2) withFParams)
 
-private def intersectFactsFast (first : List RegFact) (rest : List (List RegFact)) : List RegFact :=
+private def funcMaxReg (f : Func) : Nat :=
+  f.blocks.toList.foldl (fun mx b =>
+    let mx1 := b.params.toList.foldl max mx
+    let mx2 := b.stmts.toList.foldl (fun m s =>
+      let m' := match s.defReg? with | some d => max m d | none => m
+      (stmtUseRegs s).foldl max m') mx1
+    (termUseRegs b.term).foldl max mx2) (f.params.toList.foldl max 0)
+
+/-- Reusable per-function scratch array for O(1) register-indexed fact lookup, dedup, and join. -/
+private structure BucketScratch where
+  buckets : Array (List RegFact)
+  touched : List VReg
+  inTouched : Array Bool
+
+private def BucketScratch.mkEmpty (cap : Nat) : BucketScratch :=
+  ⟨Array.replicate cap [], [], Array.replicate cap false⟩
+
+private def BucketScratch.clear (bs : BucketScratch) : BucketScratch :=
+  let (b', t') := bs.touched.foldl (fun (arr, flags) r =>
+    if r < arr.size then (arr.set! r [], flags.set! r false) else (arr, flags))
+    (bs.buckets, bs.inTouched)
+  ⟨b', [], t'⟩
+
+private def BucketScratch.get (bs : BucketScratch) (r : VReg) : List RegFact :=
+  bs.buckets[r]?.getD []
+
+private def BucketScratch.push (bs : BucketScratch) (r : VReg) (f : RegFact) : BucketScratch :=
+  if r < bs.buckets.size then
+    let cur := bs.buckets[r]!
+    let b' := bs.buckets.set! r (f :: cur)
+    if bs.inTouched[r]?.getD false then { bs with buckets := b' }
+    else { buckets := b', touched := r :: bs.touched, inTouched := bs.inTouched.set! r true }
+  else bs
+
+private def BucketScratch.loadList (bs : BucketScratch) (fs : List RegFact) : BucketScratch :=
+  fs.foldl (fun acc fact => acc.push fact.reg fact) bs
+
+private def uniqueFactsSc (bs : BucketScratch) (fs : List RegFact) :
+    BucketScratch × List RegFact :=
+  let (bs1, rev) := fs.foldl (fun (b, out) fact =>
+    let vals := b.get fact.reg
+    if vals.contains fact then (b, out)
+    else (b.push fact.reg fact, fact :: out)) (bs, [])
+  (bs1.clear, rev.reverse)
+
+private def maskBitsOfBucket (fs : List RegFact) (r : VReg) : Nat :=
+  (if hasMask fs r 1 then 1 else 0) |||
+  (if hasMask fs r 0xff then 2 else 0) |||
+  (if hasMask fs r 0xffff then 4 else 0) |||
+  (if hasMask fs r 0xffffffff then 8 else 0)
+
+private def firstMaskOfBits (bits : Nat) : Option UInt64 :=
+  if bits &&& 1 != 0 then some 1
+  else if bits &&& 2 != 0 then some 0xff
+  else if bits &&& 4 != 0 then some 0xffff
+  else if bits &&& 8 != 0 then some 0xffffffff
+  else none
+
+private def intersectFactsSc (bs1 bs2 : BucketScratch) (first : List RegFact)
+    (rest : List (List RegFact)) : BucketScratch × BucketScratch × List RegFact :=
+  match rest with
+  | [] => (bs1, bs2, first)
+  | _ =>
+    let (bs1, exact) := rest.foldl (fun (b, cands) xs =>
+      if cands.isEmpty then (b, [])
+      else
+        let b := b.loadList xs
+        let cands' := cands.filter fun fact => factImplied (b.get fact.reg) fact
+        (b.clear, cands')) (bs1, first)
+    let bs1 := bs1.loadList exact
+    let candRegs := first.filterMap fun fact =>
+      match fact with
+      | .eqImm r _ | .isBit r | .masked r _ =>
+        if (bs1.get r).isEmpty then some r else none
+      | _ => none
+    let bs1 := bs1.clear
+    if candRegs.isEmpty then (bs1, bs2, exact)
+    else
+      let bs2 := bs2.loadList first
+      let initMasks := candRegs.map fun r => (r, maskBitsOfBucket (bs2.get r) r)
+      let bs2 := bs2.clear
+      let (bs1, finalMasks) := rest.foldl (fun (b, ms) xs =>
+        if ms.all (fun q => q.2 == 0) then (b, ms)
+        else
+          let b := b.loadList xs
+          let ms' := ms.map fun (r, bits) =>
+            if bits == 0 then (r, 0) else (r, bits &&& maskBitsOfBucket (b.get r) r)
+          (b.clear, ms')) (bs1, initMasks)
+      let widened := finalMasks.filterMap fun (r, bits) =>
+        (firstMaskOfBits bits).map (.masked r)
+      (bs1, bs2, exact ++ widened)
+
+/-- Reusable per-function indexed fact state for O(1)-per-statement block transfer. -/
+private structure RegScratch where
+  byReg : Array (List (Nat × RegFact))
+  touched : List VReg
+  inTouched : Array Bool
+  memRegs : List VReg
+  stackSlots : List (Nat × RegFact)
+  nextSeq : Nat
+
+private def RegScratch.mkEmpty (cap : Nat) : RegScratch :=
+  ⟨Array.replicate cap [], [], Array.replicate cap false, [], [], 0⟩
+
+private def RegScratch.clear (sc : RegScratch) : RegScratch :=
+  let (b', t') := sc.touched.foldl (fun (arr, flags) r =>
+    if r < arr.size then (arr.set! r [], flags.set! r false) else (arr, flags))
+    (sc.byReg, sc.inTouched)
+  ⟨b', [], t', [], [], 0⟩
+
+private def RegScratch.getReg (sc : RegScratch) (r : VReg) : List (Nat × RegFact) :=
+  sc.byReg[r]?.getD []
+
+private def RegScratch.killReg (sc : RegScratch) (d : Option VReg) : RegScratch :=
+  match d with
+  | none => sc
+  | some r =>
+    if r < sc.byReg.size && !(sc.byReg[r]!.isEmpty) then
+      { sc with byReg := sc.byReg.set! r [] }
+    else sc
+
+private def RegScratch.setRegNew (sc : RegScratch) (r : VReg) (fs : List RegFact)
+    (hasMem : Bool := false) : RegScratch :=
+  if r < sc.byReg.size then
+    let (tagged, seq') := fs.foldl (fun (acc, s) f => ((s, f) :: acc, s + 1)) ([], sc.nextSeq)
+    let ordered := tagged.reverse
+    let b' := sc.byReg.set! r ordered
+    let (touched', inT') :=
+      if !ordered.isEmpty && !(sc.inTouched[r]?.getD false) then
+        (r :: sc.touched, sc.inTouched.set! r true)
+      else (sc.touched, sc.inTouched)
+    let memRegs' := if hasMem then r :: sc.memRegs else sc.memRegs
+    { sc with byReg := b', touched := touched', inTouched := inT', memRegs := memRegs',
+              nextSeq := seq' }
+  else sc
+
+private def RegScratch.addOne (sc : RegScratch) (f : RegFact) : RegScratch :=
+  match f.reg? with
+  | none =>
+    { sc with stackSlots := sc.stackSlots ++ [(sc.nextSeq, f)], nextSeq := sc.nextSeq + 1 }
+  | some r =>
+    if r < sc.byReg.size then
+      let b' := sc.byReg.set! r (sc.byReg[r]! ++ [(sc.nextSeq, f)])
+      let (touched', inT') :=
+        if !(sc.inTouched[r]?.getD false) then (r :: sc.touched, sc.inTouched.set! r true)
+        else (sc.touched, sc.inTouched)
+      let memRegs' := if f.isMem then r :: sc.memRegs else sc.memRegs
+      { sc with byReg := b', touched := touched', inTouched := inT', memRegs := memRegs',
+                nextSeq := sc.nextSeq + 1 }
+    else sc
+
+private def RegScratch.loadList (sc : RegScratch) (fs : List RegFact) : RegScratch :=
+  fs.foldl RegScratch.addOne sc
+
+private def RegScratch.killMem (sc : RegScratch) : RegScratch :=
+  let b' := sc.memRegs.foldl (fun arr r =>
+    if r < arr.size then
+      let cur := arr[r]!
+      if cur.isEmpty then arr else arr.set! r (cur.filter fun q => !q.2.isMem)
+    else arr) sc.byReg
+  { sc with byReg := b', memRegs := [], stackSlots := [] }
+
+private def RegScratch.toList (sc : RegScratch) : List RegFact :=
+  let all := sc.touched.foldl (fun acc r => (sc.getReg r).foldl (fun a p => p :: a) acc)
+    sc.stackSlots
+  (sortNatAux (all.length + 1) (all.map fun x => [x])).map Prod.snd
+
+private def hasMaskSc (bs : List (Nat × RegFact)) (r : VReg) (m : UInt64) : Bool :=
+  bs.any fun (_, f) =>
+    match f with
+    | .masked r' m' => r' == r && (m' &&& m == m')
+    | .eqImm r' w => r' == r && (w &&& m == w)
+    | .isBit r' => r' == r && (1 &&& m == 1)
+    | _ => false
+
+private def transferStmtSc (sc : RegScratch) (s : Stmt) : RegScratch :=
+  match s with
+  | .constImm d w => sc.setRegNew d (known d w)
+  | .mov d r =>
+    let src := sc.getReg r
+    let copied := src.map fun (_, f) => f.atReg d
+    let hasMem := copied.any RegFact.isMem
+    sc.setRegNew d copied hasMem
+  | .cmp _ d _ _ => sc.setRegNew d [.isBit d]
+  | .stackAddr d off => sc.setRegNew d [.stackPtrOff d off]
+  | .load .b8 d ptr off =>
+    let added := (sc.getReg ptr).filterMap fun (_, f) =>
+      match f with
+      | .packMask p o m => if p == ptr && o == off then some (.masked d m) else none
+      | _ => none
+    sc.setRegNew d added
+  | .load sz d _ _ | .loadStack sz d _ =>
+    sc.setRegNew d ((loadMask sz).toList.map (.masked d))
+  | .storeStack .b8 off src =>
+    let m? := ([0xff, 0xffff, 0xffffffff] : List UInt64).find? (hasMaskSc (sc.getReg src) src)
+    let b' := sc.memRegs.foldl (fun arr r =>
+      if r < arr.size then
+        let cur := arr[r]!
+        if cur.isEmpty then arr else arr.set! r (cur.filter fun q => !q.2.isMem)
+      else arr) sc.byReg
+    let survSlots := sc.stackSlots.filter fun (_, f) =>
+      match f with
+      | .stackSlotMask o _ => decide (Int.natAbs (o.toInt - off.toInt) ≥ 8)
+      | _ => true
+    let (slots', seq') := match m? with
+      | none => (survSlots, sc.nextSeq)
+      | some m => (survSlots ++ [(sc.nextSeq, .stackSlotMask off m)], sc.nextSeq + 1)
+    { sc with byReg := b', memRegs := [], stackSlots := slots', nextSeq := seq' }
+  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. =>
+    (sc.killReg s.defReg?).killMem
+  | .call d _ _ | .syscall d _ _ =>
+    (sc.killReg d).killMem
+  | .binImm .and64 d _ imm =>
+    sc.setRegNew d (andFacts d (fun m => signExt32 imm == m))
+  | .binImm op d _ _ =>
+    if op.is32 then sc.setRegNew d [.masked d 0xffffffff] else sc.killReg (some d)
+  | .binOp .and64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (andFacts d (fun m => hasMaskSc bl l m || hasMaskSc br r m))
+  | .binOp .or64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (andFacts d (fun m => hasMaskSc bl l m && hasMaskSc br r m))
+  | .binOp .xor64 d l r =>
+    let bl := sc.getReg l
+    let br := sc.getReg r
+    sc.setRegNew d (andFacts d (fun m => hasMaskSc bl l m && hasMaskSc br r m))
+  | .binOp op d _ _ =>
+    if op.is32 then sc.setRegNew d [.masked d 0xffffffff] else sc.killReg (some d)
+  | _ => sc.killReg s.defReg?
+
+private def edgeOutFromSc (sc : RegScratch) (extra : List RegFact)
+    (ps args : Array VReg) (keepRegs : Option (Array Bool)) : List RegFact :=
+  let keepReg (r : VReg) : Bool :=
+    match keepRegs with
+    | none => true
+    | some kr => kr[r]?.getD false
+  let pairs := ps.toList.zip args.toList
+  if pairs.isEmpty then
+    let surv := sc.touched.foldl (fun acc r =>
+      if keepReg r then
+        (sc.getReg r).foldl (fun a p => if !p.2.isBlockLocal then p :: a else a) acc
+      else acc) []
+    let sorted := (sortNatAux (surv.length + 1) (surv.map fun x => [x])).map Prod.snd
+    sorted ++ extra.filter fun f => !f.isBlockLocal && keepReg f.reg
+  else
+    let origForReg (r : VReg) : List RegFact :=
+      ((sc.getReg r).filterMap fun (_, f) => if !f.isBlockLocal then some f else none) ++
+      (extra.filter fun f => !f.isBlockLocal && f.reg? == some r)
+    let bound := pairs.foldl (fun (acc : List (VReg × List RegFact)) (d, s) =>
+      let copied := (origForReg s).map fun f => f.atReg d
+      acc.filter (fun q => q.1 != d) ++ [(d, copied)]) []
+    let isBound (r : VReg) : Bool := bound.any fun q => q.1 == r
+    let surv := sc.touched.foldl (fun acc r =>
+      if keepReg r && !isBound r then
+        (sc.getReg r).foldl (fun a p => if !p.2.isBlockLocal then p :: a else a) acc
+      else acc) []
+    let sorted := (sortNatAux (surv.length + 1) (surv.map fun x => [x])).map Prod.snd
+    let survExtra := extra.filter fun f => !f.isBlockLocal && keepReg f.reg && !isBound f.reg
+    let boundFs := bound.flatMap fun (d, fs) => if keepReg d then fs else []
+    sorted ++ survExtra ++ boundFs
+
+private def scanCallsBlockSc (sc : RegScratch) (acc : List CallSite) :
+    List Stmt → RegScratch × List CallSite
+  | [] => (sc, acc.reverse)
+  | s :: rest =>
+    let acc' := match s with
+      | .call _ l a => (l, a, sc.toList) :: acc
+      | _ => acc
+    scanCallsBlockSc (transferStmtSc sc s) acc' rest
+
+private def scanCallsOnlyFast (labelTbl : Array (String × Nat)) (rpo : List Block)
+    (regCap : Nat) (ent : Array (List RegFact)) : Array (Nat × List CallSite) :=
+  let callsRev :=
+    if regCap == 0 then
+      rpo.foldl (fun calls pred =>
+        let sites := scanCalls (ent[pred.id]?.getD []) pred.stmts.toList
+        sites.foldl (fun acc site =>
+          match lookupLabel labelTbl site.1 with
+          | some ci => (ci, site) :: acc
+          | none => acc) calls) []
+    else
+      let initSc := RegScratch.mkEmpty regCap
+      (rpo.foldl (fun (sc, calls) pred =>
+        let sc0 := sc.loadList (ent[pred.id]?.getD [])
+        let (sc1, sites) := scanCallsBlockSc sc0 [] pred.stmts.toList
+        let calls' := sites.foldl (fun acc site =>
+          match lookupLabel labelTbl site.1 with
+          | some ci => (ci, site) :: acc
+          | none => acc) calls
+        (sc1.clear, calls')) (initSc, [])).2
+  groupByNat callsRev.reverse
+
+private def uniqueFactsSmall (fs : List RegFact) : List RegFact :=
+  (fs.foldl (fun acc fact => if acc.contains fact then acc else fact :: acc) []).reverse
+
+private def intersectFactsSmall (first : List RegFact) (rest : List (List RegFact)) :
+    List RegFact :=
   match rest with
   | [] => first
   | _ =>
-    let maxReg := first.foldl (fun sz fact => max sz (fact.reg + 1)) 0
-    let firstBuckets := first.foldl (fun arr fact =>
-      if fact.reg < maxReg then arr.set! fact.reg (fact :: arr[fact.reg]!) else arr)
-      (Array.replicate maxReg [])
-    let buckets := rest.map fun xs =>
-      xs.foldl (fun arr fact =>
-        if fact.reg < maxReg then arr.set! fact.reg (fact :: arr[fact.reg]!) else arr)
-        (Array.replicate maxReg [])
-    let exact := first.filter fun fact =>
-      buckets.all fun arr => factImplied (arr[fact.reg]?.getD []) fact
-    let exactHas := exact.foldl (fun arr fact =>
-      if fact.reg < maxReg then arr.set! fact.reg true else arr) (Array.replicate maxReg false)
+    let exact := first.filter fun fact => rest.all fun xs => factImplied xs fact
     let widened := first.filterMap fun fact =>
       match fact with
       | .eqImm r _ | .isBit r | .masked r _ =>
-        if exactHas[r]?.getD false then none
+        if exact.any (fun g => g.reg == r) then none
         else
-          let cur := firstBuckets[r]?.getD []
           (([1, 0xff, 0xffff, 0xffffffff] : List UInt64).find? fun m =>
-            hasMask cur r m && buckets.all fun arr => hasMask (arr[r]?.getD []) r m)
+            hasMask first r m && rest.all fun xs => hasMask xs r m)
             |>.map (.masked r)
       | _ => none
     exact ++ widened
 
-private def scanFuncFast (labelTbl : Array (String × Nat)) (rpo : List Block)
-    (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (ent : Array (List RegFact)) :
-    Array (List (List RegFact)) × Array (Nat × List CallSite) :=
-  let initInc : Array (List (List RegFact)) := Array.replicate blocks.size []
-  let (inc, callsRev) := rpo.foldl (fun (inc, calls) pred =>
-    let (fs, sites) := scanAndTransfer (ent[pred.id]?.getD []) pred.stmts.toList
-    let calls' := sites.foldl (fun acc site =>
-      match lookupLabel labelTbl site.1 with
-      | some ci => (ci, site) :: acc
-      | none => acc) calls
-    let inc' := (edges pred.term).foldl (fun acc edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        acc.set! edge.target (out :: acc[edge.target]?.getD [])
-      | _ => acc) inc
-    (inc', calls')) (initInc, [])
-  (inc, groupByNat callsRev.reverse)
-
-private def upsertEdgeFacts (k : Nat) (v : List RegFact) :
-    List (Nat × List RegFact) → List (Nat × List RegFact)
-  | [] => [(k, v)]
-  | (k0, v0) :: rest =>
-    if k0 == k then (k, v) :: rest else (k0, v0) :: upsertEdgeFacts k v rest
-
-private def computeBlockEntry (optimistic : Bool) (fi : Nat) (f : Func)
+private def computeBlockEntrySmall (optimistic : Bool) (fi : Nat) (f : Func)
     (incomingSites : List CallSite) (bid : Nat) (edgeList : List (Nat × List RegFact)) :
     List RegFact :=
   let ins := edgeList.map Prod.snd
@@ -1184,8 +1792,42 @@ private def computeBlockEntry (optimistic : Bool) (fi : Nat) (f : Func)
     else if optimistic then ins.flatten
     else match ins with
       | [] => []
-      | first :: rest => intersectFactsFast first rest
-  uniqueFactsFast fs
+      | first :: rest => intersectFactsSmall first rest
+  uniqueFactsSmall fs
+
+private def upsertEdgeFactsCh (k : Nat) (v : List RegFact) :
+    List (Nat × List RegFact) → List (Nat × List RegFact) × Bool
+  | [] => ([(k, v)], true)
+  | (k0, v0) :: rest =>
+    if k0 == k then
+      if v == v0 then ((k0, v0) :: rest, false)
+      else ((k, v) :: rest, true)
+    else
+      let (rest', ch) := upsertEdgeFactsCh k v rest
+      ((k0, v0) :: rest', ch)
+
+private def computeBlockEntrySc (bs1 bs2 : BucketScratch) (optimistic : Bool) (fi : Nat)
+    (f : Func) (incomingSites : List CallSite) (bid : Nat)
+    (edgeList : List (Nat × List RegFact)) : BucketScratch × BucketScratch × List RegFact :=
+  let ins := edgeList.map Prod.snd
+  let (bs1, bs2, fs) :=
+    if bid == 0 then
+      if fi == 0 then (bs1, bs2, []) else
+        let regFs := f.params.toList.flatMap fun r => andFacts r fun m =>
+          supportsMask incomingSites f r m &&
+            ins.all fun xs => factImplied xs (.masked r m)
+        let packFs := (unpackLoadPairs f).flatMap fun (ptr, off) =>
+          (([0xff, 0xffff, 0xffffffff] : List UInt64).find? fun m =>
+            supportsPackMask incomingSites f ptr off m &&
+              ins.all fun xs => factImplied xs (.packMask ptr off m))
+            |>.toList.map (.packMask ptr off)
+        (bs1, bs2, regFs ++ packFs)
+    else if optimistic then (bs1, bs2, ins.flatten)
+    else match ins with
+      | [] => (bs1, bs2, [])
+      | first :: rest => intersectFactsSc bs1 bs2 first rest
+  let (bs1, uniq) := uniqueFactsSc bs1 fs
+  (bs1, bs2, uniq)
 
 private def rpoOrderAux (blocks : Array (Option Block)) :
     Nat → List (Nat × List Nat) → Array Bool → List Nat → List Nat
@@ -1217,59 +1859,133 @@ private def rpoBlocks (f : Func) (blocks : Array (Option Block)) : List Block :=
 
 private def gaussSeidelPass (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
-    (incomingSites : List CallSite) (ent : Array (List RegFact))
-    (inc : Array (List (Nat × List RegFact))) :
-    Array (List RegFact) × Array (List (Nat × List RegFact)) × Bool :=
-  rpo.foldl (fun (eAcc, iAcc, ch) pred =>
-    let newB := computeBlockEntry optimistic fi f incomingSites pred.id (iAcc[pred.id]?.getD [])
-    let (eAcc1, ch1, curFs) :=
-      if newB != (eAcc[pred.id]?.getD []) then (eAcc.set! pred.id newB, true, newB)
-      else (eAcc, ch, eAcc[pred.id]?.getD [])
-    let fs := transferBlock curFs pred.stmts.toList
-    let iAcc1 := ((edges pred.term).foldl (fun (acc, idx) edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        let key := pred.id * 4 + idx
-        (acc.set! edge.target (upsertEdgeFacts key out (acc[edge.target]?.getD [])), idx + 1)
-      | _ => (acc, idx + 1)) (iAcc, 0)).1
-    (eAcc1, iAcc1, ch1)) (ent, inc, false)
+    (incomingSites : List CallSite) (sc : RegScratch) (bs1 bs2 : BucketScratch)
+    (ent : Array (List RegFact)) (inc : Array (List (Nat × List RegFact)))
+    (dirty : Array Bool) :
+    RegScratch × BucketScratch × BucketScratch ×
+      Array (List RegFact) × Array (List (Nat × List RegFact)) × Array Bool × Bool :=
+  rpo.foldl (fun (sc, b1, b2, eAcc, iAcc, dAcc, ch) pred =>
+    if !(dAcc[pred.id]?.getD false) then (sc, b1, b2, eAcc, iAcc, dAcc, ch)
+    else
+      let dAcc0 := dAcc.set! pred.id false
+      let (b1, b2, newB) :=
+        computeBlockEntrySc b1 b2 optimistic fi f incomingSites pred.id (iAcc[pred.id]?.getD [])
+      let oldB := eAcc[pred.id]?.getD []
+      if newB == oldB then (sc, b1, b2, eAcc, iAcc, dAcc0, ch)
+      else
+        let eAcc1 := eAcc.set! pred.id newB
+        let sc1 := pred.stmts.toList.foldl transferStmtSc (sc.loadList newB)
+        let (iAcc1, dAcc1, _) := (edges pred.term).foldl (fun (acc, da, idx) edge =>
+          match blocks[edge.target]? with
+          | some (some target) =>
+            let out := edgeOutFromSc sc1 edge.extra target.params edge.args keepRegs
+            let key := pred.id * 4 + idx
+            let (updated, edgeCh) := upsertEdgeFactsCh key out (acc[edge.target]?.getD [])
+            let da' := if edgeCh then da.set! edge.target true else da
+            (acc.set! edge.target updated, da', idx + 1)
+          | _ => (acc, da, idx + 1)) (iAcc, dAcc0, 0)
+        (sc1.clear, b1, b2, eAcc1, iAcc1, dAcc1, true)) (sc, bs1, bs2, ent, inc, dirty, false)
 
 private def gaussSeidelLoop (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
     (incomingSites : List CallSite) :
-    Nat → Array (List RegFact) → Array (List (Nat × List RegFact)) → Array (List RegFact)
-  | 0, ent, _ => ent
-  | fuel + 1, ent, inc =>
-    let (ent1, inc1, ch) := gaussSeidelPass optimistic fi f blocks rpo keepRegs incomingSites ent inc
+    Nat → RegScratch → BucketScratch → BucketScratch →
+    Array (List RegFact) → Array (List (Nat × List RegFact)) → Array Bool →
+    Array (List RegFact)
+  | 0, _, _, _, ent, _, _ => ent
+  | fuel + 1, sc, bs1, bs2, ent, inc, dirty =>
+    let (sc1, b1, b2, ent1, inc1, dirty1, ch) :=
+      gaussSeidelPass optimistic fi f blocks rpo keepRegs incomingSites sc bs1 bs2 ent inc dirty
     if !ch then ent1
-    else gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites fuel ent1 inc1
+    else gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites fuel sc1 b1 b2
+      ent1 inc1 dirty1
+
+private def gaussSeidelPassSmall (optimistic : Bool) (fi : Nat) (f : Func)
+    (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
+    (incomingSites : List CallSite) (ent : Array (List RegFact))
+    (inc : Array (List (Nat × List RegFact))) (dirty : Array Bool) :
+    Array (List RegFact) × Array (List (Nat × List RegFact)) × Array Bool × Bool :=
+  rpo.foldl (fun (eAcc, iAcc, dAcc, ch) pred =>
+    if !(dAcc[pred.id]?.getD false) then (eAcc, iAcc, dAcc, ch)
+    else
+      let dAcc0 := dAcc.set! pred.id false
+      let newB :=
+        computeBlockEntrySmall optimistic fi f incomingSites pred.id (iAcc[pred.id]?.getD [])
+      let oldB := eAcc[pred.id]?.getD []
+      if newB == oldB then (eAcc, iAcc, dAcc0, ch)
+      else
+        let eAcc1 := eAcc.set! pred.id newB
+        let fs := transferBlock newB pred.stmts.toList
+        let (iAcc1, dAcc1, _) := (edges pred.term).foldl (fun (acc, da, idx) edge =>
+          match blocks[edge.target]? with
+          | some (some target) =>
+            let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
+            let out := match keepRegs with
+              | none => rawOut
+              | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
+            let key := pred.id * 4 + idx
+            let (updated, edgeCh) := upsertEdgeFactsCh key out (acc[edge.target]?.getD [])
+            let da' := if edgeCh then da.set! edge.target true else da
+            (acc.set! edge.target updated, da', idx + 1)
+          | _ => (acc, da, idx + 1)) (iAcc, dAcc0, 0)
+        (eAcc1, iAcc1, dAcc1, true)) (ent, inc, dirty, false)
+
+private def gaussSeidelLoopSmall (optimistic : Bool) (fi : Nat) (f : Func)
+    (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
+    (incomingSites : List CallSite) :
+    Nat → Array (List RegFact) → Array (List (Nat × List RegFact)) → Array Bool →
+    Array (List RegFact)
+  | 0, ent, _, _ => ent
+  | fuel + 1, ent, inc, dirty =>
+    let (ent1, inc1, dirty1, ch) :=
+      gaussSeidelPassSmall optimistic fi f blocks rpo keepRegs incomingSites ent inc dirty
+    if !ch then ent1
+    else gaussSeidelLoopSmall optimistic fi f blocks rpo keepRegs incomingSites fuel ent1 inc1 dirty1
 
 private def convergeFuncFast (optimistic : Bool) (fi : Nat) (f : Func)
     (blocks : Array (Option Block)) (rpo : List Block) (keepRegs : Option (Array Bool))
-    (oldEnt : Array (List RegFact)) (incomingSites : List CallSite) :
+    (regCap : Nat) (oldEnt : Array (List RegFact)) (incomingSites : List CallSite) :
     Array (List RegFact) × Bool :=
   let initInc : Array (List (Nat × List RegFact)) := Array.replicate blocks.size []
-  let inc0 := rpo.foldl (fun iAcc pred =>
-    let fs := transferBlock (oldEnt[pred.id]?.getD []) pred.stmts.toList
-    ((edges pred.term).foldl (fun (acc, idx) edge =>
-      match blocks[edge.target]? with
-      | some (some target) =>
-        let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
-        let out := match keepRegs with
-          | none => rawOut
-          | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
-        let key := pred.id * 4 + idx
-        (acc.set! edge.target (upsertEdgeFacts key out (acc[edge.target]?.getD [])), idx + 1)
-      | _ => (acc, idx + 1)) (iAcc, 0)).1) initInc
+  let dirty0 := Array.replicate blocks.size true
   let maxPasses := blocks.size + 4
-  let finalEnt := gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites maxPasses oldEnt inc0
-  (finalEnt, finalEnt != oldEnt)
+  if regCap == 0 then
+    let inc0 := rpo.foldl (fun iAcc pred =>
+      let fs := transferBlock (oldEnt[pred.id]?.getD []) pred.stmts.toList
+      ((edges pred.term).foldl (fun (acc, idx) edge =>
+        match blocks[edge.target]? with
+        | some (some target) =>
+          let rawOut := paramFacts (fs ++ edge.extra) target.params edge.args
+          let out := match keepRegs with
+            | none => rawOut
+            | some kr => rawOut.filter (fun fact => kr[fact.reg]?.getD false)
+          let key := pred.id * 4 + idx
+          let (updated, _) := upsertEdgeFactsCh key out (acc[edge.target]?.getD [])
+          (acc.set! edge.target updated, idx + 1)
+        | _ => (acc, idx + 1)) (iAcc, 0)).1) initInc
+    let finalEnt := gaussSeidelLoopSmall optimistic fi f blocks rpo keepRegs incomingSites maxPasses
+      oldEnt inc0 dirty0
+    (finalEnt, finalEnt != oldEnt)
+  else
+    let (sc0, inc0) := rpo.foldl (fun (sc, iAcc) pred =>
+      let sc1 := pred.stmts.toList.foldl transferStmtSc (sc.loadList (oldEnt[pred.id]?.getD []))
+      let iAcc1 := ((edges pred.term).foldl (fun (acc, idx) edge =>
+        match blocks[edge.target]? with
+        | some (some target) =>
+          let out := edgeOutFromSc sc1 edge.extra target.params edge.args keepRegs
+          let key := pred.id * 4 + idx
+          let (updated, _) := upsertEdgeFactsCh key out (acc[edge.target]?.getD [])
+          (acc.set! edge.target updated, idx + 1)
+        | _ => (acc, idx + 1)) (iAcc, 0)).1
+      (sc1.clear, iAcc1)) (RegScratch.mkEmpty regCap, initInc)
+    let bs1 := BucketScratch.mkEmpty regCap
+    let bs2 := BucketScratch.mkEmpty regCap
+    let finalEnt := gaussSeidelLoop optimistic fi f blocks rpo keepRegs incomingSites maxPasses
+      sc0 bs1 bs2 oldEnt inc0 dirty0
+    (finalEnt, finalEnt != oldEnt)
 
-private def workLoopFast (funcs : Array (Func × Array (Option Block) × List Block × Option (Array Bool)))
+private def workLoopFast
+    (funcs : Array (Func × Array (Option Block) × List Block × Option (Array Bool) × Nat))
     (labelTbl : Array (String × Nat)) (calleesOf callersOf : Array (List Nat))
     (optimistic : Bool) :
     Nat → List Nat → List Nat → Array Bool → Array (Array (List RegFact)) →
@@ -1287,43 +2003,48 @@ private def workLoopFast (funcs : Array (Func × Array (Option Block) × List Bl
       let inQ0 := inQueue.set! fi false
       match funcs[fi]? with
       | none => workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b' inQ0 entries emitted
-      | some (f, blocks, rpo, keepRegs) =>
+      | some (f, blocks, rpo, keepRegs, regCap) =>
         let oldEnt := entries[fi]?.getD #[]
         let incomingSites : List CallSite :=
           if fi == 0 then [] else
             (callersOf[fi]?.getD []).foldl (fun acc caller =>
               acc ++ lookupNat (emitted[caller]?.getD #[]) fi) []
         let (newEnt, entChanged) :=
-          convergeFuncFast optimistic fi f blocks rpo keepRegs oldEnt incomingSites
+          convergeFuncFast optimistic fi f blocks rpo keepRegs regCap oldEnt incomingSites
         let entries1 := if entChanged then entries.set! fi newEnt else entries
-        let finalCalls := (scanFuncFast labelTbl rpo blocks keepRegs newEnt).2
         let (emitted1, inQ2, b2) :=
-          if finalCalls != (emitted[fi]?.getD #[]) then
-            let em1 := emitted.set! fi finalCalls
-            (calleesOf[fi]?.getD []).foldl (fun (e, iq, bk) ci =>
-              if !(iq[ci]?.getD false) then (e, iq.set! ci true, ci :: bk) else (e, iq, bk))
-              (em1, inQ0, b')
-          else (emitted, inQ0, b')
+          if !entChanged then (emitted, inQ0, b')
+          else
+            let finalCalls := scanCallsOnlyFast labelTbl rpo regCap newEnt
+            if finalCalls != (emitted[fi]?.getD #[]) then
+              let em1 := emitted.set! fi finalCalls
+              (calleesOf[fi]?.getD []).foldl (fun (e, iq, bk) ci =>
+                if !(iq[ci]?.getD false) then (e, iq.set! ci true, ci :: bk) else (e, iq, bk))
+                (em1, inQ0, b')
+            else (emitted, inQ0, b')
         workLoopFast funcs labelTbl calleesOf callersOf optimistic fuel q' b2 inQ2 entries1 emitted1
 
 /-- Dependency-driven worklist inference using O(1) array block/function indexing, O(log H)
-callee label lookup, RPO Gauss-Seidel intra-procedural convergence, and per-caller binary-searched
-callee buckets (`groupByNat`/`lookupNat`). Purely structural so `decide` and `decide +kernel`
-both reduce it cleanly. Untrusted: `computeRegFactsBudget` validates the result via `checkRegFacts`. -/
+callee label lookup, RPO Gauss-Seidel intra-procedural convergence with dirty-block skipping
+and reusable per-function scratch arrays, and per-caller binary-searched callee buckets
+(`groupByNat`/`lookupNat`). Purely structural so `decide` and `decide +kernel` both reduce it
+cleanly. Untrusted: `computeRegFactsBudget` validates the result via `checkRegFacts`. -/
 private def inferRegFactsFast (p : Program) (budget : Option Nat := none) : RegFactsCert :=
   let funcs := ((p.entry :: p.helpers.toList).map fun f =>
     let blocks := indexBlocks f
-    (f, blocks, rpoBlocks f blocks, crossBlockKeepRegs f)).toArray
+    let totalStmts := f.blocks.toList.foldl (fun n b => n + b.stmts.size) 0
+    let regCap := if f.blocks.size > 8 || totalStmts > 32 then funcMaxReg f + 1 else 0
+    (f, blocks, rpoBlocks f blocks, crossBlockKeepRegs f, regCap)).toArray
   let nFuncs := funcs.size
   let labelPairs := (List.range (nFuncs - 1)).filterMap fun j =>
     match funcs[j + 1]? with
-    | some (f, _, _, _) => some (f.labelPrefix, j + 1)
+    | some (f, _, _, _, _) => some (f.labelPrefix, j + 1)
     | none => none
   let labelTbl := sortLabels labelPairs
   let (calleesOf, callersOf) := (List.range nFuncs).foldl (fun (ce, cr) fi =>
     match funcs[fi]? with
     | none => (ce, cr)
-    | some (_, _, rpo, _) =>
+    | some (_, _, rpo, _, _) =>
       let rawCallees := rpo.foldl (fun acc b =>
         b.stmts.toList.foldl (fun acc2 s =>
           match s with
@@ -1342,18 +2063,18 @@ private def inferRegFactsFast (p : Program) (budget : Option Nat := none) : RegF
       Array (Array (List RegFact)) :=
     let initEmitted := (List.range nFuncs).foldl (fun em fi =>
       match funcs[fi]? with
-      | some (_, blocks, rpo, keepRegs) =>
-        em.set! fi (scanFuncFast labelTbl rpo blocks keepRegs (initEntries[fi]?.getD #[])).2
+      | some (_, _, rpo, _, regCap) =>
+        em.set! fi (scanCallsOnlyFast labelTbl rpo regCap (initEntries[fi]?.getD #[]))
       | none => em) (Array.replicate nFuncs #[])
     workLoopFast funcs labelTbl calleesOf callersOf optimistic maxPops
       (List.range nFuncs) [] (Array.replicate nFuncs true) initEntries initEmitted
-  let emptyEntries := (funcs.toList.map fun (_, blocks, _, _) => Array.replicate blocks.size []).toArray
+  let emptyEntries := (funcs.toList.map fun (_, blocks, _, _, _) => Array.replicate blocks.size []).toArray
   let opt := runPhase true emptyEntries
   let cons := runPhase false opt
   ((List.range nFuncs).flatMap fun fi =>
     match funcs[fi]? with
     | none => []
-    | some (f, _, _, _) =>
+    | some (f, _, _, _, _) =>
       let ent := cons[fi]?.getD #[]
       f.blocks.toList.map fun b => ((f.name, b.id), ent[b.id]?.getD []))
 
