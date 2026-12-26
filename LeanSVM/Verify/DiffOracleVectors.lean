@@ -204,7 +204,9 @@ def sbpfVerifierVectors : List Vec := [
   verr "v31_call_reg_invalid_dst" (w callRegOpc 11 0 0 0 ++ sbpfExit) "InvalidRegister",
   verr "v32_call_reg_invalid_src" (w callRegOpc 3 11 0 0 ++ sbpfExit) "InvalidRegister",
   verr "v33_endian_invalid_dst" (w beOpc 11 0 0 64 ++ sbpfExit) "InvalidRegister",
-  verr "v34_endian_invalid_src" (w leOpc 1 11 0 64 ++ sbpfExit) "InvalidRegister" ]
+  verr "v34_endian_invalid_src" (w leOpc 1 11 0 64 ++ sbpfExit) "InvalidRegister",
+  verr "v35_jeq64_on_r10" (w (jmp64ImmOpc .eq) 10 0 0 0 ++ sbpfExit) "CannotWriteR10",
+  verr "v36_jeq32_on_r10" (w (jmp32RegOpc .eq) 10 1 0 0 ++ sbpfExit) "CannotWriteR10" ]
 
 /-! ### 4. sBPF Branches, Calls, Memory Regions, CU Exhaustion
 
@@ -457,7 +459,7 @@ theorem runtimeCpiDepthVectors_ok : runtimeCpiDepthVectors.all vecOk = true := b
 theorem runtimeRentVectors_ok : runtimeRentVectors.all vecOk = true := by decide +kernel
 theorem runtimeTxnVectors_ok : runtimeTxnVectors.all vecOk = true := by decide +kernel
 
-theorem oracle_self_test_count : selfTestVectors.length = 193 := by decide +kernel
+theorem oracle_self_test_count : selfTestVectors.length = 195 := by decide +kernel
 
 theorem oracle_self_test_decide : oracleSelfTestB = true := by
   unfold oracleSelfTestB selfTestVectors

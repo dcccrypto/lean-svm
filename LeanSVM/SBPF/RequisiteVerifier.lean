@@ -32,9 +32,7 @@ def decodeAllV3 (bytes : ByteArray) (slot rem : Nat) :
       pure ((slot, insn, adv) :: rest)
 
 def allowsDstR10 : V3Insn → Bool
-  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _)
-  | .core (.jccReg _ _ _ _) | .core (.jccImm _ _ _ _)
-  | .jmp32Reg _ _ _ _ | .jmp32Imm _ _ _ _ => true
+  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _) => true
   | _ => false
 
 def checkRawRegs (bytes : ByteArray) (slot : Nat) (insn : V3Insn) : Except VerifyError Unit :=
