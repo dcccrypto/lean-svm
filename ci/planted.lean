@@ -32,8 +32,19 @@ def blockFaults (b : Block) : List (String × Block) :=
     (stmtFaults b.stmts[i]!).map fun (n, s) => (n, { b with stmts := b.stmts.set! i s })) ++
   (termFaults b.term).map fun (n, t) => (n, { b with term := t })
 
-def faults (p : Program) : List (String × Program) :=
-  (List.range p.entry.blocks.size).flatMap fun i =>
+/-- Blocks that some path from the entry block leads to. A fault anywhere else changes nothing. -/
+def reachable (f : Func) : List BlockId := Id.run do
+  let mut seen := [0]
+  for _ in [0:f.blocks.size + 1] do
+    for b in f.blocks do
+      if seen.contains b.id then
+        for t in b.term.succs do
+          if !seen.contains t then seen := t :: seen
+  return seen
+
+def faults (p : Program) (live : Bool) : List (String × Program) :=
+  ((List.range p.entry.blocks.size).filter fun i =>
+      (reachable p.entry).contains p.entry.blocks[i]!.id == live).flatMap fun i =>
     (blockFaults p.entry.blocks[i]!).map fun (n, b) =>
       (s!"block {i}: {n}", { p with entry := { p.entry with blocks := p.entry.blocks.set! i b } })
 
@@ -46,7 +57,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   let ev ← IO.ofExcept (LowerTrace.emit env e.toName p)
   IO.println s!"{e}: the compiler's own output is accepted"
   let mut accepted := 0
-  let fs := faults p
+  let fs := faults p true
   for (n, q) in fs do
     -- the certificate of the right program, then a fresh search on the wrong one
     let old := LowerStackCell.validateCell ev.monoProg ev.rodata q ev.lowerCert
@@ -55,5 +66,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       accepted := accepted + 1
       IO.println s!"ACCEPTED {n}"
     else IO.println s!"refused  {n}"
+  let live := reachable p.entry
+  IO.println s!"{e}: blocks that nothing leads to: {(p.entry.blocks.toList.map (·.id)).filter (!live.contains ·)}, \
+    {(faults p false).length} faults there not counted"
   IO.println s!"{e}: {fs.length} planted faults, {accepted} accepted"
   return if accepted == 0 then 0 else 1
