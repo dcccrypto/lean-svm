@@ -1,0 +1,46 @@
+name: model-gaps
+on:
+  push:
+    branches: [ci/model-gaps-1226]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [with-fix, full-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 4 }
+      - if: matrix.job == 'without-fix'
+        run: git checkout -q HEAD~2 && git log --oneline -2
+      - run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download 52005348763 -R "$GITHUB_REPOSITORY" -n lake && tar --zstd -xf lake.tar.zst && rm lake.tar.zst
+      - name: tests of the runner, in the background
+        run: (cargo test --manifest-path svm-runner/Cargo.toml --no-run --test ${{ matrix.job == 'null-pointers' && 'null_probe' || 'vm_against_model' }} > /tmp/cargo.log 2>&1; echo done >> /tmp/cargo.log) &
+      - if: matrix.job == 'with-fix'
+        run: set -o pipefail; lake build lean-svm LeanSVM.Verify.DiffOracleVectors | tail -4 && .lake/build/bin/lean-svm --oracle --self-test | tail -1
+      - if: matrix.job == 'null-pointers-off'
+        run: |
+          set -o pipefail
+          lake build lean-svm Examples.NullProbe | tail -3
+          mkdir -p /tmp/probe
+          one() {
+            local d=Examples.NullProbe.$1 b=.lake/build/bin/lean-svm
+            for m in plain certify; do
+              if lake env $b build Examples.NullProbe $d -o /tmp/probe/$1.$m.so $([ $m = certify ] && echo --certify) > /tmp/probe/$1.$m.log 2>&1; then echo "PROBE $1 $m accepted"
+              else echo "PROBE $1 $m refused: $(grep -v '^ ' /tmp/probe/$1.$m.log | head -2 | tr '\n' ' ' | cut -c1-260)"; rm -f /tmp/probe/$1.$m.so; fi
+            done; }
+          export -f one
+          grep -o '^def [a-zA-Z]*' Examples/NullProbe.lean | cut -d' ' -f2 | xargs -P4 -I{} bash -c 'one {}' | sort
+      - if: matrix.job == 'full-build'
+        run: set -o pipefail; lake build | tail -5
+      - if: matrix.job == 'with-fix'
+        run: while [ "$(tail -1 /tmp/cargo.log)" != done ]; do sleep 2; done; cargo test --manifest-path svm-runner/Cargo.toml --no-fail-fast --test ${{ matrix.job == 'null-pointers' && 'null_probe' || 'vm_against_model' }} -- --nocapture --test-threads=1
