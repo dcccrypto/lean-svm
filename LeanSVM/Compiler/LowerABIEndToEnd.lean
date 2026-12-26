@@ -2,6 +2,7 @@ import LeanSVM.Compiler.LowerABIInline
 import LeanSVM.Compiler.LowerTailWrapper
 import LeanSVM.Compiler.LowerScalarJoin
 import LeanSVM.Compiler.LowerNarrowMask
+import LeanSVM.Compiler.LowerNarrowDiv
 
 namespace LeanSVM.Compiler.LowerABIEndToEnd
 
@@ -27,7 +28,8 @@ def checkJmpConstABISafe (ctx : LowerCtx) (n : LowerNode) : Bool :=
     (List.range (blk.stmts.size - n.irLoc.stmtIdx + 1)).all fun off =>
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + off }
 
-/-- Narrow-fact node checker for stack-slot and join masks and constant-equivalent register jumps. -/
+/-- Narrow-fact node checker for stack-slot and join masks, constant-equivalent register jumps, and division
+    below 64 bits. -/
 def checkNarrowNodeCert (nf : NarrowFactsCert)
     (ctx : LowerCtx) (n : LowerNode) : Bool :=
   if nf.isEmpty then false else
@@ -53,6 +55,7 @@ def checkNarrowNodeCert (nf : NarrowFactsCert)
   | .inline =>
     let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
     InlineLift.checkJoinedStepReturnFacts fs ctx n
+  | .arithDiamond => NarrowDiv.check (regFactsAtLocNarrow ctx.target nf n.irLoc) ctx n
   | _ => false
 
 def checkNarrowNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -454,6 +457,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
           rw [hhl, hflow.1]
           exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
+  · exact NarrowDiv.check_step h hrA hhere
 
 def checkABICoreFactsCert (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=

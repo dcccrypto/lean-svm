@@ -1946,7 +1946,9 @@ def replay (source : MonoProgram) (p : Program) :
           link id [succ]
           let ctx ← context source p
           let n ← requireSome "missing replay arithmetic node" ctx.cert.nodes[id]?
-          unless LowerArithmetic.checkArithmeticDiamond ctx n do
+          unless LowerArithmetic.checkArithmeticDiamond ctx n ||
+              LowerABIEndToEnd.NarrowDiv.check
+                (LowerNarrowMask.regFactsAtLocNarrow p (← get).narrowFacts loc) ctx n do
             let entrySids := (← get).jpEntrySids
             let badSids := (LowerCertificate.jpClosure ctx jpMap).filterMap fun ei =>
               match ctx.cert.nodes[ei]? with

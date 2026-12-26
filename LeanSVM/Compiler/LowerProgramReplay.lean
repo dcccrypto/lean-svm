@@ -219,6 +219,7 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
           rw [hhl, hflow.1]
           exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
+  · exact NarrowDiv.check_step h hrA hhere
 
 private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
