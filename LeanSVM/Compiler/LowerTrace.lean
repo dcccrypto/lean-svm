@@ -2464,13 +2464,13 @@ def replay (source : MonoProgram) (p : Program) :
           let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
           let fallback? := joinedResume p st.regFacts loc rep wantsBool <|>
             pairJoinedResume p loc rep <|>
-            structJoinedResume p loc rep existing?
+            structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep
           let (resumeLoc, resumeRep) ←
             match fallback? with
             | some res => pure res
             | none =>
               if !(loc ∈ st.noScalarJoinLocs) then
-                match LowerScalarJoin.scalarJoin? p loc rep with
+                match LowerScalarJoin.scalarJoin? p loc rep <|> flatJoinedResume p loc rep with
                 | some res =>
                   modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
                   pure res
