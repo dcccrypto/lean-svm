@@ -71,11 +71,11 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
       • Formally verified constant-edge & dispatch jump threading (`jumpThreadPass`) with strict SSA unique-def & live-param safety guards
    │
    ▼  LeanSVM.Compiler.RegAlloc
-      • Loop-aware RPO block ordering + natural loop 10× use weighting
+      • Block order that leaves out the frequent jumps; uses weighted 8× per loop, error paths next to nothing
       • SSA constant rematerialization (`Loc.imm`, zero register pressure / zero spills)
       • Exact iterative backward `liveIn`/`liveOut` CFG liveness
-      • Coalescing linear-scan allocator over sBPF `r0..r9` (`r6..r9` callee-saved across calls)
-      • Lifetime-verified spill-slot recycling (0 stack bytes when no spills or stack buffers)
+      • Graph colouring with coalescing over sBPF `r1..r9` (`r6..r9` callee-saved across calls)
+      • Spill slots shared by values that are never live together (0 stack bytes when no spills or stack buffers)
    │
    ▼  LeanSVM.Compiler.Validate (formally verified Translation Validator)
       • Mandatory post-optimize strict-SSA unique-def + CFG/call-target/shift-immediate check (`checkProgramCFG`, `checkFuncSSA`)

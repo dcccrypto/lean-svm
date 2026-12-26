@@ -3,7 +3,7 @@
   End-to-end native Lean 4 → Solana sBPF compiler pipeline:
     Lean 4 LCNF (Mono) → Lower (SROA, Ghost Erasure, Scoped Stack Reuse, Helper Outlining)
     → Optimize (ConstFold, AddrFold, StackFold, StoreImm, CSE, BranchFusion, TailMerge, DCE)
-    → RegAlloc (Exact Liveness, Coalescing Linear Scan) → CodeGen → Peephole → ELF64 `.so`
+    → RegAlloc (Exact Liveness, Graph Colouring) → CodeGen → Peephole → ELF64 `.so`
 -/
 import Lean
 import LeanSVM.Compiler.IR
