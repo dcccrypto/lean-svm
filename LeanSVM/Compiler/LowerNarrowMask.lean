@@ -210,6 +210,87 @@ theorem narrowAndFacts_sound {d p st} (h : ∀ m, p m = true → st.vregs d &&& 
   obtain ⟨rf, hrf, rfl⟩ := List.mem_map.mp hf
   exact andFacts_sound h rf hrf
 
+/-- A quotient, a remainder or a right shift is at most its left operand, so it keeps that operand's mask. -/
+theorem narrowAndFacts_le {fs : List NarrowFact} {d l : VReg} {st st' : IRState}
+    (hf : NarrowFactsHold fs st) (hle : st'.vregs d ≤ st.vregs l) :
+    NarrowFactsHold (narrowAndFacts d (hasMaskNarrow fs l)) st' := by
+  intro f hmem
+  obtain ⟨rf, hrf, rfl⟩ := List.mem_map.mp hmem
+  obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hrf
+  have hm := Option.mem_toList.mp hm
+  have hin := List.mem_of_find?_eq_some hm
+  have hl := hasMaskNarrow_sound hf (List.find?_some hm)
+  have hle : (st'.vregs d).toNat ≤ (st.vregs l).toNat := UInt64.le_iff_toNat_le.mp hle
+  have low : ∀ k, m.toNat = 2 ^ k - 1 → st'.vregs d &&& m = st'.vregs d := by
+    intro k hk
+    have hl := congrArg UInt64.toNat hl
+    rw [UInt64.toNat_and, hk, Nat.and_two_pow_sub_one_eq_mod] at hl
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_and, hk]
+    apply Nat.and_two_pow_sub_one_of_lt_two_pow
+    have hlt := Nat.mod_lt (st.vregs l).toNat (Nat.two_pow_pos k)
+    rw [hl] at hlt
+    exact Nat.lt_of_le_of_lt hle hlt
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hin
+  rcases hin with rfl | rfl | rfl | rfl
+  · exact low 1 rfl
+  · exact low 8 rfl
+  · exact low 16 rfl
+  · exact low 32 rfl
+
+private theorem div_le_left (a b : UInt64) : a / b ≤ a := by
+  rw [UInt64.le_iff_toNat_le, UInt64.toNat_div]
+  exact Nat.div_le_self _ _
+
+private theorem mod_le_left (a b : UInt64) : a % b ≤ a := by
+  rw [UInt64.le_iff_toNat_le, UInt64.toNat_mod]
+  exact Nat.mod_le _ _
+
+private theorem shr_le_left (a b : UInt64) : a >>> b ≤ a := by
+  rw [UInt64.le_iff_toNat_le, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+  exact Nat.div_le_self _ _
+
+private theorem evalAlu64_le {op : AluOp} (hop : op = .div ∨ op = .mod ∨ op = .rsh) (a b : UInt64) :
+    evalAlu64 op a b ≤ a := by
+  have h0 : (0 : UInt64) ≤ a := by
+    rw [UInt64.le_iff_toNat_le]
+    exact Nat.zero_le _
+  rcases hop with rfl | rfl | rfl
+  · unfold evalAlu64
+    dsimp only
+    split
+    · exact h0
+    · exact div_le_left a b
+  · unfold evalAlu64
+    dsimp only
+    split
+    · exact h0
+    · exact mod_le_left a b
+  · exact shr_le_left a (b &&& 63)
+
+private theorem of_guards {c1 c2 : Bool} {s st' : IRState}
+    (h : (if c1 = true then none else if c2 = true then none else some s) = some st') : st' = s := by
+  cases c1 <;> cases c2 <;> simp_all
+
+private theorem binOp_le {op : BinOp} (hop : op = .div64 ∨ op = .mod64 ∨ op = .rsh64) {d l r : VReg}
+    {st st' : IRState} (he : evalIRStmt (.binOp op d l r) st = some st') : st'.vregs d ≤ st.vregs l := by
+  have h : st' = st.setVReg d (evalBinOp op (st.vregs l) (st.vregs r)) := of_guards he
+  rw [h, IRState.setVReg_same]
+  rcases hop with rfl | rfl | rfl
+  · exact evalAlu64_le (op := .div) (.inl rfl) _ _
+  · exact evalAlu64_le (op := .mod) (.inr (.inl rfl)) _ _
+  · exact evalAlu64_le (op := .rsh) (.inr (.inr rfl)) _ _
+
+private theorem binImm_le {op : BinOp} (hop : op = .div64 ∨ op = .mod64 ∨ op = .rsh64) {d l : VReg}
+    {imm : Int32} {st st' : IRState} (he : evalIRStmt (.binImm op d l imm) st = some st') :
+    st'.vregs d ≤ st.vregs l := by
+  have h : st' = st.setVReg d (evalBinImm op (st.vregs l) imm) := of_guards he
+  rw [h, IRState.setVReg_same]
+  rcases hop with rfl | rfl | rfl
+  · exact evalAlu64_le (op := .div) (.inl rfl) _ _
+  · exact evalAlu64_le (op := .mod) (.inr (.inl rfl)) _ _
+  · exact evalAlu64_le (op := .rsh) (.inr (.inr rfl)) _ _
+
 def strongestMask (p : UInt64 → Bool) : Option UInt64 :=
   ([1, 0xff, 0xffff, 0xffffffff] : List UInt64).find? p
 
@@ -281,6 +362,8 @@ def transferNarrowStmt (fs : List NarrowFact)
   | .callTagWord t w _ _ => killDefsNarrow [t, w] (killMemNarrow none fs)
   | .binImm .and64 d _ imm =>
     kept ++ narrowAndFacts d (fun m => signExt32 imm == m)
+  | .binImm .div64 d l _ | .binImm .mod64 d l _ | .binImm .rsh64 d l _ =>
+    kept ++ narrowAndFacts d (hasMaskNarrow fs l)
   | .binImm op d _ _ =>
     if op.is32 then kept ++ [.reg (.masked d 0xffffffff)] else kept
   | .binOp .and64 d l r =>
@@ -289,6 +372,8 @@ def transferNarrowStmt (fs : List NarrowFact)
     kept ++ narrowAndFacts d (fun m => hasMaskNarrow fs l m && hasMaskNarrow fs r m)
   | .binOp .xor64 d l r =>
     kept ++ narrowAndFacts d (fun m => hasMaskNarrow fs l m && hasMaskNarrow fs r m)
+  | .binOp .div64 d l _ | .binOp .mod64 d l _ | .binOp .rsh64 d l _ =>
+    kept ++ narrowAndFacts d (hasMaskNarrow fs l)
   | .binOp op d _ _ =>
     if op.is32 then kept ++ [.reg (.masked d 0xffffffff)] else kept
   | _ => kept
@@ -827,8 +912,18 @@ theorem transferNarrow_sound
     have hmem : st'.mem = st.mem :=
       evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp) (by simp)
     have hk := killDefsNarrow_sound h hvr hmem hsp
+    by_cases hop : op = .div64 ∨ op = .mod64 ∨ op = .rsh64
+    · have hrule : transferNarrowStmt fs (.binImm op d a imm) =
+          killDefsNarrow (Stmt.binImm op d a imm).defRegs fs ++ narrowAndFacts d (hasMaskNarrow fs a) := by
+        rcases hop with rfl | rfl | rfl
+        all_goals rfl
+      rw [hrule]
+      exact appendNarrow_sound hk (narrowAndFacts_le h (binImm_le hop he))
     cases op
     all_goals first
+      | exact absurd (.inl rfl) hop
+      | exact absurd (.inr (.inl rfl)) hop
+      | exact absurd (.inr (.inr rfl)) hop
       | (cases he
          apply appendNarrow_sound hk
          apply narrowAndFacts_sound
@@ -860,8 +955,18 @@ theorem transferNarrow_sound
     have hmem : st'.mem = st.mem :=
       evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp) (by simp)
     have hk := killDefsNarrow_sound h hvr hmem hsp
+    by_cases hop : op = .div64 ∨ op = .mod64 ∨ op = .rsh64
+    · have hrule : transferNarrowStmt fs (.binOp op d l r) =
+          killDefsNarrow (Stmt.binOp op d l r).defRegs fs ++ narrowAndFacts d (hasMaskNarrow fs l) := by
+        rcases hop with rfl | rfl | rfl
+        all_goals rfl
+      rw [hrule]
+      exact appendNarrow_sound hk (narrowAndFacts_le h (binOp_le hop he))
     cases op
     all_goals first
+      | exact absurd (.inl rfl) hop
+      | exact absurd (.inr (.inl rfl)) hop
+      | exact absurd (.inr (.inr rfl)) hop
       | (cases he
          apply appendNarrow_sound hk
          apply narrowAndFacts_sound
