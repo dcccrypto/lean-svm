@@ -2710,10 +2710,21 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
     (`factsEq`), and a value gets one link at every join point it is handed through. A short chain stays as it
     is: a join keeps a fact only if both edges know the register that it names. -/
 private def rootAliases (facts : List SymFact) : List SymFact :=
+  -- `resolveFactAlias facts` with a map: a search of the list per link is a third of the time of `--certify`
+  let next : Std.HashMap VReg VReg := facts.foldl (init := {}) fun m fact =>
+    match fact with
+    | .isAlias r src => m.insertIfNew r src
+    | _ => m
+  let rec resolve : Nat → VReg → VReg
+    | 0, r => r
+    | n + 1, r => match next[r]? with
+      | some src => resolve n src
+      | none => r
+  let links := facts.length
   facts.map fun
     | .isAlias r src =>
-      let root := resolveFactAlias facts facts.length src
-      .isAlias r (if resolveFactAlias facts 15 src == root then src else root)
+      let root := resolve links src
+      .isAlias r (if resolve 15 src == root then src else root)
     | fact => fact
 
 /-- Untrusted certificate producer for `checkForwardOptStep`: computes BFS reachability from
