@@ -1,0 +1,51 @@
+name: suite
+on:
+  push:
+    branches: ["ci/suite263-1226", "ci/suite268-1226"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .lake
+          key: suite-${{ github.sha }}
+          restore-keys: |
+            suite-
+      - run: python3 -B scripts/check_reach.py && python3 -B scripts/check_docs.py && python3 -B scripts/check_tactics.py
+      - run: time lake build
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: .lake, key: "suite-${{ github.sha }}" }
+  checks:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: build-and-test, run: "./scripts/build-and-test.sh" }
+          - { name: kernel-proof, run: "./scripts/check-certify-kernel.sh" }
+          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release" }
+          - { name: leanchecker, run: "./scripts/check-kernel.sh LeanSVM.Compiler.LowerProgramReplay" }
+          - name: planted
+            run: |
+              V=LeanSVM.Verify; mkdir -p out; lake build lean-svm
+              if [ $(cat ci/which) = 263 ]; then cp ci/NarrowDivTest.lean LeanSVM/Verify/; lake build $V.NarrowDivTest; bash ci/run.sh; ! grep REFUSED out/summary.txt | grep -v 'pairsEntry\|swapsEntry'; E="MeaningArithTest.narrowDivEntry MeaningArithTest.entry"
+              else E="MeaningLoopTest.pairsEntry MeaningLoopTest.swapsEntry MeaningLoopTest.loopsEntry"; fi
+              for e in $E; do lake env lean --run ci/planted.lean $V.${e%.*} $V.$e; done 2>&1 | tee out/planted.txt
+              ! grep ACCEPTED out/planted.txt && test $(grep -c ' 0 accepted' out/planted.txt) = $(echo $E | wc -w)
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "suite-${{ github.sha }}", fail-on-cache-miss: true }
+      - run: ${{ matrix.run }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.name }}", path: out, if-no-files-found: ignore }
