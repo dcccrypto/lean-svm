@@ -1,16 +1,16 @@
 /-
   LeanSVM.Compiler.RegAlloc
-  Exact iterative CFG liveness analysis + loop-aware block layout + coalescing linear-scan
-  register allocator targeting Solana sBPF (`r0..r9`, `r10`).
-  - Places loop bodies immediately adjacent to loop headers.
-  - Computes exact per-block `liveIn` / `liveOut` fixed-point dataflow sets.
-  - Coalesces 2-address ALU dst with dying lhs and block params with incoming edge args!
-  - Prioritizes callee-saved `r6..r9` for call/syscall-crossing live ranges.
-  - Supports multi-parameter functions (`params[0..4]` prefer `r1..r5`).
-  - Guarantees **0 spill bytes** whenever live values fit in registers.
-  - Excludes scratch `r5` PER INTERVAL (issue #46): only intervals whose live ranges
-    actually cross an `r5` scratch reload / remat / memTmp edge-move point lose `r5`,
-    verified against an exact mirror of `Validate.checkAllocCert`'s `r5` constraints.
+  Register allocation for sBPF (`r1..r9`; `r0` and, in functions that spill, `r5` are scratch) and the
+  order of the blocks. Nothing here is trusted: `Validate.checkAllocCert` decides about the result.
+  - Exact liveness per block, and from it who is live together with whom (`interference`).
+  - Registers by graph colouring. The two ends of a copy become one value where that keeps the graph easy
+    to colour (`coalesce`), what costs least on the stack leaves first (`paint`), and then each value takes
+    the register that saves most, also from another value that loses less (`improve`).
+    A use counts 8 times more in each loop around it, and next to nothing on the way to an error.
+  - Copies (block parameters, call arguments, 2-address ALU) count as savings when both ends share a place.
+  - Constants with one definition are rebuilt at each use (`Loc.imm`) and take no register.
+  - Stack slots are shared by values that are never live together.
+  - Blocks are chained so that the jumps between them are the rare ones (`layout`).
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.ISA
@@ -154,353 +154,6 @@ def orderBlocksRPO (f : Func) : Array Block := Id.run do
 def argRegList : List SBPF.Reg :=
   [SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5, SBPF.Reg.r6, SBPF.Reg.r7]
 
-private structure LiveInterval where
-  vreg         : VReg
-  startPos     : Nat
-  endPos       : Nat
-  useCount     : Nat
-  crossesCall  : Bool
-  /-- The largest argument count above five among the calls crossed, else `0`. -/
-  argClobber   : Nat := 0
-  preferReg?   : Option SBPF.Reg := none
-  coalesceSrc? : Option VReg := none
-  forbidR5     : Bool := false
-  deriving Repr, Inhabited
-
-/-- Index of the first element of the ascending array `xs` strictly above `x` (`xs.size` if none). -/
-private def firstAbove (xs : Array Nat) (x : Nat) : Nat := Id.run do
-  let mut lo := 0
-  let mut hi := xs.size
-  while lo < hi do
-    let mid := (lo + hi) / 2
-    if xs[mid]! <= x then lo := mid + 1 else hi := mid
-  return lo
-
-/-- Compute exact per-block `liveIn` / `liveOut` dataflow sets + register coalescing hints. -/
-private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInterval := Id.run do
-  let mut blkUse : Std.HashMap BlockId (Std.HashSet VReg) := {}
-  let mut blkDef : Std.HashMap BlockId (Std.HashSet VReg) := {}
-  let mut useCounts : Std.HashMap VReg Nat := {}
-  let mut coalesceHints : Std.HashMap VReg VReg := {}
-
-  let bumpUse (m : Std.HashMap VReg Nat) (v : VReg) (w : Nat) : Std.HashMap VReg Nat :=
-    m.insert v (m.getD v 0 + w)
-
-  let mut blkMap : Std.HashMap BlockId Block := {}
-  let mut blkIdx : Std.HashMap BlockId Nat := {}
-  for idx in [0:blocks.size] do
-    let blk := blocks[idx]!
-    blkMap := blkMap.insert blk.id blk
-    blkIdx := blkIdx.insert blk.id idx
-
-  -- Detect natural loop blocks (any block between a back-edge target and its source in RPO)
-  -- and weight their uses 10x so loop-carried variables always win physical registers!
-  -- Each back-edge span `[sIdx, idx]` is one `+1`/`-1` pair, and a prefix sum gives the span depth.
-  let mut spanDelta : Array Int := Array.replicate (blocks.size + 1) 0
-  for idx in [0:blocks.size] do
-    let blk := blocks[idx]!
-    for s in blk.term.succs do
-      if let some sIdx := blkIdx.get? s then
-        if sIdx <= idx then
-          spanDelta := (spanDelta.modify sIdx (· + 1)).modify (idx + 1) (· - 1)
-  let mut inLoop : Std.HashSet BlockId := {}
-  let mut spanDepth : Int := 0
-  for idx in [0:blocks.size] do
-    spanDepth := spanDepth + spanDelta[idx]!
-    if spanDepth > 0 then inLoop := inLoop.insert blocks[idx]!.id
-
-  for blk in blocks do
-    let w : Nat := if inLoop.contains blk.id then 10 else 1
-    let mut uses : Std.HashSet VReg := {}
-    let mut defs : Std.HashSet VReg := {}
-    for bp in blk.params do defs := defs.insert bp
-    if blk.id == 0 then
-      for fp in f.params do defs := defs.insert fp
-    for s in blk.stmts do
-      for u in s.usedRegs do
-        useCounts := bumpUse useCounts u w
-        if !defs.contains u then uses := uses.insert u
-      for d in s.defRegs do
-        defs := defs.insert d
-        -- Coalescing hint: 2-address ALU `dst = op lhs, ...` prefers `lhs`'s register!
-        match s with
-        | .binOp _ d l _ | .binImm _ d l _ | .mov d l | .neg64 d l =>
-          coalesceHints := coalesceHints.insert d l
-        | _ => pure ()
-    for u in blk.term.usedRegs do
-      useCounts := bumpUse useCounts u w
-      if !defs.contains u then uses := uses.insert u
-    -- Coalescing hint: block parameters prefer their incoming edge arguments!
-    let recordEdgeHints (m : Std.HashMap VReg VReg) (tgt : BlockId) (args : Array VReg) :=
-      match blkMap.get? tgt with
-      | none => m
-      | some tb => Id.run do
-        let mut h := m
-        for i in [0:min tb.params.size args.size] do
-          let p := tb.params[i]!
-          if !h.contains p then h := h.insert p args[i]!
-        return h
-    match blk.term with
-    | .jmp t a => coalesceHints := recordEdgeHints coalesceHints t a
-    | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
-      coalesceHints := recordEdgeHints (recordEdgeHints coalesceHints t ta) e ea
-    | _ => pure ()
-    blkUse := blkUse.insert blk.id uses
-    blkDef := blkDef.insert blk.id defs
-
-  let mut blkParams : Std.HashMap BlockId (Std.HashSet VReg) := {}
-  for blk in blocks do
-    let mut ps : Std.HashSet VReg := {}
-    for p in blk.params do ps := ps.insert p
-    blkParams := blkParams.insert blk.id ps
-
-  let mut liveIn  : Std.HashMap BlockId (Std.HashSet VReg) := {}
-  let mut liveOut : Std.HashMap BlockId (Std.HashSet VReg) := {}
-  for blk in blocks do
-    liveIn  := liveIn.insert blk.id (blkUse.getD blk.id {})
-    liveOut := liveOut.insert blk.id {}
-
-  let mut changed := true
-  while changed do
-    changed := false
-    let mut bi := blocks.size
-    while bi > 0 do
-      bi := bi - 1
-      let blk := blocks[bi]!
-      let mut outSet := liveOut.getD blk.id {}
-      for s in blk.term.succs do
-        let sIn := liveIn.getD s {}
-        let sPs := blkParams.getD s {}
-        for v in sIn.toList do
-          if !sPs.contains v && !outSet.contains v then
-            outSet := outSet.insert v
-            changed := true
-      liveOut := liveOut.insert blk.id outSet
-
-      let mut inSet := liveIn.getD blk.id {}
-      let bDef := blkDef.getD blk.id {}
-      for v in outSet.toList do
-        if !bDef.contains v && !inSet.contains v then
-          inSet := inSet.insert v
-          changed := true
-      liveIn := liveIn.insert blk.id inSet
-
-  let mut firstDef : Std.HashMap VReg Nat := {}
-  let mut lastUse  : Std.HashMap VReg Nat := {}
-  let mut callPositions : Array Nat := #[]
-  -- Calls with more than five arguments: position and argument count.
-  let mut wideCalls : Array (Nat × Nat) := #[]
-  let mut pos : Nat := 1
-
-  let recStart (m : Std.HashMap VReg Nat) (v : VReg) (p : Nat) : Std.HashMap VReg Nat :=
-    match m.get? v with
-    | some old => m.insert v (min old p)
-    | none => m.insert v p
-
-  let recEnd (m : Std.HashMap VReg Nat) (v : VReg) (p : Nat) : Std.HashMap VReg Nat :=
-    match m.get? v with
-    | some old => m.insert v (max old p)
-    | none => m.insert v p
-
-  for p in f.params do
-    firstDef := recStart firstDef p 0
-    lastUse  := recEnd lastUse p 0
-
-  for blk in blocks do
-    let bStart := pos
-    for bp in blk.params do
-      firstDef := recStart firstDef bp bStart
-      lastUse  := recEnd lastUse bp bStart
-    for v in (liveIn.getD blk.id {}).toList do
-      firstDef := recStart firstDef v bStart
-      lastUse  := recEnd lastUse v bStart
-    pos := pos + 1
-    for s in blk.stmts do
-      for u in s.usedRegs do
-        lastUse := recEnd lastUse u pos
-      if s.isCallLike then
-        callPositions := callPositions.push pos
-        match s with
-        | .call _ _ args | .callTagWord _ _ _ args =>
-          if args.size > 5 then wideCalls := wideCalls.push (pos, args.size)
-        | _ => pure ()
-      for d in s.defRegs do
-        firstDef := recStart firstDef d pos
-        lastUse  := recEnd lastUse d pos
-      pos := pos + 1
-    let bEnd := pos
-    for u in blk.term.usedRegs do
-      lastUse := recEnd lastUse u bEnd
-    for v in (liveOut.getD blk.id {}).toList do
-      lastUse := recEnd lastUse v bEnd
-    pos := pos + 1
-
-  let argRegs := argRegList.toArray
-  let mut paramPref : Std.HashMap VReg SBPF.Reg := {}
-  for idx in [0:min f.params.size 7] do
-    paramPref := paramPref.insert f.params[idx]! argRegs[idx]!
-  -- Caller-side call/syscall argument register preferences (`args[i] → argRegs[i]`):
-  -- eliminates argument-shuffling `mov` chains before local calls and syscalls!
-  for blk in blocks do
-    for s in blk.stmts do
-      match s with
-      | .call _ _ args | .syscall _ _ args =>
-        for idx in [0:min args.size 7] do
-          let av := args[idx]!
-          if !paramPref.contains av then
-            paramPref := paramPref.insert av argRegs[idx]!
-      | _ => pure ()
-  -- Hint shared `ret(p)` tail blocks and their incoming edge args to `r1` so error-return edges are 0-insn no-ops!
-  let mut sharedRetBlks : Std.HashSet BlockId := {}
-  for blk in blocks do
-    if blk.id != 0 && blk.params.size == 1 && blk.stmts.isEmpty then
-      match blk.term with
-      | .ret rv =>
-        if rv == blk.params[0]! then
-          sharedRetBlks := sharedRetBlks.insert blk.id
-          if !paramPref.contains rv then paramPref := paramPref.insert rv SBPF.Reg.r1
-      | _ => pure ()
-  if !sharedRetBlks.isEmpty then
-    let hintRetEdge (m : Std.HashMap VReg SBPF.Reg) (tgt : BlockId) (args : Array VReg) :=
-      if sharedRetBlks.contains tgt && args.size == 1 && !m.contains args[0]! then
-        m.insert args[0]! SBPF.Reg.r1
-      else m
-    for blk in blocks do
-      match blk.term with
-      | .jmp t a => paramPref := hintRetEdge paramPref t a
-      | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
-        paramPref := hintRetEdge (hintRetEdge paramPref t ta) e ea
-      | _ => pure ()
-
-  let mut intervals : Array LiveInterval := #[]
-  for (v, dPos) in firstDef.toList do
-    let uPos := max (lastUse.getD v dPos) (dPos + 1)
-    let crosses := callPositions[firstAbove callPositions dPos]?.any (· < uPos)
-    let pref? : Option SBPF.Reg :=
-      if crosses then none else paramPref.get? v
-    intervals := intervals.push {
-      vreg := v
-      startPos := dPos
-      endPos := uPos
-      useCount := useCounts.getD v 1
-      crossesCall := crosses
-      argClobber := wideCalls.foldl (init := 0) fun n (p, k) =>
-        if dPos < p && p < uPos then max n k else n
-      preferReg? := pref?
-      coalesceSrc? := coalesceHints.get? v
-    }
-  return intervals.qsort (fun a b =>
-    if a.startPos != b.startPos then a.startPos < b.startPos else a.vreg < b.vreg)
-
-/-- Run coalescing linear-scan allocation with caller-saved and callee-saved register pools. -/
-private def runLinearScan (intervals : Array LiveInterval)
-    (callerRegs calleeRegs : Array SBPF.Reg) (baseStackBytes : Nat) :
-    Std.HashMap VReg Loc × Nat × Nat := Id.run do
-  let mut locs : Std.HashMap VReg Loc := {}
-  let mut active : Array (LiveInterval × SBPF.Reg) := #[]
-  let mut activeSpills : Array (LiveInterval × Int16) := #[]
-  -- Track `(slotOff, freedAtPos)` so a recycled slot is ONLY given to an interval with `startPos >= freedAtPos`!
-  let mut freeSpillSlots : Array (Int16 × Nat) := #[]
-  let mut nextSpillOff : Nat := ((baseStackBytes + 7) / 8) * 8
-  let mut spillCount : Nat := 0
-
-  let isRegFree (act : Array (LiveInterval × SBPF.Reg)) (r : SBPF.Reg) : Bool :=
-    act.all (fun p => p.2 != r)
-
-  for iv in intervals do
-    -- Expire active register intervals
-    active := active.filter (fun p => p.1.endPos > iv.startPos)
-    -- Expire active spill intervals & record the exact position they became free
-    let mut stillSpilled : Array (LiveInterval × Int16) := #[]
-    for sp in activeSpills do
-      if sp.1.endPos <= iv.startPos then
-        freeSpillSlots := freeSpillSlots.push (sp.2, sp.1.endPos)
-      else
-        stillSpilled := stillSpilled.push sp
-    activeSpills := stillSpilled
-
-    let basePool : Array SBPF.Reg :=
-      if iv.crossesCall then calleeRegs.filter (fun r => !(argRegList.take iv.argClobber).contains r)
-      else if iv.forbidR5 then callerRegs.filter (fun r => r != SBPF.Reg.r5) ++ calleeRegs
-      else callerRegs ++ calleeRegs
-
-    let hintReg? : Option SBPF.Reg :=
-      match iv.preferReg? with
-      | some pr => some pr
-      | none =>
-        match iv.coalesceSrc? with
-        | some srcV =>
-          match locs.get? srcV with
-          | some (.reg sr) => if basePool.contains sr then some sr else none
-          | _ => none
-        | none => none
-
-    let candidates : Array SBPF.Reg :=
-      match hintReg? with
-      | some hr =>
-        if basePool.contains hr then #[hr] ++ basePool.filter (· != hr) else basePool
-      | none => basePool
-
-    let mut chosen? : Option SBPF.Reg := none
-    for r in candidates do
-      if isRegFree active r then
-        chosen? := some r
-        break
-
-    match chosen? with
-    | some r =>
-      locs := locs.insert iv.vreg (.reg r)
-      active := active.push (iv, r)
-    | none =>
-      let mut bestIdx? : Option Nat := none
-      let mut bestScore : Nat := iv.useCount
-      let mut bestEnd : Nat := iv.endPos
-      for idx in [0:active.size] do
-        let (aiv, ar) := active[idx]!
-        if basePool.contains ar then
-          if aiv.useCount < bestScore || (aiv.useCount == bestScore && aiv.endPos > bestEnd) then
-            bestScore := aiv.useCount
-            bestEnd := aiv.endPos
-            bestIdx? := some idx
-
-      -- Determine which interval is actually being spilled so we check its `startPos`!
-      let targetStart : Nat :=
-        match bestIdx? with
-        | some bIdx => active[bIdx]!.1.startPos
-        | none => iv.startPos
-
-      -- Reuse a freed spill slot ONLY if it was freed at or before `targetStart`!
-      let mut recycleIdx? : Option Nat := none
-      for si in [0:freeSpillSlots.size] do
-        if freeSpillSlots[si]!.2 <= targetStart then
-          recycleIdx? := some si
-          break
-
-      let spillOff : Int16 ←
-        match recycleIdx? with
-        | some si =>
-          let s := freeSpillSlots[si]!.1
-          freeSpillSlots := freeSpillSlots.eraseIdx! si
-          pure s
-        | none =>
-          nextSpillOff := nextSpillOff + 8
-          pure (Int16.ofInt (-(nextSpillOff : Int)))
-
-      spillCount := spillCount + 1
-      let spillLoc := Loc.stack spillOff
-      match bestIdx? with
-      | some bIdx =>
-        let (evicted, reg) := active[bIdx]!
-        locs := locs.insert evicted.vreg spillLoc
-        activeSpills := activeSpills.push (evicted, spillOff)
-        locs := locs.insert iv.vreg (.reg reg)
-        active := active.set! bIdx (iv, reg)
-      | none =>
-        locs := locs.insert iv.vreg spillLoc
-        activeSpills := activeSpills.push (iv, spillOff)
-
-  return (locs, nextSpillOff, spillCount)
-
 /-- Collect all pure SSA `.constImm` definitions that can be rematerialized directly
     at use sites (zero register pressure, zero stack spills!). -/
 private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
@@ -524,7 +177,7 @@ private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
   return remat
 
 /-- Outgoing `(targetBlockId, edgeArgs)` edges of a terminator. Exact local mirror of
-    `Validate.Term.edges` (that module imports this one, so it cannot be imported back). -/
+    `Validate.termEdges` (that module imports this one, so it cannot be imported back). -/
 private def termEdges (t : Term) : List (BlockId × Array VReg) :=
   match t with
   | .jmp tgt args => [(tgt, args)]
@@ -534,7 +187,7 @@ private def termEdges (t : Term) : List (BlockId × Array VReg) :=
   | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- Direct operand uses of a terminator (excluding edge arguments). Exact local mirror of
-    `Validate.Term.directUses`. -/
+    `Validate.termDirectUses`. -/
 private def termDirectUses (t : Term) : Array VReg :=
   match t with
   | .jmp _ _ => #[]
@@ -545,11 +198,9 @@ private def termDirectUses (t : Term) : Array VReg :=
   | .unreach => #[]
   | .retTagWord t w => #[t, w]
 
-/-- Exact replica of the `liveOut` half of `Validate.computeLivenessCert`: the validator seeds every
-    block liveOut with its outgoing edge args (the interval liveness above does not), so the
-    `r5` exclusion sets below are derived from the validator own fixed point. -/
-private def computeValidatorLiveOut (f : Func) (blocks : Array Block) :
-    Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
+/-- `(liveIn, liveOut)` per block, as in `Validate.computeLivenessCert`: edge arguments count as live out. -/
+private def blockLiveness (f : Func) (blocks : Array Block) :
+    Std.HashMap BlockId (Std.HashSet VReg) × Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
   let mut blkUse : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut blkDef : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut blkParams : Std.HashMap BlockId (Std.HashSet VReg) := {}
@@ -610,7 +261,7 @@ private def computeValidatorLiveOut (f : Func) (blocks : Array Block) :
           changed := true
       liveIn := liveIn.insert blk.id inSet
 
-  return liveOut
+  return (liveIn, liveOut)
 
 /-- True iff the location of `v` is a non-register under `locs` (exact mirror of
     `Validate.isNonRegLoc`: an unallocated `v` takes the `CodeGen.getLoc` `.reg r0` default). -/
@@ -658,163 +309,524 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
       | none => false
       | some tb => edgeUsesMemTmp locs tb.params args
 
-/-- Set-version of the `liveBefore` recursion inside `Validate.checkStmtsBackward`. -/
-private def r5LiveBefore (live : Std.HashSet VReg) (s : Stmt) : Std.HashSet VReg :=
-  let defs := s.defRegs
-  let kept := live.filter (fun u => !defs.contains u)
-  let added := s.usedRegs.toList.foldl
-    (fun acc u => if !live.contains u || defs.contains u then acc.insert u else acc)
-    ({ } : Std.HashSet VReg)
-  kept.union added
+/-- What a register is to the allocator: who is live with it, where it may go, and what it costs elsewhere. -/
+private structure Graph where
+  size : Nat
+  nodes : Array VReg
+  adj : Array (Array VReg)
+  /-- Bit `r` is set if register `r` may hold it. -/
+  mask : Array Nat
+  /-- Instructions added if it lies on the stack, weighted. -/
+  cost : Array Nat
+  /-- Registers it is copied from or to, weighted. -/
+  aff : Array (Array (VReg × Nat))
+  /-- Physical registers it is copied from or to, weighted. -/
+  pref : Array (Array (Nat × Nat))
 
-/-- Per-statement `r5` exclusion sets for one block, mirroring the `r5` constraints
-    `Validate.checkAllocCert` derives from its backward liveness pass: index `i` holds the exact set
-    of vregs forbidden from `r5` at statement `i` when that statement reloads through scratch `r5`
-    (its checked operands, its destination, and every other still-live vreg). -/
-private def r5BlockForbid (blk : Block) (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg)) :
-    Array (Std.HashSet VReg) := Id.run do
-  let tDirect : Std.HashSet VReg :=
-    termDirectUses blk.term |>.toList.foldl (fun acc v => acc.insert v) ({ } : Std.HashSet VReg)
-  let mut live := (vLiveOut.getD blk.id {}).union tDirect
-  let mut forbRev : Array (Std.HashSet VReg) := #[]
-  for si in (List.range blk.stmts.size).reverse do
-    let s := blk.stmts[si]!
-    let forb : Std.HashSet VReg :=
-      match s with
-      | .binOp _ d l _ | .cmp _ d l _ => ((live.filter (fun u => u != d)).insert l).insert d
-      | .store _ b _ _ => live.insert b
-      | .rodataLoad _ d _ _ _ => live.filter (fun u => u != d)
-      | _ => {}
-    forbRev := forbRev.push forb
-    live := r5LiveBefore live s
-  return forbRev.reverse
+/-- Blocks from which every path ends in an error: a non-zero constant is returned, or nothing. -/
+private def coldBlocks (blocks : Array Block) (blkMap : Std.HashMap BlockId Block)
+    (consts : Std.HashMap VReg UInt64) : Std.HashSet BlockId := Id.run do
+  let bad (v : VReg) : Bool := (consts.get? v).any (· != 0)
+  let mut cold : Std.HashSet BlockId := {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for blk in blocks.reverse do
+      if !cold.contains blk.id then
+        let edgeCold (t : BlockId) (args : Array VReg) : Bool :=
+          cold.contains t || match blkMap.get? t with
+            | some tb => match tb.term with
+              | .ret v => tb.stmts.isEmpty && tb.params.size == 1 && tb.params[0]! == v && args.any bad
+              | _ => false
+            | none => false
+        let c := match blk.term with
+          | .ret v => bad v
+          | .unreach => true
+          | .retTagWord _ _ => false
+          | t => (termEdges t).all fun (t, a) => edgeCold t a
+        if c then
+          cold := cold.insert blk.id
+          changed := true
+  return cold
 
-/-- Vregs forbidden from `r5` at positions whose second operand is a statically rematerialized
-    `.imm`. These are exactly the known scratch points available before the first linear scan.
-    Marking their validator-live intervals up front prevents the scan from creating an immediate
-    `r5` conflict and then having to repair it. -/
-private def r5StaticForbid (blocks : Array Block)
-    (rematConsts : Std.HashMap VReg UInt64)
-    (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg))
-    (forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg))) :
-    Std.HashSet VReg := Id.run do
-  let mut out : Std.HashSet VReg := {}
+/-- How often a block runs, roughly: 8 times more in each loop around it, and errors never. -/
+private def blockWeights (blocks : Array Block) (blkMap : Std.HashMap BlockId Block)
+    (consts : Std.HashMap VReg UInt64) : Std.HashMap BlockId Nat := Id.run do
+  let cold := coldBlocks blocks blkMap consts
+  let mut idx : Std.HashMap BlockId Nat := {}
+  let mut preds : Std.HashMap BlockId (Array BlockId) := {}
+  for i in [0:blocks.size] do
+    idx := idx.insert blocks[i]!.id i
+    for s in blocks[i]!.term.succs do
+      preds := preds.insert s ((preds.getD s #[]).push blocks[i]!.id)
+  let mut bodies : Std.HashMap BlockId (Std.HashSet BlockId) := {}
   for blk in blocks do
-    if let some forbArr := forbidByBlock.get? blk.id then
-      for si in [0:blk.stmts.size] do
-        let s := blk.stmts[si]!
-        let usesRemat := match s with
-          | .binOp _ _ _ r => rematConsts.contains r
-          | .cmp _ _ _ r => rematConsts.contains r
-          | .store _ _ _ v => rematConsts.contains v
-          | _ => false
-        if usesRemat && si < forbArr.size then
-          for v in forbArr[si]!.toList do
-            out := out.insert v
-    match blk.term with
-    | .brCmp _ l r _ _ _ _ =>
-      if rematConsts.contains r then
-        out := out.insert l
-        for v in (vLiveOut.getD blk.id {}).toList do
-          out := out.insert v
-    | _ => pure ()
+    for h in blk.term.succs do
+      if idx.getD h 0 ≤ idx.getD blk.id 0 then
+        let mut body := (bodies.getD h {}).insert h
+        let mut work := #[blk.id]
+        while !work.isEmpty do
+          let b := work.back!
+          work := work.pop
+          if !body.contains b then
+            body := body.insert b
+            work := work ++ preds.getD b #[]
+        bodies := bodies.insert h body
+  let mut out : Std.HashMap BlockId Nat := {}
+  for blk in blocks do
+    let depth := bodies.fold (init := 0) fun n _ body => if body.contains blk.id then n + 1 else n
+    out := out.insert blk.id (if cold.contains blk.id then 1 else 32 * 8 ^ min depth 4)
   return out
 
-/-- All vregs sitting in `r5` at positions where `Validate.checkAllocCert` forbids `r5` under
-    `locs`: checked operands and live-set members at scratch-reload statements, `brCmp` scratch
-    operands, and `liveOut` plus target params of every edge whose moves route through `memTmp`.
-    Empty exactly when the candidate respects every `r5` constraint of the validator. -/
-private def r5Conflicts (blocks : Array Block) (blkMap : Std.HashMap BlockId Block)
-    (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg))
-    (forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg)))
-    (locs : Std.HashMap VReg Loc) : List VReg := Id.run do
-  let isR5 (v : VReg) : Bool := locs.getD v (.reg SBPF.Reg.r0) == .reg SBPF.Reg.r5
-  let mut out : List VReg := []
+/-- The pairs that are live together, once each, and per value the others. -/
+private structure Clashes where
+  size : Nat
+  seen : Std.HashSet Nat := {}
+  adj : Array (Array VReg)
+
+private def Clashes.add (c : Clashes) (a b : VReg) : Clashes :=
+  let key := min a b * c.size + max a b
+  if a == b || c.seen.contains key then c
+  else { c with seen := c.seen.insert key, adj := (c.adj.modify a (·.push b)).modify b (·.push a) }
+
+private def without (m held : Nat) : Nat := m ^^^ (m &&& held)
+private def argBits (n : Nat) : Nat := (argRegList.take n).foldl (fun m r => m ||| (1 <<< r.idx.toNat)) 0
+private def allRegs : Nat := 0x3FE
+private def savedRegs : Nat := 0x3C0
+
+/-- Who is live with whom, as `Validate.checkAllocCert` sees it, with the registers and the costs of each value. -/
+private def interference (f : Func) (blocks : Array Block) (blkMap : Std.HashMap BlockId Block)
+    (weight : Std.HashMap BlockId Nat) (remat : Std.HashMap VReg UInt64) : Graph := Id.run do
+  let (liveIn, liveOut) := blockLiveness f blocks
+  let mut size := f.params.foldl max 0
   for blk in blocks do
-    let liveOutSet := vLiveOut.getD blk.id {}
-    if let some forbArr := forbidByBlock.get? blk.id then
-      for si in [0:blk.stmts.size] do
-        if stmtScratchesR5 locs blk.stmts[si]! then
-          if si < forbArr.size then
-            for v in forbArr[si]!.toList do
-              if isR5 v then out := v :: out
-    match blk.term with
-    | .brCmp _ l r _ _ _ _ =>
-      if locIsNonReg locs r then
-        if isR5 l then out := l :: out
-        for v in liveOutSet.toList do
-          if isR5 v then out := v :: out
-    | _ => pure ()
-    for (tgt, args) in termEdges blk.term do
-      if let some tb := blkMap.get? tgt then
-        if edgeUsesMemTmp locs tb.params args then
-          for v in liveOutSet.toList do
-            if isR5 v then out := v :: out
-          for p in tb.params do
-            if isR5 p then out := p :: out
-  return out
-
-/-- How many ban-and-rescan passes the per-interval `r5` exclusion may take before the global
-    no-`r5` scan becomes the only candidate. -/
-private def r5MaxExclusionPasses : Nat := 4
-
-/-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`.
-    Issue #46: `r5` is no longer dropped globally for a whole function whenever a spill or a
-    64-bit rematerialized constant occurs somewhere in it. Each pass instead scans with the full
-    caller-saved pool, collects the vregs sitting in `r5` at positions where the validator forbids
-    `r5` (exact mirror above), and rescans with exactly those intervals excluded from `r5`. The
-    global no-`r5` scan remains as the guaranteed floor, and the per-interval candidate is selected
-    only when it is no worse in both spill count and stack size. -/
-def allocateRegisters (f : Func) : AllocResult := Id.run do
-  let ordered := orderBlocksRPO f
-  let rematConsts := collectRematConsts f
-  let allIntervals := computeIntervals f ordered
-  -- Exclude rematerialized constants from register/spill allocation!
-  let intervals := allIntervals.filter (fun iv => !rematConsts.contains iv.vreg)
-  let addImmLocs (m : Std.HashMap VReg Loc) : Std.HashMap VReg Loc :=
-    rematConsts.fold (init := m) fun acc v val => acc.insert v (.imm val)
-  let callee := #[SBPF.Reg.r6, SBPF.Reg.r7, SBPF.Reg.r8, SBPF.Reg.r9]
-  let callerFull := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
-  let callerNoR5 := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
-  let mut blkMap : Std.HashMap BlockId Block := {}
-  for blk in ordered do blkMap := blkMap.insert blk.id blk
-  let vLiveOut := computeValidatorLiveOut f ordered
-  let mut forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg)) := {}
-  for blk in ordered do
-    forbidByBlock := forbidByBlock.insert blk.id (r5BlockForbid blk vLiveOut)
-  let mut banned : Std.HashSet VReg :=
-    r5StaticForbid ordered rematConsts vLiveOut forbidByBlock
-  let mut best? : Option (Std.HashMap VReg Loc × Nat × Nat) := none
-  for _pass in [0:r5MaxExclusionPasses] do
-    let scanIvs := intervals.map (fun iv => { iv with forbidR5 := banned.contains iv.vreg })
-    let (locs, stack, spills) := runLinearScan scanIvs callerFull callee f.stackAllocBytes
-    let locsF := addImmLocs locs
-    let conflicts := r5Conflicts ordered blkMap vLiveOut forbidByBlock locsF
-    if conflicts.isEmpty then
-      best? := some (locsF, stack, spills)
-      break
-    let mut grew := false
-    for v in conflicts do
-      if !banned.contains v then
-        banned := banned.insert v
-        grew := true
-    if !grew then break
-  -- Global no-`r5` fallback scan: no vreg is ever allocated `r5`, so every `r5` constraint of the
-  -- validator holds trivially. This is the pre-fix behaviour and the guaranteed floor.
-  let (locsG, stackG, spillsG) := runLinearScan intervals callerNoR5 callee f.stackAllocBytes
-  let locsGF := addImmLocs locsG
-  let (finalLocs, stackTotal, spills) :=
-    match best? with
-    | some (locsB, stackB, spillsB) =>
-      if spillsB < spillsG || (spillsB == spillsG && stackB ≤ stackG) then
-        (locsB, stackB, spillsB)
+    size := blk.params.foldl max size
+    for s in blk.stmts do size := s.defRegs.foldl max size
+  size := size + 1
+  let isNode (v : VReg) : Bool := !remat.contains v
+  let mut seen : Std.HashSet VReg := {}
+  let mut nodes : Array VReg := #[]
+  let mut clash : Clashes := { size, adj := Array.replicate size #[] }
+  let mut mask : Array Nat := Array.replicate size allRegs
+  let mut cost : Array Nat := Array.replicate size 0
+  let mut aff : Array (Array (VReg × Nat)) := Array.replicate size #[]
+  let mut pref : Array (Array (Nat × Nat)) := Array.replicate size #[]
+  for v in f.params do
+    if !seen.contains v then seen := seen.insert v; nodes := nodes.push v
+  for blk in blocks do
+    for v in blk.params do
+      if !seen.contains v then seen := seen.insert v; nodes := nodes.push v
+    for s in blk.stmts do
+      for v in s.defRegs do
+        if isNode v && !seen.contains v then seen := seen.insert v; nodes := nodes.push v
+  -- function parameters
+  for i in [0:f.params.size] do
+    let a := f.params[i]!
+    if i < 7 then pref := pref.modify a (·.push (argRegList.toArray[i]!.idx.toNat, 32))
+    cost := cost.modify a (· + 32)
+    for j in [i+1:f.params.size] do
+      clash := clash.add a f.params[j]!
+  for blk in blocks do
+    let w := weight.getD blk.id 1
+    -- block parameters
+    for a in blk.params do
+      for b in blk.params ++ (liveIn.getD blk.id {}).toArray do
+        if isNode b then clash := clash.add a b
+    -- edges
+    for (t, args) in termEdges blk.term do
+      if let some tb := blkMap.get? t then
+        let we := min w (weight.getD t 1)
+        for i in [0:min tb.params.size args.size] do
+          let p := tb.params[i]!
+          let a := args[i]!
+          cost := cost.modify p (· + we)
+          if isNode a && a != p then
+            cost := cost.modify a (· + we)
+            aff := (aff.modify a (·.push (p, we))).modify p (·.push (a, we))
+    for v in termDirectUses blk.term do
+      if isNode v then cost := cost.modify v (· + w)
+    -- statements, backwards
+    let mut live := liveOut.getD blk.id {}
+    for v in termDirectUses blk.term do live := live.insert v
+    for s in blk.stmts.reverse do
+      let defs := s.defRegs
+      for d in defs do
+        if isNode d then
+          cost := cost.modify d (· + w)
+          for b in live.toArray ++ defs.toArray do
+            if isNode b then clash := clash.add d b
+      if s.isCallLike then
+        let ok := without savedRegs (argBits s.callArgCount)
+        for u in live.toArray do
+          if !defs.contains u && isNode u then mask := mask.modify u (· &&& ok)
+      let used := s.usedRegs
+      if s.isCallLike then
+        for i in [0:min used.size 7] do
+          let a := used[i]!
+          if isNode a then
+            cost := cost.modify a (· + w / 2)
+            pref := pref.modify a (·.push (argRegList.toArray[i]!.idx.toNat, w))
       else
-        (locsGF, stackG, spillsG)
-    | none => (locsGF, stackG, spillsG)
-  { locs := finalLocs
-    orderedBlocks := ordered
-    totalStackBytes := stackTotal
-    spillCount := spills
-    usesScratch := funcUsesScratchR5 f finalLocs }
+        for u in used do
+          if isNode u then cost := cost.modify u (· + w)
+      if let .callTagWord _ w' _ _ := s then
+        if isNode w' then pref := pref.modify w' (·.push (1, w))
+      let link (aff : Array (Array (VReg × Nat))) (d l : VReg) :=
+        if isNode d && isNode l && d != l then (aff.modify d (·.push (l, w))).modify l (·.push (d, w)) else aff
+      match s with
+      | .mov d l | .neg64 d l | .binImm _ d l _ => aff := link aff d l
+      | .binOp op d l r =>
+        aff := link aff d l
+        if op.isCommutative then aff := link aff d r
+      | _ => pure ()
+      for d in defs do live := live.erase d
+      for u in used do live := live.insert u
+  return { size, nodes, adj := clash.adj, mask, cost, aff, pref }
+
+/-- The register of each value; 0 stands for the stack. -/
+private abbrev Colors := Array Nat
+
+private def popCount (m : Nat) : Nat := (List.range 10).foldl (fun n r => if m.testBit r then n + 1 else n) 0
+
+/-- What the copies of `v` save if it lies in register `c`. -/
+private def gainOf (g : Graph) (col : Colors) (v c : Nat) : Nat :=
+  (g.pref[v]!).foldl (init := (g.aff[v]!).foldl (init := 0) fun n (u, w) => if col[u]! == c then n + w else n)
+    fun n (r, w) => if r == c then n + w else n
+
+/-- What `v` saves in register `c`, against no register. -/
+private def worth (g : Graph) (col : Colors) (v c : Nat) : Nat := if c == 0 then 0 else g.cost[v]! + gainOf g col v c
+
+/-- Which registers the neighbours of `v` hold. -/
+private def heldBits (g : Graph) (col : Colors) (v : VReg) : Nat :=
+  (g.adj[v]!).foldl (init := 0) fun m u => m ||| (1 <<< col[u]!)
+
+private def regOrder : List Nat := [1, 2, 3, 4, 5, 9, 8, 7, 6]
+
+/-- The register of `m` that saves most. Between equals, one that a call would destroy. -/
+private def bestOf (g : Graph) (col : Colors) (v m : Nat) : Nat × Nat := Id.run do
+  let mut best := 0
+  let mut score := 0
+  for r in regOrder do
+    if m.testBit r then
+      let s := worth g col v r
+      if s > score then best := r; score := s
+  return (best, score)
+
+/-- Copies whose two ends may be one: joined if the result is still easy to colour (Briggs). `rep` leads to the node
+    that stands for `v`. -/
+private def coalesce (g : Graph) : Graph × Array VReg := Id.run do
+  let mut rep : Array VReg := (List.range g.size).toArray
+  let mut sets : Array (Std.HashSet VReg) := Array.replicate g.size {}
+  for v in g.nodes do sets := sets.set! v (Std.HashSet.ofArray g.adj[v]!)
+  let mut mask := g.mask
+  let mut cost := g.cost
+  let mut moves : Array (VReg × VReg × Nat) := #[]
+  for v in g.nodes do
+    for (u, w) in g.aff[v]! do if v < u then moves := moves.push (v, u, w)
+  moves := moves.qsort fun a b => a.2.2 > b.2.2 || (a.2.2 == b.2.2 && (a.1 < b.1 || (a.1 == b.1 && a.2.1 < b.2.1)))
+  for (v, u, _) in moves do
+    let mut a := v
+    while rep[a]! != a do a := rep[a]!
+    let mut b := u
+    while rep[b]! != b do b := rep[b]!
+    if a != b && !sets[a]!.contains b then
+      let m := mask[a]! &&& mask[b]!
+      if m != 0 then
+        let k := popCount m
+        let mut hard := 0
+        for n in sets[a]!.toArray do
+          if mask[n]! &&& m != 0 && sets[n]!.size ≥ popCount mask[n]! then hard := hard + 1
+        for n in sets[b]!.toArray do
+          if !sets[a]!.contains n && mask[n]! &&& m != 0 && sets[n]!.size ≥ popCount mask[n]! then hard := hard + 1
+        if hard < k then
+          let nb := sets[b]!.toArray
+          sets := sets.set! b {}
+          for n in nb do
+            sets := sets.modify n fun s => (s.erase b).insert a
+          sets := sets.modify a fun s => nb.foldl (·.insert ·) s
+          rep := rep.set! b a
+          mask := mask.set! a m
+          cost := cost.set! a (cost[a]! + cost[b]!)
+  let mut root := rep
+  let mut aff : Array (Array (VReg × Nat)) := Array.replicate g.size #[]
+  let mut pref : Array (Array (Nat × Nat)) := Array.replicate g.size #[]
+  for v in g.nodes do
+    let mut a := v
+    while rep[a]! != a do a := rep[a]!
+    root := root.set! v a
+  for v in g.nodes do
+    let a := root[v]!
+    pref := pref.modify a (· ++ g.pref[v]!)
+    for (u, w) in g.aff[v]! do if root[u]! != a then aff := aff.modify a (·.push (root[u]!, w))
+  let nodes := g.nodes.filter fun v => root[v]! == v
+  return ({ g with nodes, adj := sets.map (·.toArray), mask, cost, aff, pref }, root)
+
+/-- Take nodes off while they are easy to colour, else the one that costs least, then colour backwards. -/
+private def paint (g : Graph) : Colors := Id.run do
+  let mask := g.mask
+  let mut deg : Array Nat := Array.replicate g.size 0
+  let mut gone : Array Bool := Array.replicate g.size true
+  for v in g.nodes do gone := gone.set! v false
+  for v in g.nodes do
+    deg := deg.set! v ((g.adj[v]!).foldl (fun n u => if mask[u]! &&& mask[v]! != 0 then n + 1 else n) 0)
+  let mut order : Array VReg := #[]
+  let mut easy : Array VReg := #[]
+  for v in g.nodes do if deg[v]! < popCount mask[v]! then easy := easy.push v
+  let mut left := g.nodes.size
+  let mut rest := g.nodes
+  while left > 0 do
+    let mut v := 0
+    let mut found := false
+    while !easy.isEmpty && !found do
+      let u := easy.back!
+      easy := easy.pop
+      if !gone[u]! then v := u; found := true
+    if !found then
+      rest := rest.filter (fun u => !gone[u]!)
+      v := rest[0]!
+      for u in rest do
+        if g.cost[u]! * (deg[v]! + 1) * (deg[v]! + 1) < g.cost[v]! * (deg[u]! + 1) * (deg[u]! + 1) then v := u
+    gone := gone.set! v true
+    left := left - 1
+    order := order.push v
+    for u in g.adj[v]! do
+      if !gone[u]! && mask[u]! &&& mask[v]! != 0 then
+        let d := deg[u]! - 1
+        deg := deg.set! u d
+        if d < popCount mask[u]! then easy := easy.push u
+  let mut col : Colors := Array.replicate g.size 0
+  for v in order.reverse do
+    col := col.set! v (bestOf g col v (without mask[v]! (heldBits g col v))).1
+  return col
+
+/-- Colours, and for each node and register how many neighbours hold it (`held[10 * v + c]`). -/
+private structure Painted where
+  col : Colors
+  held : Array Nat
+
+private def Painted.set (g : Graph) (p : Painted) (v c : Nat) : Painted := Id.run do
+  let old := p.col[v]!
+  if old == c then return p
+  let mut held := p.held
+  for u in g.adj[v]! do
+    held := (held.modify (10 * u + old) (· - 1)).modify (10 * u + c) (· + 1)
+  return { col := p.col.set! v c, held }
+
+private def Painted.ofColors (g : Graph) (col : Colors) : Painted := Id.run do
+  let mut held : Array Nat := Array.replicate (10 * g.size) 0
+  for v in g.nodes do
+    for u in g.adj[v]! do held := held.modify (10 * u + col[v]!) (· + 1)
+  return { col, held }
+
+/-- The registers `v` may take without a neighbour in the way. -/
+private def Painted.free (g : Graph) (p : Painted) (v : VReg) : Nat := Id.run do
+  let m := g.mask[v]!
+  let mut out := 0
+  for c in regOrder do
+    if m.testBit c && p.held[10 * v + c]! == 0 then out := out ||| (1 <<< c)
+  return out
+
+/-- Give each node the register that saves most, where whoever holds it goes to his next best place. Every step saves
+    something, so this ends. -/
+private def improve (g : Graph) (start : Colors) (rounds : Nat) : Colors := Id.run do
+  let mut p := Painted.ofColors g start
+  let byCost := g.nodes.qsort fun a b => g.cost[a]! > g.cost[b]! || (g.cost[a]! == g.cost[b]! && a < b)
+  let mut changed := true
+  let mut round := 0
+  while changed && round < rounds do
+    changed := false
+    round := round + 1
+    for v in byCost do
+      let here := p.col[v]!
+      let now := worth g p.col v here
+      -- what the holders of each register lose if they move on
+      let mut mine : Array Nat := Array.replicate 10 0
+      let mut better := false
+      let mut busy := false
+      for c in regOrder do
+        if g.mask[v]!.testBit c && c != here then
+          let m := worth g p.col v c
+          if m > now then
+            mine := mine.set! c m
+            better := true
+            if p.held[10 * v + c]! != 0 then busy := true
+      if better then
+        let mut loss : Array Nat := Array.replicate 10 0
+        if busy then
+          for u in g.adj[v]! do
+            let c := p.col[u]!
+            if c != 0 && mine[c]! > now + loss[c]! then
+              let alt := (bestOf g p.col u (without (p.free g u) (1 <<< c))).2
+              loss := loss.modify c (· + (worth g p.col u c - alt))
+        let mut best := here
+        let mut score := now
+        for c in regOrder do
+          if mine[c]! > score + loss[c]! then best := c; score := mine[c]! - loss[c]!
+        if best != here then
+          if p.held[10 * v + best]! == 0 then
+            p := p.set g v best
+            changed := true
+          else
+            let holders := ((g.adj[v]!).filter fun u => p.col[u]! == best).qsort (fun a b => g.cost[a]! > g.cost[b]!)
+            let total (col : Colors) : Nat :=
+              holders.foldl (fun n u => n + worth g col u col[u]!) (worth g col v col[v]!)
+            let old := total p.col
+            for u in holders do p := p.set g u 0
+            p := p.set g v best
+            for u in holders do
+              p := p.set g u (bestOf g p.col u (p.free g u)).1
+            if total p.col > old then changed := true
+            else
+              for u in holders do p := p.set g u 0
+              p := p.set g v here
+              for u in holders do p := p.set g u best
+  return p.col
+
+/-- Slots for what lies on the stack. Copies between two of the same slot cost nothing. -/
+private def slots (g : Graph) (col : Colors) : Array Nat × Nat := Id.run do
+  let spilled := (g.nodes.filter (fun v => col[v]! == 0)).qsort
+    fun a b => g.cost[a]! > g.cost[b]! || (g.cost[a]! == g.cost[b]! && a < b)
+  let mut slot : Array Nat := Array.replicate g.size 0
+  let mut top := 0
+  for _round in [0:3] do
+    for v in spilled do
+      let mut taken : Std.HashSet Nat := {}
+      for u in g.adj[v]! do if slot[u]! != 0 then taken := taken.insert slot[u]!
+      let mut best := 0
+      let mut score := 0
+      for (u, _) in g.aff[v]! do
+        let s := slot[u]!
+        if s != 0 && !taken.contains s then
+          let n : Nat := (g.aff[v]!).foldl (fun (n : Nat) (u, w) => if slot[u]! == s then n + w else n) 0
+          if n > score then best := s; score := n
+      if best == 0 then
+        best := 1
+        while taken.contains best do best := best + 1
+      slot := slot.set! v best
+      top := max top best
+  -- close gaps
+  let mut used : Std.HashSet Nat := {}
+  for v in spilled do used := used.insert slot[v]!
+  let mut to : Array Nat := Array.replicate (top + 1) 0
+  let mut n := 0
+  for s in [1:top + 1] do
+    if used.contains s then n := n + 1; to := to.set! s n
+  return (slot.map (fun s => to.getD s 0), n)
+
+/-! ### The order of the blocks -/
+
+/-- How often each edge is taken: a branch stays in its loop 7 times out of 8, avoids errors, and is even otherwise. -/
+private def edgeFreqs (blocks : Array Block) (pos : Std.HashMap BlockId Nat) (weight : Std.HashMap BlockId Nat) :
+    Array (Array Nat) := Id.run do
+  -- per block, its successors by position, with their shares of 1024
+  let edges : Array (Array (Nat × Nat)) := blocks.map fun blk =>
+    let ss := blk.term.succs
+    let w := ss.map fun s => weight.getD s 1
+    let share (i : Nat) : Nat :=
+      if ss.size != 2 then 1024
+      else
+        let mine := w[i]!
+        let other := w[1 - i]!
+        if mine == other then 512
+        else if mine > other then (if other == 1 then 1016 else 896)
+        else if mine == 1 then 8 else 128
+    (Array.range ss.size).map fun i => (pos.getD ss[i]! 0, share i)
+  let mut freq : Array Nat := Array.replicate blocks.size 0
+  for _pass in [0:24] do
+    -- an edge back carries the last pass, an edge forward this one
+    let mut into := (Array.replicate blocks.size 0).set! 0 (1 <<< 24)
+    for i in [0:blocks.size] do
+      for (j, s) in edges[i]! do
+        if j ≤ i then into := into.modify j (· + freq[i]! * s / 1024)
+    for i in [0:blocks.size] do
+      freq := freq.set! i into[i]!
+      for (j, s) in edges[i]! do
+        if j > i then into := into.modify j (· + freq[i]! * s / 1024)
+  return (Array.range blocks.size).map fun i => (edges[i]!).map fun (_, s) => freq[i]! * s / 1024 + 1
+
+/-- Chain the blocks so that the jumps `CodeGen` can then leave out are the frequent ones. -/
+private def layout (blocks : Array Block) (blkMap : Std.HashMap BlockId Block) (weight : Std.HashMap BlockId Nat)
+    (locs : Std.HashMap VReg Loc) : Array Block := Id.run do
+  let at_ (v : VReg) : Loc := locs.getD v (.reg SBPF.Reg.r0)
+  let noop (t : BlockId) (args : Array VReg) : Bool := match blkMap.get? t with
+    | some tb => (List.zip tb.params.toList args.toList).all fun (p, a) => at_ p == at_ a
+    | none => true
+  let mut pos : Std.HashMap BlockId Nat := {}
+  for i in [0:blocks.size] do pos := pos.insert blocks[i]!.id i
+  let freq := edgeFreqs blocks pos weight
+  -- (saved, from, to), by position
+  let mut links : Array (Nat × Nat × Nat) := #[]
+  for i in [0:blocks.size] do
+    let blk := blocks[i]!
+    let w := freq[i]!
+    let mut opts : Array (Nat × BlockId) := #[]
+    match blk.term with
+    | .jmp t _ => opts := #[(w[0]!, t)]
+    | .br _ t ta e ea =>
+      if noop t ta && noop e ea then opts := #[(w[1]!, t), (w[1]!, e)] else opts := #[(w[1]!, e)]
+    | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
+      if noop t ta && noop e ea then opts := #[(w[1]!, t), (w[1]!, e)]
+      else if noop t ta then opts := #[(w[1]!, e)]
+      else if noop e ea then opts := #[(w[0]!, t)]
+      else opts := #[(w[1]!, e)]
+    | _ => pure ()
+    for (s, t) in opts do
+      let j := pos.getD t 0
+      if j != 0 && j != i then links := links.push (s, i, j)
+  -- the most frequent first; between equals, those that already follow each other
+  let far (i j : Nat) : Nat := if j == i + 1 then 0 else 1
+  links := links.qsort fun (s, i, j) (s', i', j') =>
+    s > s' || (s == s' && (far i j < far i' j' || (far i j == far i' j' && (i < i' || (i == i' && j < j')))))
+  let mut next : Array (Option Nat) := Array.replicate blocks.size none
+  let mut hasPrev : Array Bool := Array.replicate blocks.size false
+  let mut last : Array Nat := (List.range blocks.size).toArray -- of a chain's first block: its last one
+  let mut first : Array Nat := last -- and the other way round
+  for (_, i, j) in links do
+    if (next[i]!).isNone && !hasPrev[j]! && first[i]! != j then
+      next := next.set! i (some j)
+      hasPrev := hasPrev.set! j true
+      let a := first[i]!
+      let z := last[j]!
+      last := last.set! a z
+      first := first.set! z a
+  let mut out : Array Block := #[]
+  for i in [0:blocks.size] do
+    if !hasPrev[i]! then
+      let mut at' := some i
+      while at'.isSome do
+        out := out.push blocks[at'.get!]!
+        at' := next[at'.get!]!
+  return out
+
+/-- Allocate registers, and stack slots for what does not fit, for `f`. `r5` is `CodeGen`'s second scratch register:
+    if the first result makes `CodeGen` use it, no value goes there. -/
+def allocateRegisters (f : Func) : AllocResult := Id.run do
+  let blocks := orderBlocksRPO f
+  let mut blkMap : Std.HashMap BlockId Block := {}
+  for b in blocks do blkMap := blkMap.insert b.id b
+  let remat := collectRematConsts f
+  let weight := blockWeights blocks blkMap remat
+  let g := interference f blocks blkMap weight remat
+  let base := ((f.stackAllocBytes + 7) / 8) * 8
+  let place (g : Graph) : Std.HashMap VReg Loc × Nat × Nat := Id.run do
+    let (h, root) := coalesce g
+    let small := improve h (paint h) 6
+    let mut start : Colors := Array.replicate g.size 0
+    for v in g.nodes do start := start.set! v small[root[v]!]!
+    let col := improve g start 12
+    let (slot, n) := slots g col
+    let mut locs : Std.HashMap VReg Loc := {}
+    let mut spills := 0
+    for v in g.nodes do
+      if col[v]! != 0 then locs := locs.insert v (.reg ⟨col[v]!.toUInt8⟩)
+      else
+        locs := locs.insert v (.stack (Int16.ofInt (-(base + 8 * slot[v]! : Nat))))
+        spills := spills + 1
+    return (remat.fold (fun m v c => m.insert v (.imm c)) locs, base + 8 * n, spills)
+  let mut (locs, totalStackBytes, spillCount) := place g
+  let usesScratch := funcUsesScratchR5 f locs
+  if usesScratch then
+    (locs, totalStackBytes, spillCount) := place { g with mask := g.mask.map (· &&& 0x3DE) }
+  return { locs, orderedBlocks := layout blocks blkMap weight locs, totalStackBytes, spillCount, usesScratch }
 
 end LeanSVM.Compiler
