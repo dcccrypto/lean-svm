@@ -1,0 +1,36 @@
+name: suite-colouring
+on:
+  push:
+    branches: ["ci/colouring-1226"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: python3 -B scripts/check_reach.py && python3 -B scripts/check_docs.py && python3 -B scripts/check_tactics.py
+      - run: time lake build
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: .lake, key: "colouring-${{ github.sha }}" }
+  checks:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: build-and-test, run: "./scripts/build-and-test.sh" }
+          - { name: kernel-proof, run: "./scripts/check-certify-kernel.sh" }
+          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "colouring-${{ github.sha }}", fail-on-cache-miss: true }
+      - run: ${{ matrix.run }}
