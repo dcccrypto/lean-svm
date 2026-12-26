@@ -1,0 +1,19 @@
+name: build-and-test
+on:
+  push:
+    branches: ["ci/suite263-1226", "ci/suite268-1226"]
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "suite-${{ github.sha }}", restore-keys: "suite-" }
+      - name: Solana platform-tools v1.58
+        run: |
+          D=$HOME/.cache/solana/v1.58/platform-tools; mkdir -p $D
+          curl -sSfL https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2 | tar -xj -C $D
+          $D/rust/bin/rustc --version
+      - run: ./scripts/build-and-test.sh
