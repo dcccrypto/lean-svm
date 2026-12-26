@@ -1067,7 +1067,6 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
       | [.var x, .var y] =>
         let (tx, px) ← int bits env x
         let (ty, py) ← int bits env y
-        if bits < 64 && (name == "div" || name == "mod") then fail s!"no rule for {fn}"
         let rule := s!"{binaryRule bits name} {px} {py}"
         if let some op := comparisons.lookup name then
           stepNamed parent path env v (.cond s!"{tx} {op} {ty}") rule b
