@@ -11,8 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "colouring-${{ github.sha }}", restore-keys: "colouring-" }
       - run: python3 -B scripts/check_reach.py && python3 -B scripts/check_docs.py && python3 -B scripts/check_tactics.py
-      - run: time lake build
+      - run: time lake build || LEAN_NUM_THREADS=2 lake build
       - uses: actions/cache/save@v4
         if: always()
         with: { path: .lake, key: "colouring-${{ github.sha }}" }
