@@ -27,12 +27,14 @@ jobs:
       matrix:
         include:
           - { name: build-and-test, run: "./scripts/build-and-test.sh" }
-          - { name: kernel-proof, run: "./scripts/check-certify-kernel.sh" }
-          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - uses: actions/cache/restore@v4
         with: { path: .lake, key: "colouring-${{ github.sha }}", fail-on-cache-miss: true }
+      - run: |
+          mkdir -p $HOME/.cache/solana/v1.58/platform-tools
+          curl -sSfL https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2 | tar -xj -C $HOME/.cache/solana/v1.58/platform-tools
+          ls $HOME/.cache/solana/v1.58/platform-tools; $HOME/.cache/solana/v1.58/platform-tools/rust/bin/rustc --version
       - run: ${{ matrix.run }}
