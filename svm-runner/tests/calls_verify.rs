@@ -212,6 +212,7 @@ fn called_program_cases() {
     let ro_restore = build("Examples.CallsVerify", "roRestore");
     let probe = build("Examples.CallsVerify", "infoProbe");
     let in_data = build("Examples.CallsVerify", "infoInData");
+    let on_stack = build("Examples.CallsVerify", "infoOnStack");
     let noop = build("Examples.CallsVerify", "noop");
 
     for (name, target) in [("forward_writable_clock", CLOCK), ("forward_writable_plain_control", key(7))] {
@@ -260,7 +261,8 @@ fn called_program_cases() {
         ("info_in_account_data", key(7), 2),
     ] {
         let (mut svm, payer) = new_svm();
-        svm.add_program(PROG, if mode == 2 { &in_data } else { &probe }).unwrap();
+        let elf = if mode == 2 { &in_data } else if name == "info_on_stack_control" { &on_stack } else { &probe };
+        svm.add_program(PROG, elf).unwrap();
         svm.add_program(NOOP, &noop).unwrap();
         if x != NOOP {
             put(&mut svm, x, Address::new_from_array([0; 32]), 1_000_000, vec![]);

@@ -72,15 +72,23 @@ def infoProbe (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
 
+/-- A call with no metas and one info, for `x`, that lies on the stack. -/
+def infoOnStack (input : Ptr) : SolanaM Unit := do
+  let (prog, x, _, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 160
+  let infos := buf + 72
+  CPI.writeAccountInfo infos x
+  CPI.writeInstruction buf (AccountView.keyPtr prog) 0 0 (buf + 56) 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
 /-- The same call with its info in the data of `store`. -/
 def infoInData (input : Ptr) : SolanaM Unit := do
   let (prog, x, store, _, _) ← Input.parse3 input
-  let buf ← stackAlloc 160
-  let metas := buf + 40
+  let buf ← stackAlloc 64
   let infos := AccountView.dataPtr store
-  meta_ metas x 0 0
   CPI.writeAccountInfo infos x
-  CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 (buf + 56) 0
+  CPI.writeInstruction buf (AccountView.keyPtr prog) 0 0 (buf + 56) 0
   let rc ← sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
 

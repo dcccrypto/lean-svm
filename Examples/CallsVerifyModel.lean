@@ -94,9 +94,10 @@ def main : IO Unit := do
       cpiHandler := noopH }
   show_ "readonly_write_restore" (roTx 1) roRestore
   show_ "readonly_no_write_control" (roTx 0) roRestore
-  let exe : HarnessAcc := { key := k 10, executable := true, lamports := 1000000, data := bytesOfList [1,2,3] }
-  let store : HarnessAcc := { key := k 11, owner := progA, lamports := 10000000,
-    data := bytesOfList (List.replicate 64 0), isWritable := true }
+  let exe : HarnessAcc :=
+    { key := k 10, executable := true, lamports := 1000000, data := bytesOfList [1,2,3] }
+  let store : HarnessAcc :=
+    { key := k 11, owner := progA, lamports := 10000000, data := bytesOfList (List.replicate 64 0), isWritable := true }
   let probe (x : HarnessAcc) (m : UInt8) : HarnessTx :=
     { programId := progA
       accounts := [noopAcc, x, store]
@@ -105,5 +106,5 @@ def main : IO Unit := do
   show_ "exec_info_true_len_control" (probe exe 0) infoProbe
   show_ "exec_info_oversized_len" (probe exe 1) infoProbe
   show_ "plain_info_oversized_len_control" (probe plain 1) infoProbe
-  show_ "info_on_stack_control" (probe plain 0) infoProbe
+  show_ "info_on_stack_control" (probe plain 0) infoOnStack
   show_ "info_in_account_data" (probe plain 2) infoInData
