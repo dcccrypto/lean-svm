@@ -55,27 +55,33 @@ def roRestore (input : Ptr) : SolanaM Unit := do
   SolanaM.require (rc == 0) rc
   storeU8 (AccountView.dataPtr ro) 0 0
 
-/-- Accounts `[callee, x, store]`; one read-only meta and one info, both for `x`. Data `[mode]`:
-0 = info on the stack, 1 = the same with `data_len + 10241`, 2 = info in the data of `store`. -/
+/-- Accounts `[callee, x, store]`; one read-only meta and one info on the stack, both for `x`. Data `[mode]`:
+1 = the info says `data_len + 10241`. -/
 def infoProbe (input : Ptr) : SolanaM Unit := do
-  let (prog, x, store, ix, _) ← Input.parse3 input
+  let (prog, x, _, ix, _) ← Input.parse3 input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let mode ← loadU8 ix.ptr 0
+  let extra : UInt64 := if mode == 1 then 10241 else 0
   let buf ← stackAlloc 160
   let metas := buf + 40
-  let data := buf + 56
+  let infos := buf + 72
   meta_ metas x 0 0
-  CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 data 0
-  if mode == 2 then do
-    let infos := AccountView.dataPtr store
-    CPI.writeAccountInfo infos x
-    let rc ← sysInvokeSignedC buf infos 1 0 0
-    SolanaM.require (rc == 0) rc
-  else do
-    let infos := buf + 72
-    CPI.writeAccountInfo infos x
-    if mode == 1 then storeU64 infos 16 ((← AccountView.dataLen x) + 10241)
-    let rc ← sysInvokeSignedC buf infos 1 0 0
-    SolanaM.require (rc == 0) rc
+  CPI.writeAccountInfo infos x
+  storeU64 infos 16 ((← AccountView.dataLen x) + extra)
+  CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 (buf + 56) 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- The same call with its info in the data of `store`. -/
+def infoInData (input : Ptr) : SolanaM Unit := do
+  let (prog, x, store, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 160
+  let metas := buf + 40
+  let infos := AccountView.dataPtr store
+  meta_ metas x 0 0
+  CPI.writeAccountInfo infos x
+  CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 (buf + 56) 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
 
 end Examples.CallsVerify

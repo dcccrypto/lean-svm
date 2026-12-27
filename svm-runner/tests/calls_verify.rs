@@ -44,6 +44,9 @@ fn new_svm() -> (LiteSVM, Keypair) {
     let threshold = &mut rent.exemption_threshold;
     *threshold = 1.0f64.to_le_bytes();
     svm.set_sysvar(&rent);
+    if let Ok(path) = std::env::var("TOKEN_SO") {
+        svm.add_program(TOKEN, &std::fs::read(path).unwrap()).unwrap();
+    }
     let payer = Keypair::new();
     svm.airdrop(&payer.pubkey(), 10_000_000_000).unwrap();
     (svm, payer)
@@ -208,6 +211,7 @@ fn called_program_cases() {
     let relay = build("Examples.CallsVerify", "relay");
     let ro_restore = build("Examples.CallsVerify", "roRestore");
     let probe = build("Examples.CallsVerify", "infoProbe");
+    let in_data = build("Examples.CallsVerify", "infoInData");
     let noop = build("Examples.CallsVerify", "noop");
 
     for (name, target) in [("forward_writable_clock", CLOCK), ("forward_writable_plain_control", key(7))] {
@@ -256,7 +260,7 @@ fn called_program_cases() {
         ("info_in_account_data", key(7), 2),
     ] {
         let (mut svm, payer) = new_svm();
-        svm.add_program(PROG, &probe).unwrap();
+        svm.add_program(PROG, if mode == 2 { &in_data } else { &probe }).unwrap();
         svm.add_program(NOOP, &noop).unwrap();
         if x != NOOP {
             put(&mut svm, x, Address::new_from_array([0; 32]), 1_000_000, vec![]);

@@ -26,6 +26,28 @@ jobs:
           lake build lean-svm Examples.CallsVerify Examples.BurnTally Examples.ModelGaps LeanSVM.Verify.Harness LeanSVM.Verify.TokenRule LeanSVM.Verify.EndAccepted 2>&1 | tail -30
       - name: Solana side
         run: cargo test --manifest-path svm-runner/Cargo.toml --test calls_verify -- --nocapture --test-threads=1
+      - name: Token cases again, on the token program that mainnet runs today
+        if: always()
+        run: |
+          python3 -I - <<'PY'
+          import base64, hashlib, json, urllib.request
+          def account(key):
+              body = {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [key, {"encoding": "base64"}]}
+              req = urllib.request.Request("https://api.mainnet-beta.solana.com", json.dumps(body).encode(),
+                  {"content-type": "application/json", "user-agent": "client"})
+              return base64.b64decode(json.load(urllib.request.urlopen(req))["result"]["value"]["data"][0])
+          def b58(b):
+              a = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+              n, s = int.from_bytes(b, "big"), ""
+              while n:
+                  n, r = divmod(n, 58)
+                  s = a[r] + s
+              return "1" * (len(b) - len(b.lstrip(b"\0"))) + s
+          elf = account(b58(account("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")[4:36]))[45:]
+          open("/tmp/mainnet_token.so", "wb").write(elf)
+          print("mainnet token program:", len(elf), hashlib.sha256(elf).hexdigest())
+          PY
+          TOKEN_SO=/tmp/mainnet_token.so cargo test --manifest-path svm-runner/Cargo.toml --test calls_verify -- --nocapture --test-threads=1 token_calls burn_tally
       - name: Model side (and the theorem about BurnTally)
         if: always()
         run: lake env lean --run Examples/CallsVerifyModel.lean

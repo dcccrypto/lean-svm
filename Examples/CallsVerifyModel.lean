@@ -79,22 +79,31 @@ def main : IO Unit := do
   let noopAcc : HarnessAcc := { key := noopId, executable := true }
   let clock : HarnessAcc := { key := k 12, lamports := 1000000, isWritable := true }  -- the model has no reserved keys: any key
   let plain : HarnessAcc := { key := k 7, lamports := 1000000, isWritable := true }
-  let clockTx (a : HarnessAcc) : HarnessTx := { programId := progA, accounts := [noopAcc, a, dst, auth],
-    ixData := relayData 1 [0,1,0, 0,0,0, 0,0,0] [0], cpiHandler := noopH }
+  let clockTx (a : HarnessAcc) : HarnessTx :=
+    { programId := progA
+      accounts := [noopAcc, a, dst, auth]
+      ixData := relayData 1 [0,1,0, 0,0,0, 0,0,0] [0]
+      cpiHandler := noopH }
   show_ "forward_writable_clock" (clockTx clock) relay
   show_ "forward_writable_plain_control" (clockTx plain) relay
   let ro : HarnessAcc := { key := k 7, lamports := 1000000, data := bytesOfList [0] }
-  let roTx (b : UInt8) : HarnessTx := { programId := progA, accounts := [noopAcc, ro],
-    ixData := bytesOfList [b], cpiHandler := noopH }
+  let roTx (b : UInt8) : HarnessTx :=
+    { programId := progA
+      accounts := [noopAcc, ro]
+      ixData := bytesOfList [b]
+      cpiHandler := noopH }
   show_ "readonly_write_restore" (roTx 1) roRestore
   show_ "readonly_no_write_control" (roTx 0) roRestore
   let exe : HarnessAcc := { key := k 10, executable := true, lamports := 1000000, data := bytesOfList [1,2,3] }
   let store : HarnessAcc := { key := k 11, owner := progA, lamports := 10000000,
     data := bytesOfList (List.replicate 64 0), isWritable := true }
-  let probe (x : HarnessAcc) (m : UInt8) : HarnessTx := { programId := progA, accounts := [noopAcc, x, store],
-    ixData := bytesOfList [m], cpiHandler := noopH }
+  let probe (x : HarnessAcc) (m : UInt8) : HarnessTx :=
+    { programId := progA
+      accounts := [noopAcc, x, store]
+      ixData := bytesOfList [m]
+      cpiHandler := noopH }
   show_ "exec_info_true_len_control" (probe exe 0) infoProbe
   show_ "exec_info_oversized_len" (probe exe 1) infoProbe
   show_ "plain_info_oversized_len_control" (probe plain 1) infoProbe
   show_ "info_on_stack_control" (probe plain 0) infoProbe
-  show_ "info_in_account_data" (probe plain 2) infoProbe
+  show_ "info_in_account_data" (probe plain 2) infoInData
