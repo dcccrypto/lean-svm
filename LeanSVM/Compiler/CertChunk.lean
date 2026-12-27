@@ -54,6 +54,55 @@ theorem all_of_split {α : Type} {p : α → Bool} {l a b : List α} (h : l = a 
     (ha : a.all p = true) (hb : b.all p = true) : l.all p = true :=
   h ▸ all_append_true ha hb
 
+open LowerABIEndToEnd LowerStackCell LowerRegFacts LowerNarrowMask in
+/-- `checkCellNodeWith` for a node of the function `label?`, against the facts of that function alone. -/
+def checkCellNodeIn (label? : Option String) (tbl : ABITables) (rf : RegFactsCert) (nf : NarrowFactsCert)
+    (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  decide (n.irLoc.helperLabel? = label?) && checkCellNodeWith tbl rf nf ctx n
+
+open LowerABIEndToEnd LowerStackCell LowerRegFacts LowerNarrowMask in
+/-- The facts of the whole program are looked up entry by entry, and the kernel compares the function's name at
+    each function that has a block of the same number. A node's check only reads those of its own function. -/
+theorem all_checkCellNode_of_function {label? : Option String} {tbl : ABITables} {rf loc : RegFactsCert}
+    {nf nloc : NarrowFactsCert} {ctx : LowerCtx} {f : Func} {nodes : List LowerNode}
+    (hf : (IRLoc.mk label? 0 0).func? ctx.target = some f)
+    (hr : ∀ bid, entryFacts rf f bid = entryFacts loc f bid)
+    (hn : ∀ bid, entryNarrowFacts nf f bid = entryNarrowFacts nloc f bid)
+    (he : (nloc.isEmpty || !nf.isEmpty) = true)
+    (h : nodes.all (checkCellNodeIn label? tbl loc nloc ctx) = true) :
+    nodes.all (checkCellNodeWith tbl rf nf ctx) = true := by
+  rw [List.all_eq_true] at h ⊢
+  intro n hmem
+  obtain ⟨hl, hc⟩ := Bool.and_eq_true_iff.mp (h n hmem)
+  have hfunc : n.irLoc.func? ctx.target = some f := by
+    rw [← hf]
+    simp only [IRLoc.func?, of_decide_eq_true hl]
+  have regs : atLoc ctx.target rf n.irLoc = atLoc ctx.target loc n.irLoc := by
+    simp only [atLoc, hfunc, hr]
+  have narrow : regFactsAtLocNarrow ctx.target nf n.irLoc = regFactsAtLocNarrow ctx.target nloc n.irLoc := by
+    simp only [regFactsAtLocNarrow, atLocNarrow, hfunc, hn]
+  have cells : checkCellNodeWith tbl rf nloc ctx n = checkCellNodeWith tbl loc nloc ctx n := by
+    simp only [checkCellNodeWith, checkCellNodeOf, checkAllocCell, checkABICoreFactsCertWithTbl,
+      LowerValue.checkReuseCert, ScalarLift.checkFactsCert, ScalarLift.checkFactsWithCert,
+      LowerWidenZeroStep.checkWidenZeroStepCert, regs]
+  have wider : checkNarrowNodeCert nloc ctx n = true → checkNarrowNodeCert nf ctx n = true := by
+    intro hw
+    unfold checkNarrowNodeCert at hw ⊢
+    split at hw
+    · cases hw
+    · rename_i he'
+      have he'' : nf.isEmpty = false := by simpa [he'] using he
+      simpa only [he'', Bool.false_eq_true, ↓reduceIte, narrow] using hw
+  rw [← cells] at hc
+  revert hc
+  simp only [checkCellNodeWith, checkCellNodeOf, checkABICoreFactsCertWithTbl, Bool.or_eq_true, Bool.and_eq_true]
+  intro hc
+  rcases hc with hc | ⟨hs, (hc | hc) | hc⟩
+  · exact .inl hc
+  · exact .inr ⟨hs, .inl (.inl hc)⟩
+  · exact .inr ⟨hs, .inl (.inr (wider hc))⟩
+  · exact .inr ⟨hs, .inr hc⟩
+
 /-- A predicate that holds on every node holds on the nodes of each function. -/
 theorem funcNodes_all {cert : LowerCert} {p : LowerNode → Bool} {label? : Option String}
     (h : cert.nodes.toList.all p = true) : (funcNodes cert label?).all p = true := by
