@@ -1,0 +1,44 @@
+name: suite-1227
+on:
+  push:
+    branches: ["ci/suite-1227-*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "s1227-${{ github.ref_name }}-${{ github.sha }}", restore-keys: "s1227-${{ github.ref_name }}-" }
+      - run: python3 -B scripts/check_reach.py && python3 -B scripts/check_docs.py && python3 -B scripts/check_tactics.py
+      - run: sudo fallocate -l 12G /swap2 && sudo chmod 600 /swap2 && sudo mkswap /swap2 >/dev/null && sudo swapon /swap2; free -g
+      - run: time lake build || LEAN_NUM_THREADS=2 lake build
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: .lake, key: "s1227-${{ github.ref_name }}-${{ github.sha }}" }
+  checks:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: build-and-test, run: "./scripts/build-and-test.sh" }
+          - { name: kernel-proof, run: "./scripts/check-certify-kernel.sh" }
+          - { name: certify-examples, run: "lake build Examples.CompilerRegression Examples.Counter && ./scripts/check-certify-examples.sh" }
+          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with: { path: .lake, key: "s1227-${{ github.ref_name }}-${{ github.sha }}", fail-on-cache-miss: true }
+      - if: matrix.name == 'build-and-test'
+        run: |
+          mkdir -p $HOME/.cache/solana/v1.58/platform-tools
+          curl -sSfL https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2 | tar -xj -C $HOME/.cache/solana/v1.58/platform-tools
+      - run: ${{ matrix.run }}
