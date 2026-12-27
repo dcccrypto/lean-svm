@@ -3,7 +3,7 @@
 
   `findLabelPc` walks the label table and compares strings, which for a large program costs the kernel more than
   the rest of encoding. Here the labels go into a tree once, by the number of their name, and a certificate
-  looks each target up there. `findLabelPc_of_tree` says that the tree answers as the table does.
+  looks each target up there. `lookup_ofLabels` says that the tree answers as the table does.
 -/
 import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.SBPF.UniqueLabels
@@ -52,11 +52,17 @@ def build : List (Nat × Nat × Nat) → LabelTree → LabelTree
   | e :: es, t => insertThen e.1 e.2.1 e.2.2 t (build es)
 
 /-- The entry of a label. -/
-def entry (p : List Char × Nat) : Nat × Nat × Nat := (mix (nameCode p.1), nameCode p.1, p.2)
+def entry (p : String × Nat) : Nat × Nat × Nat := (mix (nameCode p.1), nameCode p.1, p.2)
+
+/-- The tree of a label table. -/
+def ofLabels (table : List (String × Nat)) : LabelTree := build (table.map entry) .leaf
+
+/-- The place of a label. -/
+def lookup (t : LabelTree) (name : String) : Option Nat := t.get (mix (nameCode name)) (nameCode name)
 
 /-- `findLabelPc`, from the tree. -/
 def find (t : LabelTree) (name : String) : Except String Nat :=
-  match t.get (mix (nameCode name.toList)) (nameCode name.toList) with
+  match t.lookup name with
   | some pc => .ok pc
   | none => .error s!"undefined sBPF label: {name}"
 
@@ -118,43 +124,69 @@ private theorem get_build (k : Nat) :
     · simp [hk]
     · simp [hk]
 
-/-- The tree built from the numbers of the labels' names answers as the table does. A name may occur twice:
-    `findLabelPc` takes the first entry, and so does the tree, since `insert` leaves a name that is there. The names
-    are written as lists of characters: the kernel takes `String.ofList` in its stride and `String.toList` very slowly. -/
-theorem findLabelPc_of_tree (table : List (String × Nat)) (names : List (List Char × Nat))
-    (t : LabelTree)
-    (written : sameList table (names.map fun p => (String.ofList p.1, p.2)) = true)
-    (built : build (names.map entry) .leaf = t) :
-    ∀ name pc, find t name = .ok pc → findLabelPc table name = .ok pc := by
-  intro name pc h
-  have htable := eq_of_sameList _ _ written
-  subst built htable
-  have mixed : ∀ e ∈ names.map entry, e.1 = mix e.2.1 := by
+/-- The tree of a table answers as the table does. A name may occur twice: a search of the table takes the first
+    entry, and so does the tree, since `insert` leaves a name that is there. -/
+theorem lookup_ofLabels (table : List (String × Nat)) (name : String) :
+    (ofLabels table).lookup name = (table.find? fun p => p.1 == name).map (·.2) := by
+  have mixed : ∀ e ∈ table.map entry, e.1 = mix e.2.1 := by
     intro e he
     obtain ⟨p, _, rfl⟩ := List.mem_map.mp he
     rfl
-  have found : ((names.map entry).find? fun e => nameCode name.toList = e.2.1).map (·.2.2)
-      = ((names.map fun p => (String.ofList p.1, p.2)).find? fun p => p.1 == name).map (·.2) := by
-    rw [List.find?_map, List.find?_map, Option.map_map, Option.map_map]
-    have same : ((fun e : Nat × Nat × Nat => decide (nameCode name.toList = e.2.1)) ∘ entry)
-        = ((fun p : String × Nat => p.1 == name) ∘ fun p : List Char × Nat => (String.ofList p.1, p.2)) := by
-      funext p
-      simp only [Function.comp_apply, entry]
-      have both : nameCode name.toList = nameCode p.1 ↔ String.ofList p.1 = name := by
-        constructor
-        · intro e
-          rw [← nameCode_injective _ _ e, String.ofList_toList]
-        · intro e
-          rw [← e, String.toList_ofList]
-      exact Bool.eq_iff_iff.mpr (decide_eq_true_iff.trans (both.trans beq_iff_eq.symm))
-    rw [same]
-    rfl
-  simp only [find, get_build _ _ _ mixed, get, Option.none_or, found] at h
+  have same : ((fun e : Nat × Nat × Nat => decide (nameCode name = e.2.1)) ∘ entry)
+      = fun p : String × Nat => p.1 == name := by
+    funext p
+    simp only [Function.comp_apply, entry]
+    have both : nameCode name = nameCode p.1 ↔ p.1 = name :=
+      ⟨fun e => (nameCode_injective e).symm, fun e => by rw [e]⟩
+    exact Bool.eq_iff_iff.mpr (decide_eq_true_iff.trans (both.trans beq_iff_eq.symm))
+  rw [lookup, ofLabels, get_build _ _ _ mixed, get, Option.none_or, List.find?_map, Option.map_map, same]
+  rfl
+
+theorem findLabelPc_of_tree (table : List (String × Nat)) (t : LabelTree) (built : ofLabels table = t) :
+    ∀ name pc, find t name = .ok pc → findLabelPc table name = .ok pc := by
+  intro name pc h
+  subst built
+  simp only [find, lookup_ofLabels] at h
   unfold findLabelPc
   revert h
-  cases (names.map fun p => (String.ofList p.1, p.2)).find? fun p => p.1 == name with
+  cases table.find? fun p => p.1 == name with
   | none => intro h; cases h
   | some p => exact id
+
+/-- No number of the list is in the tree or occurs twice in the list. -/
+def allNew : List Nat → LabelTree → Bool
+  | [], _ => true
+  | k :: ks, t =>
+    match t.get (mix k) k with
+    | some _ => false
+    | none => insertThen (mix k) k 0 t (allNew ks)
+
+private theorem nodup_of_allNew : ∀ (ks : List Nat) (t : LabelTree), allNew ks t = true →
+    ks.Nodup ∧ ∀ k ∈ ks, t.get (mix k) k = none
+  | [], _, _ => ⟨List.nodup_nil, fun _ h => nomatch h⟩
+  | k :: ks, t, h => by
+    simp only [allNew] at h
+    split at h
+    · cases h
+    · rename_i missing
+      rw [insertThen_eq] at h
+      obtain ⟨distinct, new⟩ := nodup_of_allNew ks _ h
+      have apart : ∀ other ∈ ks, ¬ other = k ∧ t.get (mix other) other = none := by
+        intro other hmem
+        have hnew := new other hmem
+        rw [get_insert _ _ _ _ _ (fun e => by rw [e]), Option.or_eq_none_iff] at hnew
+        refine ⟨fun e => ?_, hnew.1⟩
+        rw [if_pos e] at hnew
+        cases hnew.2
+      refine ⟨List.nodup_cons.mpr ⟨fun hmem => (apart k hmem).1 rfl, distinct⟩, fun other hmem => ?_⟩
+      rcases List.mem_cons.mp hmem with rfl | hmem
+      · exact missing
+      · exact (apart other hmem).2
+
+theorem uniqueLabels_of_allNew (names : List String) (h : allNew (names.map nameCode) .leaf = true) :
+    AssembleBridge.uniqueLabels names = true := by
+  apply AssembleBridge.uniqueLabels_of_nodup
+  exact (nodup_of_allNew _ _ h).1.of_map _ fun a b hab he => hab (by rw [he])
 
 end LabelTree
 
@@ -195,6 +227,57 @@ theorem encodeList_of_encodeListAt (look : String → Except String Nat) (lp : L
           encodeList_of_encodeListAt look lp agrees roBase roSize rest _ _ hrest]
         exact h
 
+/-- `callOffsetsFitInt32` with the lookup of a call's target as an argument. -/
+def callOffsetsFitAt (look : String → Except String Nat) : List Insn → Nat → Bool
+  | [], _ => true
+  | insn :: rest, pc =>
+    (match insn with
+      | .callLocal tgt =>
+        match look tgt with
+        | .error _ => false
+        | .ok tPc =>
+          let d : Int := (tPc : Int) - ((pc + 1 : Nat) : Int)
+          decide (-2147483648 ≤ d) && decide (d ≤ 2147483647)
+      | _ => true) && callOffsetsFitAt look rest (pc + insn.slotCount)
+
+/-- What fits with a lookup that agrees with the table fits with the table. -/
+theorem callOffsetsFit_of_callOffsetsFitAt (look : String → Except String Nat) (lp : List (String × Nat))
+    (agrees : ∀ name pc, look name = .ok pc → findLabelPc lp name = .ok pc) :
+    ∀ (insns : List Insn) (pc : Nat), callOffsetsFitAt look insns pc = true →
+      AssembleBridge.callOffsetsFitInt32 lp insns pc = true
+  | [], _, _ => rfl
+  | insn :: rest, pc, h => by
+    simp only [callOffsetsFitAt, Bool.and_eq_true] at h
+    simp only [AssembleBridge.callOffsetsFitInt32, Bool.and_eq_true]
+    refine ⟨?_, callOffsetsFit_of_callOffsetsFitAt look lp agrees rest _ h.2⟩
+    have hInsn := h.1
+    cases insn with
+    | callLocal tgt =>
+      simp only at hInsn
+      split at hInsn
+      · cases hInsn
+      · rename_i tPc hLook
+        have hTable := agrees _ _ hLook
+        unfold findLabelPc at hTable
+        split at hTable
+        · rename_i nm t hFind
+          cases hTable
+          simp only [AssembleBridge.callOffsetOk, hFind, Option.elim_some]
+          exact hInsn
+        · cases hTable
+    | _ => rfl
+
+/-- The same for the labels of the instructions themselves, as `checkAsmBridge` asks for it. -/
+theorem callOffsetsFit_of_collected (look : String → Except String Nat) (insns : List Insn)
+    (lp : List (String × Nat)) (endPc : Nat) (collected : collectLabelsFrom insns [] 0 = (lp, endPc))
+    (agrees : ∀ name pc, look name = .ok pc → findLabelPc lp name = .ok pc)
+    (fits : callOffsetsFitAt look insns 0 = true) :
+    AssembleBridge.callOffsetsFitInt32 (AssembleBridge.collectLabelsFrom insns [] 0).1 insns 0 = true := by
+  have same : AssembleBridge.collectLabelsFrom insns [] 0 = collectLabelsFrom insns [] 0 := rfl
+  rw [same, collected]
+  exact callOffsetsFit_of_callOffsetsFitAt look lp agrees insns 0 fits
+
 end LeanSVM.Compiler.ElfReplay
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.LabelTree."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.callOffsetsFit_of_collected"
