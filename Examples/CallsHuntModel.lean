@@ -120,6 +120,17 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     cpiHandler := linkedInspect progB
   }
   showCase "I02_system_writable_cpi" txSysW flexCpi
+  let txTokW : HarnessTx := {
+    programId := progA
+    accounts := [
+      { key := progB, executable := true },
+      { key := splTokenProgId, executable := true, isWritable := true },
+      { key := pk2 }, { key := pk3 }, { key := pk4 }
+    ]
+    ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
+    cpiHandler := linkedInspect progB
+  }
+  showCase "I02_token_writable_cpi" txTokW flexCpi
 
 -- I03: Executable account as data: missing info, oversized info (dataLen += 10241), bogus ptrs, writable exec
 #eval do
@@ -405,6 +416,29 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I13c_setAuth_trailing_byte_some" (mkSingle (splTokenData pk4 pk3 1000) ([6, 3, 1] ++ pubkeyToBytes pk2 ++ [0xFF])) flexCpi
   let wsolNormal := splTokenData nativeMintPubkey pk3 100000 1 none (some 754475)
   showCase "I13d_unwrap_self_100" (mkSingle wsolNormal ([45, 1] ++ u64LeBytes 100) [(0,1,0),(0,1,0),(2,0,1)]) flexCpi
+
+-- I14: Depth 4 vs Depth 5 (CalleeLink has no call depth limit)
+#eval do
+  let rec mkRelay (depth : Nat) : VerifyCpiHandler :=
+    match depth with
+    | 0 => defaultCpiHandler
+    | d + 1 => fun mem inv =>
+      if isProgInvBool progA mem inv then
+        match marshalCpiCalleeStateWith progA mem inv (mkRelay d) [pubkeyToBytes progA] with
+        | none => (1, mem)
+        | some cs =>
+          match depthRelay ACC_MEM_LO cs with
+          | .ok () cs' => (0, commitCpiCalleeWritable mem inv cs')
+          | .err _ _ => (1, mem)
+      else defaultCpiHandler mem inv
+  let txD (hops : UInt8) : HarnessTx := {
+    programId := progA
+    accounts := [{ key := progA, executable := true }]
+    ixData := bytesOfList [hops]
+    cpiHandler := mkRelay 6
+  }
+  showCase "I14_depth_4_hops3" (txD 3) depthRelay
+  showCase "I14_depth_5_hops4" (txD 4) depthRelay
 
 -- I15: infosLen 128 vs 129; SolAccountMeta flag = 2
 #eval do

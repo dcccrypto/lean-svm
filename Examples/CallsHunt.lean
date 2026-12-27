@@ -98,7 +98,7 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
   let cpiDataPtr := ix.ptr + 20
   let cpiDataLen := ix.len - 20
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas numMetas.toUInt64 cpiDataPtr cpiDataLen
-  -- Optional PDA signers (no `let mut` so sBPF lowering stays pure)
+  -- Optional PDA signers (use `pure`, not `return`, inside nested `do`!)
   let sPtr : Ptr ←
     if mode == 5 then do
       storeU8 seedBuf 0 0x42
@@ -107,22 +107,22 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
       storeU64 seedsArr 8 2
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 1
-      return signersArr
+      pure signersArr
     else if mode == 6 then do
       storeU64 signersArr 0 0
       storeU64 signersArr 8 0
-      return signersArr
+      pure signersArr
     else if mode == 7 then do
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 17
-      return signersArr
+      pure signersArr
     else if mode == 8 then do
       storeU64 seedsArr 0 seedBuf
       storeU64 seedsArr 8 33
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 1
-      return signersArr
-    else return 0
+      pure signersArr
+    else pure 0
   let sLen : UInt64 := if sPtr == 0 then 0 else 1
   let rc ← sysInvokeSignedC buf infos numInfos.toUInt64 sPtr sLen
   SolanaM.require (rc == 0) rc
