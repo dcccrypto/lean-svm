@@ -252,10 +252,11 @@ fn called_program_cases() {
         send(&mut svm, &payer, &[], name, ix);
     }
 
-    // `x` is a program (`NOOP` itself) or an ordinary account
+    // `x` is a second program (`EXE`) or an ordinary account
+    const EXE: Address = Address::new_from_array([10; 32]);
     for (name, x, mode) in [
-        ("exec_info_true_len_control", NOOP, 0u8),
-        ("exec_info_oversized_len", NOOP, 1),
+        ("exec_info_true_len_control", EXE, 0u8),
+        ("exec_info_oversized_len", EXE, 1),
         ("plain_info_oversized_len_control", key(7), 1),
         ("info_on_stack_control", key(7), 0),
         ("info_in_account_data", key(7), 2),
@@ -264,7 +265,9 @@ fn called_program_cases() {
         let elf = if mode == 2 { &in_data } else if name == "info_on_stack_control" { &on_stack } else { &probe };
         svm.add_program(PROG, elf).unwrap();
         svm.add_program(NOOP, &noop).unwrap();
-        if x != NOOP {
+        if x == EXE {
+            svm.add_program(EXE, &noop).unwrap();
+        } else {
             put(&mut svm, x, Address::new_from_array([0; 32]), 1_000_000, vec![]);
         }
         put(&mut svm, key(11), PROG, 10_000_000, vec![0; 64]);
