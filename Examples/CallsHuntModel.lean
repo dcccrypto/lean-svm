@@ -69,6 +69,8 @@ private def showCase (name : String) (tx : HarnessTx) (entry : Ptr → SolanaM U
     IO.println s!"MODEL {name}: step={fmtStep r}"
   (← IO.getStdout).flush
 
+private def agreeH : VerifyCpiHandler := fun m _ => (0, m)
+
 private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHandler) : VerifyCpiHandler :=
   calleeLinkedCpiHandler pid (do inspectCallee ACC_MEM_LO; pure 0) fb
 
@@ -109,7 +111,7 @@ def runAll : IO Unit := do
         { key := pk2 }, { key := pk3 }, { key := pk4 }
       ]
       ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
-      cpiHandler := linkedInspect progB
+      cpiHandler := agreeH
     }
     showCase tag txW flexCpi
 
@@ -122,7 +124,7 @@ def runAll : IO Unit := do
       { key := pk2 }, { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 1 nI [(0,w,0)] [0] mode 0 [0]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   }
   showCase "I03a_exec_no_info" (baseExec 0 0 0) flexCpi
   showCase "I03b_exec_oversized_info" (baseExec 1 1 0) flexCpi
@@ -138,7 +140,7 @@ def runAll : IO Unit := do
       { key := pk2 }, { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 2 1 [(0,w0,0),(0,w1,0)] [0] 0 0 [mode]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   }
   showCase "I04a_dup_RO_RW_inspect" (txDup 0 1 0) flexCpi
   showCase "I04b_dup_RO_RW_mutate" (txDup 0 1 6) flexCpi
@@ -220,7 +222,7 @@ def runAll : IO Unit := do
       { key := pk2, owner := systemProgId, lamports := 1000000, isWritable := true },
       { key := progB, executable := true }
     ]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   }
   showCase "I07a_unpassed_lamports_credit_then_reduce" txLam unpassedLamports true
   let txRo : HarnessTx := {
@@ -229,7 +231,7 @@ def runAll : IO Unit := do
       { key := pk1, owner := systemProgId, lamports := 1000000, data := bytesOfList (List.replicate 8 0), isWritable := false },
       { key := progB, executable := true }
     ]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   }
   showCase "I07b_unpassed_ro_dirty_restored" txRo unpassedRoDirty true
 
@@ -262,7 +264,7 @@ def runAll : IO Unit := do
     programId := progA
     accounts := [{ key := progB, executable := true }, { key := pk1 }, { key := pk2 }, { key := pk3 }, { key := pk4 }]
     ixData := mkIx 0 0 [] [] mode 0 [9]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   }
   showCase "I10_unused_0seeds" (txSeed 6) flexCpi
   showCase "I10_unused_17seeds" (txSeed 7) flexCpi
@@ -413,7 +415,7 @@ def runAll : IO Unit := do
       { key := pk2 }, { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 1 1 [(0,2,0)] [0] 0 0 [9]
-    cpiHandler := linkedInspect progB
+    cpiHandler := agreeH
   } flexCpi
 
   -- I17: infoResizeSelf

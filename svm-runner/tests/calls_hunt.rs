@@ -716,9 +716,14 @@ fn run_all_i01_to_i20() {
             let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &many_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
+            let scratch = Address::new_from_array([99; 32]);
+            put(&mut svm, scratch, prog_a, 100_000_000, vec![0; 8192]);
             let ix = Instruction {
                 program_id: prog_a,
-                accounts: vec![AccountMeta::new_readonly(prog_b, false)],
+                accounts: vec![
+                    AccountMeta::new_readonly(prog_b, false),
+                    AccountMeta::new(scratch, false),
+                ],
                 data: vec![cnt],
             };
             report(&format!("I15a_infos_{cnt}"), &send_signers(&mut svm, &payer, &[], ix));

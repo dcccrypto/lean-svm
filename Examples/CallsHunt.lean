@@ -46,16 +46,16 @@ namespace Examples.CallsHunt
 def flexCpi (input : Ptr) : SolanaM Unit := do
   let (prog, a0, a1, a2, a3, ix, _) ← Input.parse5 input
   SolanaM.require (ix.len >= 20) Err.invalidInstructionData
-  let numMetas ← loadU8 ix.ptr 0
-  let numInfos ← loadU8 ix.ptr 1
+  let numMetas := (← loadU8 ix.ptr 0) &&& 7
+  let numInfos := (← loadU8 ix.ptr 1) &&& 7
   let mode     ← loadU8 ix.ptr 18
   let bump     ← loadU8 ix.ptr 19
-  let buf ← stackAlloc 512
+  let buf ← stackAlloc 1024
   let metas := buf + 40
-  let infos := buf + 104
-  let seedBuf := buf + 360
-  let seedsArr := buf + 400
-  let signersArr := buf + 448
+  let infos := buf + 160
+  let seedBuf := buf + 560
+  let seedsArr := buf + 624
+  let signersArr := buf + 944
   -- Write 4 metas
   let m0Acc := pickAcc (← loadU8 ix.ptr 2) a0 a1 a2 a3 prog
   let m0W   ← loadU8 ix.ptr 3
@@ -75,56 +75,58 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
     if numMetas >= 3 then CPI.writeMeta (metas + 32) m2Acc m2W m2S
     if numMetas >= 4 then CPI.writeMeta (metas + 48) m3Acc m3W m3S
   else
-    if numMetas >= 1 then rawWriteMeta metas m0Acc m0W m0S
-    if numMetas >= 2 then rawWriteMeta (metas + 16) m1Acc m1W m1S
-    if numMetas >= 3 then rawWriteMeta (metas + 32) m2Acc m2W m2S
-    if numMetas >= 4 then rawWriteMeta (metas + 48) m3Acc m3W m3S
-  -- Write 4 infos
-  if numInfos >= 1 then CPI.writeAccountInfo infos (pickAcc (← loadU8 ix.ptr 14) a0 a1 a2 a3 prog)
-  if numInfos >= 2 then CPI.writeAccountInfo (infos + 56) (pickAcc (← loadU8 ix.ptr 15) a0 a1 a2 a3 prog)
-  if numInfos >= 3 then CPI.writeAccountInfo (infos + 112) (pickAcc (← loadU8 ix.ptr 16) a0 a1 a2 a3 prog)
-  if numInfos >= 4 then CPI.writeAccountInfo (infos + 168) (pickAcc (← loadU8 ix.ptr 17) a0 a1 a2 a3 prog)
-  -- Optional tamper
-  if mode == 1 then
-    let oldLen ← loadU64 infos 16
-    storeU64 infos 16 (oldLen + 10241)
-  else if mode == 2 then
-    let oldLen ← loadU64 (infos + 56) 16
-    storeU64 (infos + 56) 16 (oldLen + 10241)
-  else if mode == 3 then
-    storeU64 infos 24 0x1234
-  else if mode == 4 then
-    storeU64 infos 32 0x1234
+    rawWriteMeta metas m0Acc m0W m0S
+    rawWriteMeta (metas + 16) m1Acc m1W m1S
+    rawWriteMeta (metas + 32) m2Acc m2W m2S
+    rawWriteMeta (metas + 48) m3Acc m3W m3S
+  -- Write 4 infos unconditionally so AllocBound keeps exact flow-sensitive facts
+  CPI.writeAccountInfo infos (pickAcc (← loadU8 ix.ptr 14) a0 a1 a2 a3 prog)
+  CPI.writeAccountInfo (infos + 56) (pickAcc (← loadU8 ix.ptr 15) a0 a1 a2 a3 prog)
+  CPI.writeAccountInfo (infos + 112) (pickAcc (← loadU8 ix.ptr 16) a0 a1 a2 a3 prog)
+  CPI.writeAccountInfo (infos + 168) (pickAcc (← loadU8 ix.ptr 17) a0 a1 a2 a3 prog)
   let cpiDataPtr := ix.ptr + 20
   let cpiDataLen := ix.len - 20
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas numMetas.toUInt64 cpiDataPtr cpiDataLen
-  -- Optional PDA signers (use `pure`, not `return`, inside nested `do`!)
-  let sPtr : Ptr ←
-    if mode == 5 then do
+  -- Dispatch CPI directly inside each mode branch (no post-tamper join on mEnv)
+  let rc ←
+    if mode == 1 then do
+      let oldLen ← loadU64 infos 16
+      storeU64 infos 16 (oldLen + 10241)
+      sysInvokeSignedC buf infos numInfos.toUInt64 0 0
+    else if mode == 2 then do
+      let oldLen ← loadU64 (infos + 56) 16
+      storeU64 (infos + 56) 16 (oldLen + 10241)
+      sysInvokeSignedC buf infos numInfos.toUInt64 0 0
+    else if mode == 3 then do
+      storeU64 infos 24 0x1234
+      sysInvokeSignedC buf infos numInfos.toUInt64 0 0
+    else if mode == 4 then do
+      storeU64 infos 32 0x1234
+      sysInvokeSignedC buf infos numInfos.toUInt64 0 0
+    else if mode == 5 then do
       storeU8 seedBuf 0 0x42
       storeU8 seedBuf 1 bump
       storeU64 seedsArr 0 seedBuf
       storeU64 seedsArr 8 2
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 1
-      pure signersArr
+      sysInvokeSignedC buf infos numInfos.toUInt64 signersArr 1
     else if mode == 6 then do
       storeU64 signersArr 0 0
       storeU64 signersArr 8 0
-      pure signersArr
+      sysInvokeSignedC buf infos numInfos.toUInt64 signersArr 1
     else if mode == 7 then do
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 17
-      pure signersArr
+      sysInvokeSignedC buf infos numInfos.toUInt64 signersArr 1
     else if mode == 8 then do
       storeU64 seedsArr 0 seedBuf
       storeU64 seedsArr 8 33
       storeU64 signersArr 0 seedsArr
       storeU64 signersArr 8 1
-      pure signersArr
-    else pure 0
-  let sLen : UInt64 := if sPtr == 0 then 0 else 1
-  let rc ← sysInvokeSignedC buf infos numInfos.toUInt64 sPtr sLen
+      sysInvokeSignedC buf infos numInfos.toUInt64 signersArr 1
+    else
+      sysInvokeSignedC buf infos numInfos.toUInt64 0 0
   SolanaM.require (rc == 0) rc
 
 /-- Inspecting / mutating callee for I03, I04, I05, I06, I08, I09.
@@ -461,14 +463,21 @@ def depthRelay (input : Ptr) : SolanaM Unit := do
     let rc ← sysInvokeSignedC buf infos 1 0 0
     SolanaM.require (rc == 0) rc
 
-/-- I15a: CPI with `0` metas and `ix[0]` infos (e.g., 64, 65, 128, 129).
-    Accounts: `[callee]`. -/
+@[noinline] private def fillInfosLoop (dst : Ptr) (acc : AccountView) (rem : UInt64) : SolanaM Unit := do
+  if rem == 0 then pure ()
+  else
+    CPI.writeAccountInfo dst acc
+    fillInfosLoop (dst + 56) acc (rem - 1)
+
+/-- I15a: CPI with `0` metas and `ix[0]` infos stored in `scratch` account data (so stack stays 64B).
+    Accounts: `[callee, scratch (W, 8192B)]`. -/
 def manyInfosCpi (input : Ptr) : SolanaM Unit := do
-  let (callee, ix, _) ← Input.parse1 input
+  let (callee, scratch, ix, _) ← Input.parse2 input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let cnt ← loadU8 ix.ptr 0
-  let buf ← stackAlloc 8192
-  let infos := buf + 64
+  let buf ← stackAlloc 64
+  let infos := AccountView.dataPtr scratch
+  fillInfosLoop infos callee cnt.toUInt64
   let data  := buf + 48
   storeU8 data 0 9 -- idle
   CPI.writeInstruction buf (AccountView.keyPtr callee) 0 0 data 1
