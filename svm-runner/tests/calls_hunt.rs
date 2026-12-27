@@ -168,6 +168,8 @@ fn report(name: &str, r: &Result<Vec<u8>, TransactionError>) {
 #[test]
 fn run_all_i01_to_i20() {
     let flex_elf = compile("flexCpi");
+    let tamper_elf = compile("tamperCpi");
+    let pda_elf = compile("pdaCpi");
     let insp_elf = compile("inspectCallee");
     let prog_a = Address::new_from_array([9; 32]);
     let prog_b = Address::new_from_array([8; 32]);
@@ -253,14 +255,14 @@ fn run_all_i01_to_i20() {
     }
 
     // === I03: Executable account as data (no info, oversized info, bogus ptrs, writable inspect) ===
-    for (tag, mode, n_i, w) in [
-        ("I03a_exec_no_info", 0, 0, 0),
-        ("I03b_exec_oversized_info", 1, 1, 0),
-        ("I03c_exec_bogus_dataPtr", 3, 1, 0),
-        ("I03d_exec_writable_inspect", 0, 0, 1),
+    for (tag, use_tamper, mode, n_i, w) in [
+        ("I03a_exec_no_info", false, 0, 0, 0),
+        ("I03b_exec_oversized_info", true, 1, 1, 0),
+        ("I03c_exec_bogus_dataPtr", true, 3, 1, 0),
+        ("I03d_exec_writable_inspect", false, 0, 0, 1),
     ] {
         let (mut svm, payer) = new_svm();
-        svm.add_program(prog_a, &flex_elf).unwrap();
+        svm.add_program(prog_a, if use_tamper { &tamper_elf } else { &flex_elf }).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         svm.add_program(prog_c, &insp_elf).unwrap();
         let ix = Instruction {
@@ -471,7 +473,7 @@ fn run_all_i01_to_i20() {
         ("I10_unused_33byte_seed", 8u8),
     ] {
         let (mut svm, payer) = new_svm();
-        svm.add_program(prog_a, &flex_elf).unwrap();
+        svm.add_program(prog_a, &pda_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let ix = Instruction {
             program_id: prog_a,
@@ -489,7 +491,7 @@ fn run_all_i01_to_i20() {
     // Signer seeds of another program (try signing for prog_b's PDA from prog_a)
     {
         let (mut svm, payer) = new_svm();
-        svm.add_program(prog_a, &flex_elf).unwrap();
+        svm.add_program(prog_a, &pda_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let (other_pda, bump) = Address::find_program_address(&[&[0x42]], &prog_b);
         let ix = Instruction {

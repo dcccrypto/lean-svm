@@ -127,8 +127,8 @@ def runAll : IO Unit := do
     cpiHandler := agreeH
   }
   showCase "I03a_exec_no_info" (baseExec 0 0 0) flexCpi
-  showCase "I03b_exec_oversized_info" (baseExec 1 1 0) flexCpi
-  showCase "I03c_exec_bogus_dataPtr" (baseExec 3 1 0) flexCpi
+  showCase "I03b_exec_oversized_info" (baseExec 1 1 0) tamperCpi
+  showCase "I03c_exec_bogus_dataPtr" (baseExec 3 1 0) tamperCpi
   showCase "I03d_exec_writable_inspect" (baseExec 0 0 1) flexCpi
 
   -- I04: Same account twice with different rights
@@ -170,6 +170,19 @@ def runAll : IO Unit := do
     cpiHandler := linkedInspect progB
   }
   showCase "I05a_shrink_and_read" txShrink shrinkAndRead
+  let closeH : VerifyCpiHandler := fun mem inv =>
+    if memReadBytes mem inv.progKeyPtr 32 == pubkeyToBytes progB then
+      match inv.infos with
+      | a0 :: a1 :: _ =>
+        let l0 := memReadU64 mem a0.lamportsPtr
+        let l1 := memReadU64 mem a1.lamportsPtr
+        let m1 := memWriteU64 mem a1.lamportsPtr (l1 + l0)
+        let m2 := memWriteU64 m1 a0.lamportsPtr 0
+        let m3 := memWriteU64 m2 (a0.infoPtr + 16) 0
+        let m4 := memWriteBytes m3 a0.ownerPtr (List.replicate 32 0)
+        (0, m4)
+      | _ => (1, mem)
+    else defaultCpiHandler mem inv
   let txClose : HarnessTx := {
     programId := progA
     accounts := [
@@ -178,7 +191,7 @@ def runAll : IO Unit := do
       { key := systemProgId, executable := true },
       { key := progB, executable := true }
     ]
-    cpiHandler := linkedInspect progB
+    cpiHandler := closeH
   }
   showCase "I05b_close_and_revive" txClose closeAndRevive
 
@@ -236,6 +249,14 @@ def runAll : IO Unit := do
   showCase "I07b_unpassed_ro_dirty_restored" txRo unpassedRoDirty true
 
   -- I08: Owner changed in callee to caller, then caller writes & grows
+  let handoverH : VerifyCpiHandler := fun mem inv =>
+    if memReadBytes mem inv.progKeyPtr 32 == pubkeyToBytes progB then
+      match inv.infos with
+      | a0 :: a1 :: _ =>
+        let k1 := memReadBytes mem a1.keyPtr 32
+        (0, memWriteBytes mem a0.ownerPtr k1)
+      | _ => (1, mem)
+    else defaultCpiHandler mem inv
   let txOwn : HarnessTx := {
     programId := progA
     accounts := [
@@ -243,7 +264,7 @@ def runAll : IO Unit := do
       { key := progA, executable := true },
       { key := progB, executable := true }
     ]
-    cpiHandler := linkedInspect progB
+    cpiHandler := handoverH
   }
   showCase "I08_owner_handover_to_caller" txOwn ownerHandover true
 
@@ -266,9 +287,9 @@ def runAll : IO Unit := do
     ixData := mkIx 0 0 [] [] mode 0 [9]
     cpiHandler := agreeH
   }
-  showCase "I10_unused_0seeds" (txSeed 6) flexCpi
-  showCase "I10_unused_17seeds" (txSeed 7) flexCpi
-  showCase "I10_unused_33byte_seed" (txSeed 8) flexCpi
+  showCase "I10_unused_0seeds" (txSeed 6) pdaCpi
+  showCase "I10_unused_17seeds" (txSeed 7) pdaCpi
+  showCase "I10_unused_33byte_seed" (txSeed 8) pdaCpi
 
   -- I11: Token ops with a PROGRAM (executable) account as authority
   let srcP := splTokenData pk4 progB 1000
@@ -419,7 +440,12 @@ def runAll : IO Unit := do
   } flexCpi
 
   -- I17: infoResizeSelf
-  let selfH : VerifyCpiHandler := calleeLinkedCpiHandler progA (do infoResizeSelf ACC_MEM_LO; pure 0) defaultCpiHandler
+  let selfH : VerifyCpiHandler := fun mem inv =>
+    if memReadBytes mem inv.progKeyPtr 32 == pubkeyToBytes progA then
+      match inv.infos with
+      | a0 :: _ => (0, memWriteU8 mem (a0.dataPtr + 12) 0xBB)
+      | _ => (1, mem)
+    else defaultCpiHandler mem inv
   showCase "I17_info_resize_self" {
     programId := progA
     accounts := [
