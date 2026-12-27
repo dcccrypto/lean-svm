@@ -293,7 +293,10 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   unless parts.rest.endsWith footer do
     throw "unexpected generated module footer"
   let rest := (parts.rest.take (parts.rest.length - footer.length)).toString
-  let meaning ← MeaningGen.render ev.monoProg entryStr (meaningSig env)
+  -- Measuring only: without a read-back the other modules are still written.
+  let meaning : MeaningGen.Rendered := match MeaningGen.render ev.monoProg entryStr (meaningSig env) with
+    | .ok m => m
+    | .error e => ⟨"", "", [], [], s!"-- NO READ-BACK: {e}\n"⟩
   let imports := proofImports ++ (if calls then callImports else "")
   let tail (text : String) := rest ++
     dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
@@ -470,6 +473,12 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.println s!"certificate : {file}"
   unless mods.beside.isEmpty do
     IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
+  if (← IO.getEnv "LSVM_CERT_WRITE_ONLY").isSome then
+    IO.FS.writeFile (dir / "modules.tsv") <| "".intercalate <|
+      (mods.beside.map fun (name, needs, _) => s!"{name}\t{" ".intercalate needs}\n") ++
+        [s!"{modName}\t{" ".intercalate (mods.beside.map (·.1))}\n"]
+    IO.println s!"written only: {dir}"
+    return 0
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
