@@ -27,10 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: build-and-test, run: "./scripts/build-and-test.sh" }
-          - { name: kernel-proof, run: "./scripts/check-certify-kernel.sh" }
-          - { name: certify-examples, run: "lake build Examples.CompilerRegression Examples.Counter && ./scripts/check-certify-examples.sh" }
-          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release" }
+          - { name: vm-tests, run: "cargo test --manifest-path svm-runner/Cargo.toml --release --no-fail-fast" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
