@@ -464,10 +464,21 @@ def depthRelay (input : Ptr) : SolanaM Unit := do
     SolanaM.require (rc == 0) rc
 
 @[noinline] private def fillInfosLoop (dst : Ptr) (acc : AccountView) (rem : UInt64) : SolanaM Unit := do
-  if rem == 0 then pure ()
+  if h : rem = 0 then
+    pure ()
   else
     CPI.writeAccountInfo dst acc
     fillInfosLoop (dst + 56) acc (rem - 1)
+termination_by rem.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < rem.toNat := by
+    have hne : rem.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  change (rem - 1).toNat < rem.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
 
 /-- I15a: CPI with `0` metas and `ix[0]` infos stored in `scratch` account data (so stack stays 64B).
     Accounts: `[callee, scratch (W, 8192B)]`. -/
