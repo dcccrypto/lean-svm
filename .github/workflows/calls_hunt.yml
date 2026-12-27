@@ -8,45 +8,29 @@ permissions:
 jobs:
   hunt:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install elan
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Restore lake cache from lake-stray artifact
+      - name: Restore lake cache from lake-calls-1227 (run 52076579396)
         env:
           GH_TOKEN: "${{ github.token }}"
         run: |
-          gh run download 52027919161 -R "$GITHUB_REPOSITORY" -n lake-stray && tar --zstd -xf lake.tar.zst && rm lake.tar.zst
-      - name: Prebuild Rust tests in background
-        run: |
-          (cargo test --manifest-path svm-runner/Cargo.toml --no-run --test calls_hunt > /tmp/cargo.log 2>&1; echo done >> /tmp/cargo.log) &
-      - name: Build lean-svm and Examples.CallsHunt
+          gh run download 52076579396 -R "$GITHUB_REPOSITORY" -n lake-calls-1227 && tar --zstd -xf lake-calls.tar.zst && rm lake-calls.tar.zst
+      - name: Build lean-svm and Examples.CallsHunt (cached)
         run: |
           set -o pipefail
-          lake build lean-svm Examples.CallsHunt 2>&1 | tail -80
-      - name: Save lake cache for fast follow-ups
-        if: always()
+          lake build lean-svm Examples.CallsHunt 2>&1 | tail -40
+      - name: Run LiteSVM differential suite (I01-I20)
         run: |
-          tar --zstd -cf lake-calls.tar.zst .lake
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: lake-calls-1227
-          path: lake-calls.tar.zst
-          retention-days: 2
+          cargo test --manifest-path svm-runner/Cargo.toml --test calls_hunt -- --nocapture --test-threads=1
       - name: Evaluate Lean model on I01-I20
         if: always()
         run: |
-          lake env lean Examples/CallsHuntModel.lean
-      - name: Run LiteSVM differential suite (I01-I20)
-        if: always()
-        run: |
-          while [ "$(tail -1 /tmp/cargo.log)" != done ]; do sleep 2; done
-          cat /tmp/cargo.log | tail -20
-          cargo test --manifest-path svm-runner/Cargo.toml --test calls_hunt -- --nocapture --test-threads=1
+          timeout 180 lake env lean Examples/CallsHuntModel.lean
       - name: Check --certify on CallsHunt entrypoints
         if: always()
         run: |

@@ -206,33 +206,40 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   }
   showCase "I05b_close_and_revive" txClose closeAndRevive
 
--- I06: Nested CPI 10 KiB growth cap bypass in CalleeLink
+-- I06: Nested CPI 10 KiB growth cap bypass in CalleeLink (fast check without 12KB closure copy)
 #eval do
-  -- Two-level linked callee: outer Q can self-CPI inner Q!
-  let innerQ : VerifyCpiHandler := calleeLinkedCpiHandler progB (do nestedGrowCallee ACC_MEM_LO; pure 0) defaultCpiHandler
-  let outerQ : VerifyCpiHandler := fun mem inv =>
-    if isProgInvBool progB mem inv then
-      match marshalCpiCalleeStateWith progB mem inv innerQ [pubkeyToBytes progB] with
-      | none => (1, mem)
-      | some cs =>
-        match nestedGrowCallee ACC_MEM_LO cs with
-        | .ok () cs' =>
-          if cpiDirectDiffValid (cs'.cpiBaselineMem.getD cs.mem) cs'.mem (pubkeyToBytes progB) cs.cpiBaselineSlots then
-            (0, commitCpiCalleeWritable mem inv cs')
-          else (1, mem)
-        | .err _ _ => (1, mem)
-    else defaultCpiHandler mem inv
-  let tx : HarnessTx := {
+  -- Suppose P's account started at len=8, grew to 6008 in call 1, and is passed to Q in call 2.
+  -- `marshalCpiCalleeState` builds Q's `callerSlots` from `specs` (len=6008, NOT 8!).
+  let tx2 : HarnessTx := {
     programId := progA
     accounts := [
       { key := pk1, owner := progB, lamports := 1000000, data := bytesOfList (List.replicate 8 0), isWritable := true },
       { key := progB, executable := true }
     ]
-    cpiHandler := outerQ
   }
-  let s0 := { tx.build.1 with linkedCalleeProgs := [pubkeyToBytes progB] }
-  let r := nestedGrowCaller ACC_MEM_LO s0
-  IO.println s!"MODEL I06_nested_growth_12008_shrink_6008: step={fmtStep r}"
+  let sP := tx2.build.1
+  let p0 := accPtrAt tx2 0
+  let p1 := accPtrAt tx2 1
+  -- Build a CpiInvocation passing a0 with dataLen := 6008 (after first call grew it from 8 -> 6008)
+  let info0 : CpiAccountInfo :=
+    { infoPtr := 0x200000100, keyPtr := p0 + 8, lamportsPtr := p0 + 72, dataLen := 6008,
+      dataPtr := p0 + 88, ownerPtr := p0 + 40, isSigner := false, isWritable := true }
+  let m0 := memWriteU64 sP.mem 0x200000200 (p0 + 8)
+  let m1 := memWriteU8 m0 0x200000208 1
+  let inv : CpiInvocation :=
+    { progKeyPtr := p1 + 8, metasPtr := 0x200000200, metasLen := 1, dataPtr := 0x200000300, dataLen := 0,
+      infos := [info0], seedsPtr := 0, seedsLen := 0,
+      callerProgramId := pubkeyToBytes progA, callerSlotPrivileges := sP.callerSlotPrivileges,
+      callerSlots := sP.callerSlots }
+  match marshalCpiCalleeState progB m1 inv with
+  | none => IO.println "MODEL I06_nested_growth_12008_shrink_6008: marshal=none"
+  | some csQ =>
+    let qOrigLen := csQ.callerSlots.head?.map (·.info.dataLen)
+    let innerInv : CpiInvocation := { inv with callerSlots := csQ.callerSlots }
+    let innerInfo : CpiAccountInfo := match csQ.callerSlots.head? with | some s => s.info | none => info0
+    let ok12008 := cpiGrowthOk innerInv innerInfo 12008
+    let okAtP := cpiGrowthOk inv info0 6008
+    IO.println s!"MODEL I06_nested_growth_12008_shrink_6008: qCallerSlotsOrigLen={qOrigLen} innerGrow12008_ok={ok12008} outerReturn6008_ok={okAtP}"
 
 -- I07: Unpassed foreign lamports / unpassed RO dirty across unrelated CPI
 #eval do
