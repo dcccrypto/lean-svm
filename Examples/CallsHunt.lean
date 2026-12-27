@@ -559,4 +559,73 @@ def infoResizeSelf (input : Ptr) : SolanaM Unit := do
     storeU8 out 1 (← loadU8 (AccountView.dataPtr a0) 12)
     setReturnData out 2
 
+/-- I15a-stack: CPI with `0` metas and `ix[0]` infos (<= 129) stored in a stack buffer (`stackAlloc`).
+    Accounts: `[callee]`. -/
+def manyInfosStack (input : Ptr) : SolanaM Unit := do
+  let (callee, ix, _) ← Input.parse1 input
+  SolanaM.require (ix.len >= 1) Err.invalidInstructionData
+  let cnt ← loadU8 ix.ptr 0
+  let buf ← stackAlloc 64
+  let infos ← stackAlloc 7280
+  write16Infos infos callee
+  write16Infos (infos + 896) callee
+  write16Infos (infos + 1792) callee
+  write16Infos (infos + 2688) callee
+  write16Infos (infos + 3584) callee
+  write16Infos (infos + 4480) callee
+  write16Infos (infos + 5376) callee
+  write16Infos (infos + 6272) callee
+  CPI.writeAccountInfo (infos + 7168) callee
+  let data := buf + 48
+  storeU8 data 0 9 -- idle
+  CPI.writeInstruction buf (AccountView.keyPtr callee) 0 0 data 1
+  let rc ← sysInvokeSignedC buf infos cnt.toUInt64 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- I01-bump: calls `System::Transfer(src -> prog_b, 1000)` where `prog_b` is writable executable,
+    then bumps `prog_b.lamports += 1000` in caller's own input buffer to match `TransactionContext`.
+    Accounts: `[system, src (W,S), prog_b (W, exec)]`. -/
+def sysTransferToExecBump (input : Ptr) : SolanaM Unit := do
+  let (sys, src, progB, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 256
+  let metas := buf + 40
+  let infos := buf + 72
+  let data  := buf + 192
+  storeU32 data 0 2
+  storeU64 data 4 1000
+  rawWriteMeta metas src 1 1
+  rawWriteMeta (metas + 16) progB 1 0
+  CPI.writeAccountInfo infos src
+  CPI.writeAccountInfo (infos + 56) progB
+  CPI.writeInstruction buf (AccountView.keyPtr sys) metas 2 data 12
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+  let lp ← AccountView.lamports progB
+  AccountView.setLamports progB (lp + 1000)
+
+/-- F1 PoC: calls SPL Token `Transfer(src[RO], src[RO], auth[S], 100)` and returns `[0xDE, 0xAD]`
+    if the CPI succeeds. Model (`defaultCpiHandler`) proves `[0xDE, 0xAD]` is unreachable;
+    Solana mainnet (`p-token@v1.0.0`) accepts and returns `[0xDE, 0xAD]`!
+    Accounts: `[token, src (RO), auth (RO, S)]`. -/
+def roTokenBypass (input : Ptr) : SolanaM Unit := do
+  let (tok, src, auth, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 320
+  let metas := buf + 40
+  let infos := buf + 88
+  let data  := buf + 256
+  storeU8  data 0 3
+  storeU64 data 1 100
+  CPI.writeMeta metas src 0 0
+  CPI.writeMeta (metas + 16) src 0 0
+  CPI.writeMeta (metas + 32) auth 0 1
+  CPI.writeAccountInfo infos src
+  CPI.writeAccountInfo (infos + 56) auth
+  CPI.writeInstruction buf (AccountView.keyPtr tok) metas 3 data 9
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+  let out := buf + 272
+  storeU8 out 0 0xDE
+  storeU8 out 1 0xAD
+  setReturnData out 2
+
 end Examples.CallsHunt

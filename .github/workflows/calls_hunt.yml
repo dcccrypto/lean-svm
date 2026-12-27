@@ -34,7 +34,7 @@ jobs:
       - name: Check --certify on CallsHunt entrypoints
         if: always()
         run: |
-          for fn in flexCpi tamperCpi pdaCpi inspectCallee shrinkAndRead closeAndRevive unpassedLamports unpassedRoDirty ownerHandover retDataChain retDataOverlap pdaOverlap depthRelay manyInfosCpi infoResizeSelf; do
+          for fn in flexCpi tamperCpi pdaCpi inspectCallee shrinkAndRead closeAndRevive unpassedLamports unpassedRoDirty ownerHandover retDataChain retDataOverlap pdaOverlap depthRelay manyInfosCpi manyInfosStack sysTransferToExecBump roTokenBypass infoResizeSelf; do
             if lake env .lake/build/bin/lean-svm build Examples.CallsHunt Examples.CallsHunt.$fn -o /tmp/$fn.so --certify > /tmp/$fn.log 2>&1; then
               echo "CERTIFY $fn: ACCEPTED"
             else

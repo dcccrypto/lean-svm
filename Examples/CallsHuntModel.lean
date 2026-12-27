@@ -562,6 +562,22 @@ def runAll : IO Unit := do
     ]
     ixData := mkIx 2 1 [(0,0,1),(0,0,0)] [0] 0 0 (u32LeBytes 2 ++ u64LeBytes 100)
   } flexCpi
+  showCase "I01_sys_transfer_to_exec_bump" {
+    programId := progA
+    accounts := [
+      { key := systemProgId, executable := true },
+      { key := pk1, owner := systemProgId, lamports := 2000000, isSigner := true, isWritable := true },
+      { key := progB, owner := progC, lamports := 1000000, executable := true, isWritable := true }
+    ]
+  } sysTransferToExecBump
+  showCase "F1_poc_roTokenBypass" {
+    programId := progA
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 1000000, data := srcD, isWritable := false },
+      { key := pk3, isSigner := true }
+    ]
+  } roTokenBypass
 
 end Examples.CallsHuntModel
 

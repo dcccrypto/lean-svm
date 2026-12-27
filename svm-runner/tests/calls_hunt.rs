@@ -990,4 +990,60 @@ fn run_all_i01_to_i20() {
             report("I20d_sys_transfer_self_100_RO", &send_signers(&mut svm, &payer, &[&a], ix));
         }
     }
+
+    // === Follow-ups: I15a stack infos, I01 bump, F1 roTokenBypass PoC ===
+    {
+        let stack_elf = compile("manyInfosStack");
+        for cnt in [1u8, 64, 65, 128, 129] {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &stack_elf).unwrap();
+            svm.add_program(prog_b, &insp_elf).unwrap();
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![AccountMeta::new_readonly(prog_b, false)],
+                data: vec![cnt],
+            };
+            report(&format!("I15a_stack_infos_{cnt}"), &send_signers(&mut svm, &payer, &[], ix));
+        }
+
+        let bump_elf = compile("sysTransferToExecBump");
+        let (mut svm, payer) = new_svm();
+        svm.add_program(prog_a, &bump_elf).unwrap();
+        svm.add_program(prog_b, &insp_elf).unwrap();
+        let before = svm.get_account(&prog_b).unwrap().lamports;
+        let src = Keypair::new();
+        put(&mut svm, src.pubkey(), SYSTEM, 2_000_000, vec![]);
+        let ix = Instruction {
+            program_id: prog_a,
+            accounts: vec![
+                AccountMeta::new_readonly(SYSTEM, false),
+                AccountMeta::new(src.pubkey(), true),
+                AccountMeta::new(prog_b, false),
+            ],
+            data: vec![],
+        };
+        let r = send_signers(&mut svm, &payer, &[&src], ix);
+        let after = svm.get_account(&prog_b).unwrap().lamports;
+        report("I01_sys_transfer_to_exec_bump", &r);
+        println!("  I01_sys_transfer_to_exec_bump: prog_b lamports {before} -> {after} (delta={})", after.saturating_sub(before));
+
+        let poc_elf = compile("roTokenBypass");
+        let (mut svm, payer) = new_svm();
+        svm.add_program(prog_a, &poc_elf).unwrap();
+        let auth = Keypair::new();
+        let mint = Address::new_from_array([4; 32]);
+        let tok = Address::new_from_array([1; 32]);
+        put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
+        put(&mut svm, tok, TOKEN, 1_000_000, spl_tok(&mint, &auth.pubkey(), 1000, 1, None, None, None));
+        let ix = Instruction {
+            program_id: prog_a,
+            accounts: vec![
+                AccountMeta::new_readonly(TOKEN, false),
+                AccountMeta::new_readonly(tok, false),
+                AccountMeta::new_readonly(auth.pubkey(), true),
+            ],
+            data: vec![],
+        };
+        report("F1_poc_roTokenBypass", &send_signers(&mut svm, &payer, &[&auth], ix));
+    }
 }
