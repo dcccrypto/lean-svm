@@ -24,25 +24,6 @@ namespace Examples.CallsHunt
   else if idx == 3 then a3
   else prog
 
-/-- Flexible 5-account CPI caller: accounts `[progToCall, a0, a1, a2, a3]`.
-    `ix` layout (len >= 20):
-      [0]       numMetas (0..4)
-      [1]       numInfos (0..4)
-      [2..13]   4 triples (accIdx, writableByte, signerByte) for metas 0..3
-      [14..17]  4 accIdx for infos 0..3
-      [18]      mode:
-                  0 = unsigned
-                  1 = tamper infos[0].dataLen += 10241
-                  2 = tamper infos[1].dataLen += 10241
-                  3 = tamper infos[0].dataPtr := 0x1234
-                  4 = tamper infos[0].ownerPtr := 0x1234
-                  5 = PDA signer with 1 seed `[0x42, ix[19]]` (2 bytes)
-                  6 = PDA signer with 0 seeds (seedsArrPtr = 0, numSeeds = 0)
-                  7 = PDA signer with 17 seeds (invalid > 16)
-                  8 = PDA signer with 33-byte seed (invalid > 32)
-                  9 = use `CPI.writeMeta` (with `requireNotProgram`) for metas
-      [19]      bump byte for mode 5
-      [20..]    CPI instruction data forwarded verbatim -/
 /-- Flexible 5-account unsigned CPI caller: accounts `[progToCall, a0, a1, a2, a3]`.
     `mode == 0` uses `rawWriteMeta`; `mode == 9` uses `CPI.writeMeta` (with `requireNotProgram`). -/
 def flexCpi (input : Ptr) : SolanaM Unit := do
@@ -104,15 +85,18 @@ def tamperCpi (input : Ptr) : SolanaM Unit := do
   let dLen := if mode == 1 then origLen + 10241 else origLen
   let dPtr := if mode == 3 then 0x1234 else AccountView.dataPtr a0
   let oPtr := if mode == 4 then 0x1234 else AccountView.ownerPtr a0
+  let isSig ← rawLoadU8 (a0 + ABI.accIsSignerOffset)
+  let isWrt ← rawLoadU8 (a0 + ABI.accIsWritableOffset)
+  let isExe ← rawLoadU8 (a0 + ABI.accIsExecutableOffset)
   storeU64 infos 0 (AccountView.keyPtr a0)
-  storeU64 infos 8 (AccountView.lamportsPtr a0)
+  storeU64 infos 8 (a0 + ABI.accLamportsOffset)
   storeU64 infos 16 dLen
   storeU64 infos 24 dPtr
   storeU64 infos 32 oPtr
   storeU64 infos 40 0
-  storeU8  infos 48 (← AccountView.isSigner a0)
-  storeU8  infos 49 (← AccountView.isWritable a0)
-  storeU8  infos 50 (← AccountView.isExecutable a0)
+  storeU8  infos 48 isSig
+  storeU8  infos 49 isWrt
+  storeU8  infos 50 isExe
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 (ix.ptr + 20) (ix.len - 20)
   let rc ← sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
