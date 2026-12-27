@@ -1,0 +1,34 @@
+name: stray-loads
+on:
+  push:
+    branches: [ci/stray-loads-1227]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download 52027919161 -R "$GITHUB_REPOSITORY" -n lake-stray && tar --zstd -xf lake.tar.zst && rm lake.tar.zst
+      - run: (cargo test --manifest-path svm-runner/Cargo.toml --no-run --test stray_loads > /tmp/cargo.log 2>&1; echo done >> /tmp/cargo.log) &
+      - run: set -o pipefail; lake build lean-svm Examples.StrayLoads 2>&1 | grep -E 'StrayLoads|^error|Build comp' | tail -40
+      - name: what each command says
+        run: |
+          one() {
+            b=.lake/build/bin/lean-svm m=Examples.StrayLoads d=$1 so=/tmp/$1.so o=/tmp/$1.log
+            say() { local w=$1; shift; if lake env $b "$@" > $o 2>&1; then echo "SAY $d $w: accepted"; else echo "SAY $d $w: REFUSED: $(grep -v 'PASSED' $o | tail -4 | tr '\n' ' ' | cut -c1-700)"; fi; }
+            say certify build $m $m.$d -o $so --certify
+            say check-spill certify $m $m.$d --check-spill $so
+            say read-bounds build $m $m.$d -o $so.x --certify --require-read-bounds
+            [ $d = gateChecked ] || say kernel-proof certify $m $m.$d --kernel-proof --so $so --jobs 1
+          }
+          export -f one
+          printf '%s\n' gate gateChecked gateInput wordAt tenWords | timeout 1200 xargs -P4 -I{} bash -c 'one {}' | sort
+      - if: always()
+        run: while [ "$(tail -1 /tmp/cargo.log)" != done ]; do sleep 2; done; cargo test --manifest-path svm-runner/Cargo.toml --no-fail-fast --test stray_loads -- --test-threads=1 2>&1 | grep -E '^test |^ok|FAILED|left|right|0x|not 0|result'
