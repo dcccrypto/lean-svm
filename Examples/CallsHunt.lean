@@ -61,6 +61,9 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
   CPI.writeAccountInfo (infos + 56) a1
   CPI.writeAccountInfo (infos + 112) a2
   CPI.writeAccountInfo (infos + 168) a3
+  CPI.writeAccountInfo (infos + 224) a0
+  CPI.writeAccountInfo (infos + 280) a0
+  CPI.writeAccountInfo (infos + 336) a0
   let cpiDataPtr := ix.ptr + 20
   let cpiDataLen := ix.len - 20
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas numMetas.toUInt64 cpiDataPtr cpiDataLen

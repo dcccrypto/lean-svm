@@ -69,7 +69,7 @@ private def showCase (name : String) (tx : HarnessTx) (entry : Ptr → SolanaM U
     IO.println s!"MODEL {name}: step={fmtStep r}"
   (← IO.getStdout).flush
 
-private def writeBytes (m : Mem) (p : Ptr) : List UInt8 → Mem
+private def writeBytes (m : UInt64 → UInt8) (p : Ptr) : List UInt8 → (UInt64 → UInt8)
   | [] => m
   | b :: bs => writeBytes (memWriteU8 m p b) (p + 1) bs
 
