@@ -1179,6 +1179,19 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
   let tables :=
     s!"def abiTables : {c}LowerABIEndToEnd.ABITables := data_term%" ++ "\n  { " ++
     ",\n    ".intercalate (fields.map fun (f, v) => s!"{f} := {v}") ++ " }\n\n"
+  -- The function whose facts a chunk reads: `0` is the entry and `i + 1` a helper. A chunk with nodes of two
+  -- functions reads the facts of the whole program.
+  let nodes := ctx.cert.nodes.toList.toArray
+  let label (j : Nat) : String :=
+    if j == 0 then "_root_.Option.none" else s!"(_root_.Option.some {reprStr ctx.target.helpers[j - 1]!.labelPrefix})"
+  let homes : List (Option Nat) := (List.range (chunkCount ctx.cert)).map fun k => do
+    let first ← nodes[k * chunkSize]?
+    guard <| (List.range chunkSize).all fun i =>
+      nodes[k * chunkSize + i]?.all (·.irLoc.helperLabel? == first.irLoc.helperLabel?)
+    match first.irLoc.helperLabel? with
+    | none => some 0
+    | some l => (ctx.target.helpers.findIdx? (·.labelPrefix == l)).map (· + 1)
+  let used := (List.range (ctx.target.helpers.size + 1)).filter fun j => homes.contains (some j)
   let tableThms := fields.map fun (f, _) =>
     s!"theorem abiTables_{f} :\n" ++
     s!"    ({c}LowerABIEndToEnd.buildABITables {ctxText}).{f} = abiTables.{f} := by kernel_rfl"
@@ -1195,11 +1208,26 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
         s!"linkOk_{b} linksRest_{b + 1}") ++ "\n\n"
   (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
     s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
-    s!"    regFactsCert narrowFactsCert {ctxText}\n\n",
+    s!"    regFactsCert narrowFactsCert {ctxText}\n\n" ++
+    "".intercalate (used.map fun j =>
+      s!"def nodePredIn_{j} : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
+      s!"  {c}CertChunk.checkCellNodeIn {label j} abiTables\n" ++
+      s!"    regFactsCert_fn_{j} narrowFactsCert_fn_{j} {ctxText}\n") ++ "\n",
   -- Chunk `k` is `chunkSize` nodes of block `k / (64 / chunkSize)`.
-  ((List.range (chunkCount ctx.cert)).map fun k =>
-    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel") ++
+  (homes.zipIdx.map fun (home, k) =>
+    let slice := slice (k / perBlock) (k % perBlock)
+    match home with
+    | some j => s!"theorem chunkIn_{k} : {slice}.all nodePredIn_{j} = true := by decide +kernel"
+    | none => s!"theorem chunkOk_{k} : {slice}.all nodePred = true := by decide +kernel") ++
     linkThms,
+  "".intercalate (used.map fun j =>
+    let F := if j == 0 then "rawProg.entry" else s!"rawProg.helpers[{j - 1}]!"
+    s!"theorem nodeFunc_{j} : ({c}LowerCertificate.IRLoc.mk {label j} 0 0).func? rawProg = _root_.Option.some ({F}) := " ++
+      "by kernel_rfl\n" ++
+    s!"theorem nodeFacts_{j} : (narrowFactsCert_fn_{j}.isEmpty || !narrowFactsCert.isEmpty) = true := by decide +kernel\n") ++
+  "".intercalate (homes.zipIdx.filterMap fun (home, k) => home.map fun j =>
+    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true :=\n" ++
+    s!"  {c}CertChunk.all_checkCellNode_of_function nodeFunc_{j} regLookup_{j} narrowLookup_{j} nodeFacts_{j} chunkIn_{k}\n") ++
   s!"theorem restOk_{blocksOf ctx.cert} : rest_{blocksOf ctx.cert}.all nodePred = true := _root_.rfl\n" ++
   "\n".intercalate ((List.range (blocksOf ctx.cert)).reverse.map fun b =>
     let first := b * perBlock
