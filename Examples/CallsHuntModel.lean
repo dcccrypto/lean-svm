@@ -69,6 +69,10 @@ private def showCase (name : String) (tx : HarnessTx) (entry : Ptr → SolanaM U
     IO.println s!"MODEL {name}: step={fmtStep r}"
   (← IO.getStdout).flush
 
+private def writeBytes (m : Mem) (p : Ptr) : List UInt8 → Mem
+  | [] => m
+  | b :: bs => writeBytes (memWriteU8 m p b) (p + 1) bs
+
 private def agreeH : VerifyCpiHandler := fun m _ => (0, m)
 
 private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHandler) : VerifyCpiHandler :=
@@ -179,7 +183,7 @@ def runAll : IO Unit := do
         let m1 := memWriteU64 mem a1.lamportsPtr (l1 + l0)
         let m2 := memWriteU64 m1 a0.lamportsPtr 0
         let m3 := memWriteU64 m2 (a0.infoPtr + 16) 0
-        let m4 := memWriteBytes m3 a0.ownerPtr (List.replicate 32 0)
+        let m4 := writeBytes m3 a0.ownerPtr (List.replicate 32 0)
         (0, m4)
       | _ => (1, mem)
     else defaultCpiHandler mem inv
@@ -254,7 +258,7 @@ def runAll : IO Unit := do
       match inv.infos with
       | a0 :: a1 :: _ =>
         let k1 := memReadBytes mem a1.keyPtr 32
-        (0, memWriteBytes mem a0.ownerPtr k1)
+        (0, writeBytes mem a0.ownerPtr k1)
       | _ => (1, mem)
     else defaultCpiHandler mem inv
   let txOwn : HarnessTx := {

@@ -57,10 +57,10 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
     rawWriteMeta (metas + 16) m1Acc m1W m1S
     rawWriteMeta (metas + 32) m2Acc m2W m2S
     rawWriteMeta (metas + 48) m3Acc m3W m3S
-  CPI.writeAccountInfo infos (pickAcc (← loadU8 ix.ptr 14) a0 a1 a2 a3 prog)
-  CPI.writeAccountInfo (infos + 56) (pickAcc (← loadU8 ix.ptr 15) a0 a1 a2 a3 prog)
-  CPI.writeAccountInfo (infos + 112) (pickAcc (← loadU8 ix.ptr 16) a0 a1 a2 a3 prog)
-  CPI.writeAccountInfo (infos + 168) (pickAcc (← loadU8 ix.ptr 17) a0 a1 a2 a3 prog)
+  CPI.writeAccountInfo infos a0
+  CPI.writeAccountInfo (infos + 56) a1
+  CPI.writeAccountInfo (infos + 112) a2
+  CPI.writeAccountInfo (infos + 168) a3
   let cpiDataPtr := ix.ptr + 20
   let cpiDataLen := ix.len - 20
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas numMetas.toUInt64 cpiDataPtr cpiDataLen
@@ -69,8 +69,7 @@ def flexCpi (input : Ptr) : SolanaM Unit := do
 
 /-- I03b/I03c tampered `SolAccountInfo` CPI caller (same `ix` layout as `flexCpi`).
     `mode == 1`: `infos[0].dataLen = a0.dataLen + 10241`
-    `mode == 3`: `infos[0].dataPtr = 0x1234`
-    `mode == 4`: `infos[0].ownerPtr = 0x1234` -/
+    `mode == 3`: `infos[0].dataPtr = prog.keyPtr` (wrong non-stack buffer) -/
 def tamperCpi (input : Ptr) : SolanaM Unit := do
   let (prog, a0, _, _, _, ix, _) ← Input.parse5 input
   SolanaM.require (ix.len >= 20) Err.invalidInstructionData
@@ -82,23 +81,33 @@ def tamperCpi (input : Ptr) : SolanaM Unit := do
   let infos := buf + 64
   rawWriteMeta metas a0 m0W m0S
   let origLen ← AccountView.dataLen a0
-  let dLen := if mode == 1 then origLen + 10241 else origLen
-  let dPtr := if mode == 3 then 0x1234 else AccountView.dataPtr a0
-  let oPtr := if mode == 4 then 0x1234 else AccountView.ownerPtr a0
   let isSig ← rawLoadU8 (a0 + ABI.accIsSignerOffset)
   let isWrt ← rawLoadU8 (a0 + ABI.accIsWritableOffset)
   let isExe ← rawLoadU8 (a0 + ABI.accIsExecutableOffset)
-  storeU64 infos 0 (AccountView.keyPtr a0)
-  storeU64 infos 8 (a0 + ABI.accLamportsOffset)
-  storeU64 infos 16 dLen
-  storeU64 infos 24 dPtr
-  storeU64 infos 32 oPtr
-  storeU64 infos 40 0
-  storeU8  infos 48 isSig
-  storeU8  infos 49 isWrt
-  storeU8  infos 50 isExe
   CPI.writeInstruction buf (AccountView.keyPtr prog) metas 1 (ix.ptr + 20) (ix.len - 20)
-  let rc ← sysInvokeSignedC buf infos 1 0 0
+  let rc ←
+    if mode == 1 then do
+      storeU64 infos 0 (AccountView.keyPtr a0)
+      storeU64 infos 8 (a0 + ABI.accLamportsOffset)
+      storeU64 infos 16 (origLen + 10241)
+      storeU64 infos 24 (AccountView.dataPtr a0)
+      storeU64 infos 32 (AccountView.ownerPtr a0)
+      storeU64 infos 40 0
+      storeU8  infos 48 isSig
+      storeU8  infos 49 isWrt
+      storeU8  infos 50 isExe
+      sysInvokeSignedC buf infos 1 0 0
+    else do
+      storeU64 infos 0 (AccountView.keyPtr a0)
+      storeU64 infos 8 (a0 + ABI.accLamportsOffset)
+      storeU64 infos 16 origLen
+      storeU64 infos 24 (AccountView.keyPtr prog)
+      storeU64 infos 32 (AccountView.ownerPtr a0)
+      storeU64 infos 40 0
+      storeU8  infos 48 isSig
+      storeU8  infos 49 isWrt
+      storeU8  infos 50 isExe
+      sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
 
 /-- I10 PDA signer seed edge-case CPI caller (same `ix` layout as `flexCpi`).
