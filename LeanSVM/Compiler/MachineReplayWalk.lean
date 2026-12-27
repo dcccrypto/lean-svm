@@ -8,6 +8,7 @@
 import LeanSVM.Compiler.CodeTree
 import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.EmitAppend
+import LeanSVM.Compiler.LabelTree
 
 set_option autoImplicit false
 
@@ -460,17 +461,28 @@ def View.ofArray (code : Array Insn) : View :=
 /-- The same through a tree and a label table, which the kernel reads in less than linear time. -/
 def View.fast (code : Array Insn) : View :=
   let tree := CodeTree.build 10 code.toList
-  let table := CodeTree.labelsFrom 0 code.toList
-  ⟨fun i => tree.get i, CodeTree.findIn table, code.size⟩
+  let table := ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 code.toList)
+  ⟨fun i => tree.get i, table.lookup, code.size⟩
 
 theorem View.fast_eq (code : Array Insn) : View.fast code = View.ofArray code := by
   have hget : (fun i => (CodeTree.build 10 code.toList).get i) = fun i => code[i]? := by
     funext i
     rw [CodeTree.get_build, Array.getElem?_toList]
-  have hfind : CodeTree.findIn (CodeTree.labelsFrom 0 code.toList) = findLabelIdx code := by
+  have hfind : (ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 code.toList)).lookup = findLabelIdx code := by
     funext name
-    exact CodeTree.findIn_labelsOf code name
+    exact (ElfReplay.LabelTree.lookup_ofLabels _ name).trans (CodeTree.findIn_labelsOf code name)
   simp only [View.fast, View.ofArray, hget, hfind]
+
+/-- `View.fast` with the label table written out: a certificate evaluates the table of the program once. -/
+def View.withTable (code : Array Insn) (table : ElfReplay.LabelTree) : View :=
+  let tree := CodeTree.build 10 code.toList
+  ⟨fun i => tree.get i, table.lookup, code.size⟩
+
+theorem View.withTable_eq {code : Array Insn} {table : ElfReplay.LabelTree}
+    (h : ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 code.toList) = table) :
+    View.withTable code table = View.fast code := by
+  subst h
+  rfl
 
 /-- The checks of one block, given its compare counter and terminator position. -/
 def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
@@ -929,6 +941,27 @@ theorem blocksFrom_piece2 {s : FuncCertSpec} {prog : Program} {whole : Array Ins
     blocksFrom s prog whole offset size first (pre, st.2) = true := by
   obtain ⟨code', hsize, hpiece⟩ := pieceOk_of_pieceOk2 found h pre hpre
   exact blocksFrom_piece hpiece (hrest code' hsize)
+
+/-- `pieceOk2` with the label table of the program written out. -/
+def pieceOk3 (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (table : ElfReplay.LabelTree)
+    (offset size first count : Nat) (st st' : Nat × Nat) : Bool :=
+  let blocks := (s.orderedBlocks.toList.drop first).take count
+  let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
+  walk2 prog (.withTable whole table) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
+    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after st' blocks st
+
+theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Insn} {table : ElfReplay.LabelTree}
+    {offset size first count : Nat} {st st' : Nat × Nat}
+    (htable : ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 whole.toList) = table)
+    (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
+    (h : pieceOk3 s prog whole table offset size first count st st' = true)
+    (hrest : ∀ code : Array Insn, code.size = st'.1 →
+      blocksFrom s prog whole offset size (first + count) (code, st'.2) = true)
+    (pre : Array Insn) (hpre : pre.size = st.1) :
+    blocksFrom s prog whole offset size first (pre, st.2) = true := by
+  unfold pieceOk3 at h
+  rw [View.withTable_eq htable] at h
+  exact blocksFrom_piece2 found h hrest pre hpre
 
 theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (offset size first : Nat) (st : St) (h : s.orderedBlocks.size ≤ first) :
