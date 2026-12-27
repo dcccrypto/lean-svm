@@ -1,6 +1,7 @@
 /- LeanSVM.Compiler.ElfReplay: Chunked two-pass ELF assembly and serialization replay for Solana sBPF v3. -/
 import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Compiler.CertificateSHA256Chunks
+import LeanSVM.SBPF.LabelTable
 
 set_option autoImplicit false
 namespace LeanSVM.Compiler.ElfReplay
@@ -155,6 +156,62 @@ theorem encodeSegment_of_list (lp : List (String × Nat)) (roBase : UInt64) (roS
         obtain ⟨rfl, rfl⟩ := h
         have ih := encodeSegment_of_list lp roBase roSize rest _ _ _ ht
         simp only [encodeSegment, hb, bind, Except.bind, ih, pure, Except.pure, append_ofList]
+
+/-- The label that an instruction refers to. -/
+def target? : Insn → Option String
+  | .ja name | .jccReg _ _ _ name | .jccImm _ _ _ name | .callLocal name => some name
+  | _ => none
+
+/-- The label list of one instruction, from the table. -/
+def labelOf (table : LabelTable.Table) (insn : Insn) : List (String × Nat) :=
+  match target? insn with
+  | none => []
+  | some name =>
+    match table.lookup name with
+    | none => []
+    | some pos => [(name, pos)]
+
+/-- `encodeList` with the labels read from a table. -/
+def encodeListWith (table : LabelTable.Table) (roBase : UInt64) (roSize startPc : Nat) :
+    List Insn → Except String (List UInt8 × Nat)
+  | [] => .ok ([], startPc)
+  | insn :: rest =>
+    match encodeInsn (labelOf table insn) roBase roSize startPc insn with
+    | .error e => .error e
+    | .ok b =>
+      match encodeListWith table roBase roSize (startPc + insn.slotCount) rest with
+      | .error e => .error e
+      | .ok (bs, endPc) => .ok (b.data.toList ++ bs, endPc)
+
+private theorem findLabelPc_labelOf (lp : List (String × Nat)) (insn : Insn) (name : String)
+    (h : target? insn = some name) :
+    findLabelPc (labelOf (LabelTable.ofLabels lp) insn) name = findLabelPc lp name := by
+  simp only [labelOf, h, LabelTable.lookup_ofLabels, findLabelPc]
+  cases found : lp.find? (fun entry => entry.1 == name) with
+  | none => simp only [Option.map_none, List.find?_nil]
+  | some entry => simp only [Option.map_some, List.find?_cons, BEq.rfl]
+
+private theorem encodeInsn_labelOf (lp : List (String × Nat)) (roBase : UInt64) (roSize pc : Nat) (insn : Insn) :
+    encodeInsn (labelOf (LabelTable.ofLabels lp) insn) roBase roSize pc insn = encodeInsn lp roBase roSize pc insn := by
+  have same := findLabelPc_labelOf lp insn
+  cases insn
+  case ja name => simp only [encodeInsn, encJmp, same name rfl]
+  case jccReg c d s name => simp only [encodeInsn, encJmp, same name rfl]
+  case jccImm c d i name => simp only [encodeInsn, encJmp, same name rfl]
+  case callLocal name => simp only [encodeInsn, same name rfl]
+  all_goals rfl
+
+theorem encodeList_of_table {lp : List (String × Nat)} {table : LabelTable.Table} {roBase : UInt64}
+    {roSize startPc : Nat} {xs : List Insn} {result : Except String (List UInt8 × Nat)}
+    (htable : LabelTable.ofLabels lp = table)
+    (h : encodeListWith table roBase roSize startPc xs = result) :
+    encodeList lp roBase roSize startPc xs = result := by
+  subst htable
+  rw [← h]
+  clear h
+  induction xs generalizing startPc with
+  | nil => rfl
+  | cons insn rest ih => simp only [encodeList, encodeListWith, encodeInsn_labelOf, ih]
 
 theorem encodeList_append (lp : List (String × Nat)) (roBase : UInt64) (roSize : Nat) :
     ∀ (a c : List Insn) (startPc midPc endPc : Nat) (x y : List UInt8),
