@@ -1,0 +1,41 @@
+name: calls-hunt-1227
+on:
+  push:
+    branches: [ci/calls-1227*]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore lake cache from lake-stray artifact
+        env:
+          GH_TOKEN: "${{ github.token }}"
+        run: |
+          gh run download 52027919161 -R "$GITHUB_REPOSITORY" -n lake-stray && tar --zstd -xf lake.tar.zst && rm lake.tar.zst
+      - name: Prebuild Rust tests in background
+        run: |
+          (cargo test --manifest-path svm-runner/Cargo.toml --no-run --test calls_hunt --test model_gaps > /tmp/cargo.log 2>&1; echo done >> /tmp/cargo.log) &
+      - name: Build lean-svm and Examples.CallsHunt
+        run: |
+          set -o pipefail
+          lake build lean-svm Examples.CallsHunt Examples.ModelGaps Examples.CallsHuntModel 2>&1 | tail -120
+      - name: Evaluate Lean model on I01-I20
+        run: |
+          lake env lean Examples/CallsHuntModel.lean
+      - name: Run LiteSVM differential suite (I01-I20)
+        run: |
+          while [ "$(tail -1 /tmp/cargo.log)" != done ]; do sleep 2; done
+          cat /tmp/cargo.log | tail -20
+          cargo test --manifest-path svm-runner/Cargo.toml --test calls_hunt -- --nocapture --test-threads=1
+      - name: Check upstream model_gaps on ef16db5
+        if: always()
+        run: |
+          cargo test --manifest-path svm-runner/Cargo.toml --test model_gaps -- --nocapture --test-threads=1
