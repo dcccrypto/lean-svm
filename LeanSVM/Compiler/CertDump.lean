@@ -1218,6 +1218,12 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
 
+private def renderLabelTable (name : String) (table : SBPF.LabelTable.Table) : String :=
+  let rec text : SBPF.LabelTable.Table → String
+    | .leaf => ".leaf"
+    | .node left key pos right => s!"(.node {text left} {key} {pos} {text right})"
+  s!"def {name} : _root_.LeanSVM.SBPF.LabelTable.Table := data_term%\n" ++ wrapLines 2 116 (text table) ++ "\n\n"
+
 /-- About how many instructions one piece of the machine walk covers. -/
 private def pieceInsns : Nat := 128
 
@@ -1253,13 +1259,14 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     state first count acc.head! :: acc
   let states := states.reverse.toArray
   let args := s!"{spec} optProg wholeInsns {offset} {size}"
+  let tableArgs := s!"{spec} optProg wholeInsns wholeTable {offset} {size}"
   -- the blocks from `first` on pass from any code of the length reached before them
   let fromStmt (first : Nat) (st : MachineReplayWalk.St) :=
     s!"∀ code : _root_.Array _root_.LeanSVM.SBPF.Insn, code.size = {st.1.size} →\n" ++
     s!"    {w}blocksFrom {args} {first} (code, {st.2}) = true"
   let indexed := pieces.zipIdx
   let thms := indexed.map fun ((first, count), k) =>
-    s!"theorem {name}Piece_{k} : {w}pieceOk2 {args}\n" ++
+    s!"theorem {name}Piece_{k} : {w}pieceOk3 {tableArgs}\n" ++
     s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
   let last := pieces.length
   let join :=
@@ -1267,7 +1274,7 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
       s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
-      s!"  {w}blocksFrom_piece2 {name}Piece_{k} {name}From_{k + 1}\n") ++
+      s!"  {w}blocksFrom_piece3 wholeTable_eq {name}Piece_{k} {name}From_{k + 1}\n") ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
     s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
     s!"({name}From_0 #[] _root_.rfl)\n"
@@ -1653,6 +1660,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
     renderWholeInsns res.insns ++
+    "-- The positions of the labels in `wholeInsns`, as a search tree.\n" ++
+    renderLabelTable "wholeTable" (SBPF.LabelTable.ofLabels (CodeTree.labelsFrom 0 res.insns.toList)) ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
   let spillData := renderSpillCert "spillCert" spillCert
@@ -1772,6 +1781,16 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
     "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
     "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
+  -- That each call reaches its target is checked with the tree of the text's labels.
+  let callUnit :=
+    "theorem callsFit : _root_.LeanSVM.Compiler.ElfReplay.callOffsetsFitAt labelTree.find wholeInsns.toList 0\n" ++
+    "    = true := by kernel_rfl\n"
+  let asmCalls :=
+    "theorem asmCalls : _root_.LeanSVM.SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+    "    (_root_.LeanSVM.SBPF.AssembleBridge.collectLabelsFrom wholeInsns.toList [] 0).1\n" ++
+    "    wholeInsns.toList 0 = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.callOffsetsFit_of_collected labelTree.find _ _ _ labelWitness.hStep\n" ++
+    "    labelTable callsFit\n\n"
   let replayDefs :=
     regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
@@ -1871,10 +1890,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"    hostSafe := certHostSafe{witnessArg},\n" ++
     "    cellClean := certCellClean }\n\n" ++
     (if premise then "" else
+      asmCalls ++
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
       "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
-      "    h, asmLabels, _root_.Bool.true_and]\n" ++
+      "    h, asmLabels, asmCalls, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
@@ -1919,9 +1939,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- memory that grow with the square of their count.\n" ++
     "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
     "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
-    "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
+    "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allNew _ (by decide +kernel)\n\n"
   let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ regText.whole ++ narrowText.whole ++
     lowerPre
+  let tableUnit :=
+    "theorem wholeTable_eq : _root_.LeanSVM.SBPF.LabelTable.ofLabels\n" ++
+    "    (_root_.LeanSVM.Compiler.CodeTree.labelsFrom 0 wholeInsns.toList) = wholeTable := by kernel_rfl\n"
   let numbered (stem : String) (needs : List String) (texts : List String) :=
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
   let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)
@@ -1934,8 +1957,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     numbered "narrowFacts" ["programs"] (packData factModuleBytes narrowText.data)
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
-           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
-             regText.units ++ narrowText.units,
+           side := elfDefs :: tableUnit :: callUnit :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++
+             tableThms ++ regText.units ++ narrowText.units,
            steps := stepUnits,
            rest := replayDefs }
 

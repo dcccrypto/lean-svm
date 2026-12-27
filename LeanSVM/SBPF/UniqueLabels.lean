@@ -5,6 +5,7 @@
   memory. Here each name becomes a number once, and the numbers go into a search tree.
 -/
 import LeanSVM.SBPF.AssembleBridge
+import LeanSVM.SBPF.LabelTable
 import LeanSVM.Verify.Hygiene
 import Std.Data.TreeSet
 
@@ -69,8 +70,14 @@ theorem uniqueLabels_of_allFresh (names : List String)
   have hn := (nodup_of_allFresh _ _ h).1
   exact hn.of_map _ fun a b hab he => hab (congrArg (fun s : String => nameCode s.toList) he)
 
+/-- The same with the numbers of `LabelTable`, which the kernel gets from the bytes of a name in less time. -/
+theorem uniqueLabels_of_allNew (names : List String) (h : LabelTable.allNew names .leaf = true) :
+    uniqueLabels names = true :=
+  uniqueLabels_of_nodup names (LabelTable.nodup_of_allNew names _ h).1
+
 end LeanSVM.SBPF.AssembleBridge
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh"
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allNew"

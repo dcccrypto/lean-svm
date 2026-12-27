@@ -195,6 +195,57 @@ theorem encodeList_of_encodeListAt (look : String → Except String Nat) (lp : L
           encodeList_of_encodeListAt look lp agrees roBase roSize rest _ _ hrest]
         exact h
 
+/-- `callOffsetsFitInt32` with the lookup of a call's target as an argument. -/
+def callOffsetsFitAt (look : String → Except String Nat) : List Insn → Nat → Bool
+  | [], _ => true
+  | insn :: rest, pc =>
+    (match insn with
+      | .callLocal tgt =>
+        match look tgt with
+        | .error _ => false
+        | .ok tPc =>
+          let d : Int := (tPc : Int) - ((pc + 1 : Nat) : Int)
+          decide (-2147483648 ≤ d) && decide (d ≤ 2147483647)
+      | _ => true) && callOffsetsFitAt look rest (pc + insn.slotCount)
+
+/-- What fits with a lookup that agrees with the table fits with the table. -/
+theorem callOffsetsFit_of_callOffsetsFitAt (look : String → Except String Nat) (lp : List (String × Nat))
+    (agrees : ∀ name pc, look name = .ok pc → findLabelPc lp name = .ok pc) :
+    ∀ (insns : List Insn) (pc : Nat), callOffsetsFitAt look insns pc = true →
+      AssembleBridge.callOffsetsFitInt32 lp insns pc = true
+  | [], _, _ => rfl
+  | insn :: rest, pc, h => by
+    simp only [callOffsetsFitAt, Bool.and_eq_true] at h
+    simp only [AssembleBridge.callOffsetsFitInt32, Bool.and_eq_true]
+    refine ⟨?_, callOffsetsFit_of_callOffsetsFitAt look lp agrees rest _ h.2⟩
+    have hInsn := h.1
+    cases insn with
+    | callLocal tgt =>
+      simp only at hInsn
+      split at hInsn
+      · cases hInsn
+      · rename_i tPc hLook
+        have hTable := agrees _ _ hLook
+        unfold findLabelPc at hTable
+        split at hTable
+        · rename_i nm t hFind
+          cases hTable
+          simp only [AssembleBridge.callOffsetOk, hFind, Option.elim_some]
+          exact hInsn
+        · cases hTable
+    | _ => rfl
+
+/-- The same for the labels of the instructions themselves, as `checkAsmBridge` asks for it. -/
+theorem callOffsetsFit_of_collected (look : String → Except String Nat) (insns : List Insn)
+    (lp : List (String × Nat)) (endPc : Nat) (collected : collectLabelsFrom insns [] 0 = (lp, endPc))
+    (agrees : ∀ name pc, look name = .ok pc → findLabelPc lp name = .ok pc)
+    (fits : callOffsetsFitAt look insns 0 = true) :
+    AssembleBridge.callOffsetsFitInt32 (AssembleBridge.collectLabelsFrom insns [] 0).1 insns 0 = true := by
+  have same : AssembleBridge.collectLabelsFrom insns [] 0 = collectLabelsFrom insns [] 0 := rfl
+  rw [same, collected]
+  exact callOffsetsFit_of_callOffsetsFitAt look lp agrees insns 0 fits
+
 end LeanSVM.Compiler.ElfReplay
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.LabelTree."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.callOffsetsFit_of_collected"
