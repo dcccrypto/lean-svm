@@ -23,6 +23,7 @@ const SYSTEM: Address = Address::new_from_array([0; 32]);
 const TOKEN: Address = Address::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const NATIVE_MINT: Address = Address::from_str_const("So11111111111111111111111111111111111111112");
 const INCINERATOR: Address = Address::from_str_const("1nc1nerator11111111111111111111111111111111");
+const CLOCK_SYSVAR: Address = Address::from_str_const("SysvarC1ock11111111111111111111111111111111");
 const LAMPORTS_PER_BYTE: u64 = 2575;
 const TOKEN_MIN: u64 = 754_475;
 
@@ -67,7 +68,7 @@ fn send_signers(
     payer: &Keypair,
     extra: &[&Keypair],
     ix: Instruction,
-) -> Result<Vec<u8>, TransactionError> {
+) -> Result<Vec<u8>, (TransactionError, Vec<String>)> {
     let msg = Message::new(&[ix], Some(&payer.pubkey()));
     let mut signers: Vec<&Keypair> = vec![payer];
     for k in extra {
@@ -78,7 +79,7 @@ fn send_signers(
     let tx = Transaction::new(&signers, msg, svm.latest_blockhash());
     svm.send_transaction(tx)
         .map(|m| m.return_data.data)
-        .map_err(|e| e.err)
+        .map_err(|e| (e.err, e.meta.logs))
 }
 
 fn put(svm: &mut LiteSVM, key: Address, owner: Address, lamports: u64, data: Vec<u8>) {
@@ -158,10 +159,13 @@ fn mk_ix(
     v
 }
 
-fn report(name: &str, r: &Result<Vec<u8>, TransactionError>) {
+fn report(name: &str, r: &Result<Vec<u8>, (TransactionError, Vec<String>)>) {
     match r {
         Ok(d) => println!("CHAIN {name}: OK ret={d:?}"),
-        Err(e) => println!("CHAIN {name}: ERR({e:?})"),
+        Err((e, logs)) => {
+            let tail: Vec<&str> = logs.iter().rev().take(3).rev().map(|s| s.as_str()).collect();
+            println!("CHAIN {name}: ERR({e:?}) logs={tail:?}");
+        }
     }
 }
 
@@ -177,7 +181,11 @@ fn run_all_i01_to_i20() {
 
     // === I01: Writable program account credited via System::Transfer & UnwrapLamports ===
     {
-        for (tag, mode) in [("I01_sys_transfer_to_exec_raw", 0u8), ("I01_sys_transfer_to_exec_sdk", 9u8)] {
+        for (tag, mode, n_i) in [
+            ("I01_sys_transfer_to_exec_raw", 0u8, 2u8),
+            ("I01_sys_transfer_to_exec_no_info", 0u8, 1u8),
+            ("I01_sys_transfer_to_exec_sdk", 9u8, 2u8),
+        ] {
             let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
@@ -196,7 +204,7 @@ fn run_all_i01_to_i20() {
                     AccountMeta::new_readonly(Address::new_from_array([3; 32]), false),
                     AccountMeta::new_readonly(Address::new_from_array([4; 32]), false),
                 ],
-                data: mk_ix(2, 2, &[(0, 1, 1), (1, 1, 0)], &[0, 1], mode, 0, &cpi),
+                data: mk_ix(2, n_i, &[(0, 1, 1), (1, 1, 0)], &[0, 1], mode, 0, &cpi),
             };
             let r = send_signers(&mut svm, &payer, &[&src], ix);
             let after = svm.get_account(&prog_b).unwrap().lamports;
@@ -230,10 +238,11 @@ fn run_all_i01_to_i20() {
         println!("  I01_unwrap_to_exec_raw: prog_b lamports {before} -> {after}");
     }
 
-    // === I02: Running program / System / SPL Token passed writable at top-level and forwarded writable ===
+    // === I02: Running program / System / Clock / SPL Token passed writable at top-level and forwarded writable ===
     for (tag, target) in [
         ("I02_self_prog_writable_cpi", prog_a),
         ("I02_system_writable_cpi", SYSTEM),
+        ("I02_clock_writable_cpi", CLOCK_SYSVAR),
         ("I02_token_writable_cpi", TOKEN),
     ] {
         let (mut svm, payer) = new_svm();
@@ -555,6 +564,7 @@ fn run_all_i01_to_i20() {
             ("I12a_spl_transfer_0_RO", vec![(0,0,0),(1,0,0),(2,0,1)], [vec![3], 0u64.to_le_bytes().to_vec()].concat()),
             ("I12b_spl_transferChecked_0_RO", vec![(0,0,0),(3,0,0),(1,0,0),(2,0,1)], [vec![12], 0u64.to_le_bytes().to_vec(), vec![6]].concat()),
             ("I12c_spl_transfer_self_100_RO", vec![(0,0,0),(0,0,0),(2,0,1)], [vec![3], 100u64.to_le_bytes().to_vec()].concat()),
+            ("I12h_spl_transferChecked_self_100_RO", vec![(0,0,0),(3,0,0),(0,0,0),(2,0,1)], [vec![12], 100u64.to_le_bytes().to_vec(), vec![6]].concat()),
             ("I12d_spl_mintto_0_RO", vec![(3,0,0),(1,0,0),(2,0,1)], [vec![7], 0u64.to_le_bytes().to_vec()].concat()),
             ("I12e_spl_burn_0_RO", vec![(0,0,0),(3,0,0),(2,0,1)], [vec![8], 0u64.to_le_bytes().to_vec()].concat()),
             ("I12f_spl_setAuth_same_RO", vec![(0,0,0),(2,0,1)], [vec![6, 2, 1], auth.pubkey().to_bytes().to_vec()].concat()),
@@ -577,6 +587,26 @@ fn run_all_i01_to_i20() {
                 data: mk_ix(ms.len() as u8, 4, &ms, &[0, 1, 2, 3], 0, 0, &cpi),
             };
             report(tag, &send_signers(&mut svm, &payer, &[&auth], ix));
+        }
+        // UnwrapLamports(0) with RO src & dst
+        {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &flex_elf).unwrap();
+            let wsol = spl_tok(&NATIVE_MINT, &auth.pubkey(), 100_000, 1, None, Some(TOKEN_MIN), None);
+            put(&mut svm, src, TOKEN, TOKEN_MIN + 100_000, wsol);
+            put(&mut svm, dst, SYSTEM, 1_000_000, vec![]);
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![
+                    AccountMeta::new_readonly(TOKEN, false),
+                    AccountMeta::new_readonly(src, false),
+                    AccountMeta::new_readonly(dst, false),
+                    AccountMeta::new_readonly(auth.pubkey(), true),
+                    AccountMeta::new_readonly(mint, false),
+                ],
+                data: mk_ix(3, 3, &[(0,0,0),(1,0,0),(2,0,1)], &[0,1,2], 0, 0, &[&[45,1][..], &0u64.to_le_bytes()].concat()),
+            };
+            report("I12i_spl_unwrap_0_RO", &send_signers(&mut svm, &payer, &[&auth], ix));
         }
         // System::Transfer(0) with RO non-empty non-system from & RO to
         let (mut svm, payer) = new_svm();
@@ -657,6 +687,7 @@ fn run_all_i01_to_i20() {
         run_tok("I13c_setAuth_trailing_byte_none", normal.clone(), 1_000_000, false, &[(0,1,0),(2,0,1)], &[6, 3, 0, 0xFF]);
         run_tok("I13c_setAuth_trailing_byte_some", normal, 1_000_000, false, &[(0,1,0),(2,0,1)], &[&[6,3,1][..], dst.as_ref(), &[0xFF]].concat());
         run_tok("I13d_unwrap_self_100", normal_wsol.clone(), TOKEN_MIN + 100_000, true, &[(0,1,0),(0,1,0),(2,0,1)], &[&[45,1][..], &100u64.to_le_bytes()].concat());
+        run_tok("I13f_unwrap_below_reserve", normal_wsol.clone(), TOKEN_MIN + 50, true, &[(0,1,0),(1,1,0),(2,0,1)], &[&[45,1][..], &100u64.to_le_bytes()].concat());
         // UnwrapLamports to empty account (10 lamports) vs incinerator
         for (tag, target_key) in [("I13d_unwrap_empty_normal_10", dst), ("I13d_unwrap_empty_incinerator_10", INCINERATOR)] {
             let (mut svm, payer) = new_svm();
@@ -696,10 +727,15 @@ fn run_all_i01_to_i20() {
         }
     }
 
-    // === I14: Depth 4 vs Depth 5 ===
+    // === I14: Depth 4, 5, 8, 9 ===
     {
         let relay_elf = compile("depthRelay");
-        for (tag, hops) in [("I14_depth_4_hops3", 3u8), ("I14_depth_5_hops4", 4u8)] {
+        for (tag, hops) in [
+            ("I14_depth_4_hops3", 3u8),
+            ("I14_depth_5_hops4", 4u8),
+            ("I14_depth_8_hops7", 7u8),
+            ("I14_depth_9_hops8", 8u8),
+        ] {
             let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &relay_elf).unwrap();
             let ix = Instruction {
@@ -711,10 +747,10 @@ fn run_all_i01_to_i20() {
         }
     }
 
-    // === I15: infosLen 64/65/128/129 and meta flag = 2 ===
+    // === I15: infosLen 1/32/64/65/128/129, meta flag = 2, 1232-byte tx limit ===
     {
         let many_elf = compile("manyInfosCpi");
-        for cnt in [64u8, 65, 128, 129] {
+        for cnt in [1u8, 32, 64, 65, 128, 129] {
             let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &many_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
@@ -747,6 +783,18 @@ fn run_all_i01_to_i20() {
             data: mk_ix(1, 1, &[(0, 2, 0)], &[0], 0, 0, &[9]),
         };
         report("I15b_meta_writable_2", &send_signers(&mut svm, &payer, &[], ix));
+        // I15c: 1,232-byte serialized tx limit (1 sig = 65 bytes + message_data.len())
+        for (tag, payload_len) in [("I15c_tx_size_1232", 1062usize), ("I15c_tx_size_1233", 1063usize), ("I15c_tx_size_1300", 1130usize)] {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_b, &insp_elf).unwrap();
+            let data = vec![9u8; payload_len];
+            let ix = Instruction { program_id: prog_b, accounts: vec![], data };
+            let msg = Message::new(&[ix], Some(&payer.pubkey()));
+            let tx = Transaction::new(&[&payer], msg, svm.latest_blockhash());
+            let sz = 65 + tx.message_data().len();
+            let r = svm.send_transaction(tx).map(|m| m.return_data.data).map_err(|e| (e.err, e.meta.logs));
+            report(&format!("{tag}_wire{sz}"), &r);
+        }
     }
 
     // === I17: infoResizeSelf ===
@@ -788,19 +836,51 @@ fn run_all_i01_to_i20() {
         };
         report("I18_initAcc3_dirty_0_64", &send_signers(&mut svm, &payer, &[], ix));
 
-        // I19: Trailing bytes on Transfer, MintTo
+        // I18b: InitAcc3 with dirty byte at offset 70 (in 64..165) while state@108 == 0
+        {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &flex_elf).unwrap();
+            let mut dirty2 = vec![0u8; 165];
+            dirty2[70] = 0xAA;
+            put(&mut svm, acc, TOKEN, TOKEN_MIN, dirty2);
+            put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&own, 1000, 6));
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![
+                    AccountMeta::new_readonly(TOKEN, false),
+                    AccountMeta::new(acc, false),
+                    AccountMeta::new_readonly(mint, false),
+                    AccountMeta::new_readonly(own, false),
+                    AccountMeta::new_readonly(Address::new_from_array([4; 32]), false),
+                ],
+                data: mk_ix(2, 2, &[(0,1,0),(1,0,0)], &[0,1], 0, 0, &[&[18u8][..], own.as_ref()].concat()),
+            };
+            report("I18b_initAcc3_dirty_64_165", &send_signers(&mut svm, &payer, &[], ix));
+        }
+
+        // I19: Trailing bytes on ALL 7 SPL Token ops (with distinct mint=[4;32]!)
         let auth = Keypair::new();
+        let mint4 = Address::new_from_array([4; 32]);
         let src = Address::new_from_array([1; 32]);
         let dst = Address::new_from_array([2; 32]);
-        for (tag, ms, cpi) in [
-            ("I19_transfer_trailing", vec![(0,1,0),(1,1,0),(2,0,1)], [&[3u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
-            ("I19_mintto_trailing", vec![(3,1,0),(1,1,0),(2,0,1)], [&[7u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
+        for (tag, is_wsol, ms, cpi) in [
+            ("I19_transfer_trailing", false, vec![(0,1,0),(1,1,0),(2,0,1)], [&[3u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
+            ("I19_transferChecked_trailing", false, vec![(0,1,0),(3,0,0),(1,1,0),(2,0,1)], [&[12u8][..], &10u64.to_le_bytes(), &[6, 0xFF]].concat()),
+            ("I19_mintto_trailing", false, vec![(3,1,0),(1,1,0),(2,0,1)], [&[7u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
+            ("I19_burn_trailing", false, vec![(0,1,0),(3,1,0),(2,0,1)], [&[8u8][..], &10u64.to_le_bytes(), &[0x00]].concat()),
+            ("I19_unwrap_none_trailing", true, vec![(0,1,0),(1,1,0),(2,0,1)], vec![45u8, 0, 0xFF]),
+            ("I19_unwrap_some_trailing", true, vec![(0,1,0),(1,1,0),(2,0,1)], [&[45u8, 1][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
         ] {
             let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
-            put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
-            put(&mut svm, src, TOKEN, 1_000_000, spl_tok(&mint, &auth.pubkey(), 1000, 1, None, None, None));
-            put(&mut svm, dst, TOKEN, 1_000_000, spl_tok(&mint, &auth.pubkey(), 0, 1, None, None, None));
+            put(&mut svm, mint4, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
+            if is_wsol {
+                put(&mut svm, src, TOKEN, TOKEN_MIN + 1000, spl_tok(&NATIVE_MINT, &auth.pubkey(), 1000, 1, None, Some(TOKEN_MIN), None));
+                put(&mut svm, dst, SYSTEM, 1_000_000, vec![]);
+            } else {
+                put(&mut svm, src, TOKEN, 1_000_000, spl_tok(&mint4, &auth.pubkey(), 1000, 1, None, None, None));
+                put(&mut svm, dst, TOKEN, 1_000_000, spl_tok(&mint4, &auth.pubkey(), 0, 1, None, None, None));
+            }
             let ix = Instruction {
                 program_id: prog_a,
                 accounts: vec![
@@ -808,14 +888,33 @@ fn run_all_i01_to_i20() {
                     AccountMeta::new(src, false),
                     AccountMeta::new(dst, false),
                     AccountMeta::new_readonly(auth.pubkey(), true),
-                    AccountMeta::new(mint, false),
+                    AccountMeta::new(mint4, false),
                 ],
-                data: mk_ix(3, 4, &ms, &[0, 1, 2, 3], 0, 0, &cpi),
+                data: mk_ix(ms.len() as u8, 4, &ms, &[0, 1, 2, 3], 0, 0, &cpi),
             };
             report(tag, &send_signers(&mut svm, &payer, &[&auth], ix));
         }
+        // I19 initAcc3 trailing
+        {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &flex_elf).unwrap();
+            put(&mut svm, acc, TOKEN, TOKEN_MIN, vec![0u8; 165]);
+            put(&mut svm, mint4, TOKEN, 1_000_000, spl_mint(&own, 1000, 6));
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![
+                    AccountMeta::new_readonly(TOKEN, false),
+                    AccountMeta::new(acc, false),
+                    AccountMeta::new_readonly(mint4, false),
+                    AccountMeta::new_readonly(own, false),
+                    AccountMeta::new_readonly(Address::new_from_array([5; 32]), false),
+                ],
+                data: mk_ix(2, 2, &[(0,1,0),(1,0,0)], &[0,1], 0, 0, &[&[18u8][..], own.as_ref(), &[0xFF]].concat()),
+            };
+            report("I19_initAcc3_trailing", &send_signers(&mut svm, &payer, &[], ix));
+        }
 
-        // I20a: System::Allocate(0) on RO account; I20b: System::Transfer trailing byte
+        // I20a..d: System::Allocate(0) RO, Transfer trailing, Assign same RO, Transfer self RO
         let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let a = Keypair::new();
@@ -851,5 +950,44 @@ fn run_all_i01_to_i20() {
             data: mk_ix(2, 2, &[(0, 1, 1), (1, 1, 0)], &[0, 1], 0, 0, &[&2u32.to_le_bytes()[..], &10u64.to_le_bytes(), &[0xFF]].concat()),
         };
         report("I20b_sys_transfer_trailing", &send_signers(&mut svm, &payer, &[&a], ix));
+
+        // I20c: System::Assign to same owner on RO account
+        {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &flex_elf).unwrap();
+            let a = Keypair::new();
+            put(&mut svm, a.pubkey(), prog_a, 1_000_000, vec![1,2,3,4]);
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![
+                    AccountMeta::new_readonly(SYSTEM, false),
+                    AccountMeta::new_readonly(a.pubkey(), false),
+                    AccountMeta::new_readonly(Address::new_from_array([2; 32]), false),
+                    AccountMeta::new_readonly(Address::new_from_array([3; 32]), false),
+                    AccountMeta::new_readonly(Address::new_from_array([4; 32]), false),
+                ],
+                data: mk_ix(1, 1, &[(0, 0, 0)], &[0], 0, 0, &[&1u32.to_le_bytes()[..], prog_a.as_ref()].concat()),
+            };
+            report("I20c_sys_assign_same_RO_nonSigner", &send_signers(&mut svm, &payer, &[], ix));
+        }
+        // I20d: System::Transfer self (a -> a, 100) on RO account
+        {
+            let (mut svm, payer) = new_svm();
+            svm.add_program(prog_a, &flex_elf).unwrap();
+            let a = Keypair::new();
+            put(&mut svm, a.pubkey(), SYSTEM, 1_000_000, vec![]);
+            let ix = Instruction {
+                program_id: prog_a,
+                accounts: vec![
+                    AccountMeta::new_readonly(SYSTEM, false),
+                    AccountMeta::new_readonly(a.pubkey(), true),
+                    AccountMeta::new_readonly(Address::new_from_array([2; 32]), false),
+                    AccountMeta::new_readonly(Address::new_from_array([3; 32]), false),
+                    AccountMeta::new_readonly(Address::new_from_array([4; 32]), false),
+                ],
+                data: mk_ix(2, 1, &[(0, 0, 1), (0, 0, 0)], &[0], 0, 0, &[&2u32.to_le_bytes()[..], &100u64.to_le_bytes()].concat()),
+            };
+            report("I20d_sys_transfer_self_100_RO", &send_signers(&mut svm, &payer, &[&a], ix));
+        }
     }
 }

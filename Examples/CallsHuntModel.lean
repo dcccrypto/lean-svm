@@ -105,8 +105,9 @@ def runAll : IO Unit := do
   }
   showCase "I01_unwrap_to_exec_raw" txUnwrap flexCpi
 
-  -- I02: Running program / System / SPL Token passed writable at top-level and forwarded writable
-  for (tag, target) in [("I02_self_prog_writable_cpi", progA), ("I02_system_writable_cpi", systemProgId), ("I02_token_writable_cpi", splTokenProgId)] do
+  -- I02: Running program / System / Clock / SPL Token passed writable at top-level and forwarded writable
+  let clockKey : Pubkey := ⟨0x06a7d51718c774c9, 0x28566398691d5eb6, 0x8b5eb8a39b4b6d5c, 0x73555b6000000000⟩
+  for (tag, target) in [("I02_self_prog_writable_cpi", progA), ("I02_system_writable_cpi", systemProgId), ("I02_clock_writable_cpi", clockKey), ("I02_token_writable_cpi", splTokenProgId)] do
     let txW : HarnessTx := {
       programId := progA
       accounts := [
@@ -183,7 +184,8 @@ def runAll : IO Unit := do
         let m1 := memWriteU64 mem a1.lamportsPtr (l1 + l0)
         let m2 := memWriteU64 m1 a0.lamportsPtr 0
         let m3 := memWriteU64 m2 (a0.infoPtr + 16) 0
-        let m4 := writeBytes m3 a0.ownerPtr (List.replicate 32 0)
+        let m3b := memWriteU64 m3 (a0.lamportsPtr + 8) 0
+        let m4 := writeBytes m3b a0.ownerPtr (List.replicate 32 0)
         (0, m4)
       | _ => (1, mem)
     else defaultCpiHandler mem inv
@@ -360,9 +362,20 @@ def runAll : IO Unit := do
   showCase "I12a_spl_transfer_0_RO" (mkTokTx false false [(0,0,0),(1,0,0),(2,0,1)] ([3] ++ u64LeBytes 0)) flexCpi
   showCase "I12b_spl_transferChecked_0_RO" (mkTokTx false false [(0,0,0),(3,0,0),(1,0,0),(2,0,1)] ([12] ++ u64LeBytes 0 ++ [6])) flexCpi
   showCase "I12c_spl_transfer_self_100_RO" (mkTokTx false false [(0,0,0),(0,0,0),(2,0,1)] ([3] ++ u64LeBytes 100)) flexCpi
+  showCase "I12h_spl_transferChecked_self_100_RO" (mkTokTx false false [(0,0,0),(3,0,0),(0,0,0),(2,0,1)] ([12] ++ u64LeBytes 100 ++ [6])) flexCpi
   showCase "I12d_spl_mintto_0_RO" (mkTokTx false false [(3,0,0),(1,0,0),(2,0,1)] ([7] ++ u64LeBytes 0)) flexCpi
   showCase "I12e_spl_burn_0_RO" (mkTokTx false false [(0,0,0),(3,0,0),(2,0,1)] ([8] ++ u64LeBytes 0)) flexCpi
   showCase "I12f_spl_setAuth_same_RO" (mkTokTx false false [(0,0,0),(2,0,1)] ([6, 2, 1] ++ pubkeyToBytes pk3)) flexCpi
+  showCase "I12i_spl_unwrap_0_RO" {
+    programId := progA
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 854475, data := splTokenData nativeMintPubkey pk3 100000 1 none (some 754475), isWritable := false },
+      { key := pk2, owner := systemProgId, lamports := 1000000, isWritable := false },
+      { key := pk3, isSigner := true }, { key := pk4 }
+    ]
+    ixData := mkIx 3 3 [(0,0,0),(1,0,0),(2,0,1)] [0,1,2] 0 0 ([45, 1] ++ u64LeBytes 0)
+  } flexCpi
   showCase "I12g_sys_transfer_0_RO_nonempty_nonSys" {
     programId := progA
     accounts := [
@@ -402,28 +415,30 @@ def runAll : IO Unit := do
   showCase "I13c_setAuth_trailing_byte_some" (mkSingle srcD ([6, 3, 1] ++ pubkeyToBytes pk2 ++ [0xFF])) flexCpi
   let wsolNormal := splTokenData nativeMintPubkey pk3 100000 1 none (some 754475)
   showCase "I13d_unwrap_self_100" (mkSingle wsolNormal ([45, 1] ++ u64LeBytes 100) [(0,1,0),(0,1,0),(2,0,1)]) flexCpi
-
-  -- I14: Depth 4 vs Depth 5
-  let rec mkRelay (depth : Nat) : VerifyCpiHandler :=
-    match depth with
-    | 0 => defaultCpiHandler
-    | d + 1 => fun mem inv =>
-      if isProgInvBool progA mem inv then
-        match marshalCpiCalleeStateWith progA mem inv (mkRelay d) [pubkeyToBytes progA] with
-        | none => (1, mem)
-        | some cs =>
-          match depthRelay ACC_MEM_LO cs with
-          | .ok () cs' => (0, commitCpiCalleeWritable mem inv cs')
-          | .err _ _ => (1, mem)
-      else defaultCpiHandler mem inv
-  let txD (hops : UInt8) : HarnessTx := {
+  showCase "I13d_unwrap_empty_normal_10" {
     programId := progA
-    accounts := [{ key := progA, executable := true }]
-    ixData := bytesOfList [hops]
-    cpiHandler := mkRelay 6
-  }
-  showCase "I14_depth_4_hops3" (txD 3) depthRelay
-  showCase "I14_depth_5_hops4" (txD 4) depthRelay
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 854475, data := wsolNormal, isWritable := true },
+      { key := pk2, owner := systemProgId, lamports := 0, isWritable := true },
+      { key := pk3, isSigner := true }, { key := pk4 }
+    ]
+    ixData := mkIx 3 3 [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([45, 1] ++ u64LeBytes 10)
+  } flexCpi
+  showCase "I13f_unwrap_below_reserve" {
+    programId := progA
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 754525, data := wsolNormal, isWritable := true },
+      { key := pk2, owner := systemProgId, lamports := 1000000, isWritable := true },
+      { key := pk3, isSigner := true }, { key := pk4 }
+    ]
+    ixData := mkIx 3 3 [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([45, 1] ++ u64LeBytes 100)
+  } flexCpi
+
+  -- I14: Depth limit (model has no call-depth bound in sysInvokeSignedC / CalleeLink)
+  IO.println "MODEL I14_depth: no_depth_limit_in_sysInvokeSignedC_or_CalleeLink"
+  (← IO.getStdout).flush
 
   -- I15: infosLen 128 vs 129 (direct sysInvokeSignedC guard check) & meta flag = 2
   let sInf : SvmState := { mem := fun _ => 0, cpiHandler := fun m _ => (0, m) }
@@ -462,11 +477,22 @@ def runAll : IO Unit := do
 
   -- I18 / I19 / I20
   let dirtyHead := bytesOfList (List.replicate 64 0xFF ++ List.replicate 101 0)
+  let dirtyTail := bytesOfList (List.replicate 70 0 ++ [0xAA] ++ List.replicate 94 0)
   showCase "I18_initAcc3_dirty_0_64" {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
       { key := pk1, owner := splTokenProgId, lamports := 754475, data := dirtyHead, isWritable := true },
+      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := mintD },
+      { key := pk3 }, { key := pk4 }
+    ]
+    ixData := mkIx 2 2 [(0,1,0),(1,0,0)] [0,1] 0 0 ([18] ++ pubkeyToBytes pk3)
+  } flexCpi
+  showCase "I18b_initAcc3_dirty_64_165" {
+    programId := progA
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 754475, data := dirtyTail, isWritable := true },
       { key := pk2, owner := splTokenProgId, lamports := 1000000, data := mintD },
       { key := pk3 }, { key := pk4 }
     ]
@@ -484,7 +510,21 @@ def runAll : IO Unit := do
     ixData := mkIx ms.length.toUInt8 4 ms [0,1,2,3] 0 0 cpiD
   }
   showCase "I19_transfer_trailing" (txTrail ([3] ++ u64LeBytes 10 ++ [0xFF]) [(0,1,0),(1,1,0),(2,0,1)]) flexCpi
+  showCase "I19_transferChecked_trailing" (txTrail ([12] ++ u64LeBytes 10 ++ [6, 0xFF]) [(0,1,0),(3,0,0),(1,1,0),(2,0,1)]) flexCpi
   showCase "I19_mintto_trailing" (txTrail ([7] ++ u64LeBytes 10 ++ [0xFF]) [(3,1,0),(1,1,0),(2,0,1)]) flexCpi
+  showCase "I19_burn_trailing" (txTrail ([8] ++ u64LeBytes 10 ++ [0x00]) [(0,1,0),(3,1,0),(2,0,1)]) flexCpi
+  showCase "I19_unwrap_none_trailing" (mkSingle wsolNormal [45, 0, 0xFF] [(0,1,0),(1,1,0),(2,0,1)]) flexCpi
+  showCase "I19_unwrap_some_trailing" (mkSingle wsolNormal ([45, 1] ++ u64LeBytes 10 ++ [0xFF]) [(0,1,0),(1,1,0),(2,0,1)]) flexCpi
+  showCase "I19_initAcc3_trailing" {
+    programId := progA
+    accounts := [
+      { key := splTokenProgId, executable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 754475, data := bytesOfList (List.replicate 165 0), isWritable := true },
+      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := mintD },
+      { key := pk3 }, { key := pk4 }
+    ]
+    ixData := mkIx 2 2 [(0,1,0),(1,0,0)] [0,1] 0 0 ([18] ++ pubkeyToBytes pk3 ++ [0xFF])
+  } flexCpi
   showCase "I20a_sys_allocate_0_RO" {
     programId := progA
     accounts := [
@@ -503,6 +543,24 @@ def runAll : IO Unit := do
       { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 2 2 [(0,1,1),(1,1,0)] [0,1] 0 0 (u32LeBytes 2 ++ u64LeBytes 10 ++ [0xFF])
+  } flexCpi
+  showCase "I20c_sys_assign_same_RO_nonSigner" {
+    programId := progA
+    accounts := [
+      { key := systemProgId, executable := true },
+      { key := pk1, owner := progA, lamports := 1000000, data := bytesOfList [1,2,3,4], isSigner := false, isWritable := false },
+      { key := pk2 }, { key := pk3 }, { key := pk4 }
+    ]
+    ixData := mkIx 1 1 [(0,0,0)] [0] 0 0 (u32LeBytes 1 ++ pubkeyToBytes progA)
+  } flexCpi
+  showCase "I20d_sys_transfer_self_100_RO" {
+    programId := progA
+    accounts := [
+      { key := systemProgId, executable := true },
+      { key := pk1, owner := systemProgId, lamports := 1000000, isSigner := true, isWritable := false },
+      { key := pk2 }, { key := pk3 }, { key := pk4 }
+    ]
+    ixData := mkIx 2 1 [(0,0,1),(0,0,0)] [0] 0 0 (u32LeBytes 2 ++ u64LeBytes 100)
   } flexCpi
 
 end Examples.CallsHuntModel
