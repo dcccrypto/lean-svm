@@ -19,7 +19,7 @@ def returnDataEntry (input : Ptr) : SolanaM Unit := do
   setReturnData (input + 96) 8
 
 /-- `sol_set_return_data` refuses more than 1024 bytes, so this program errs when the first word
-    is not zero. Fixture for programs with a refusing path (`scripts/check-certify-kernel/Refusal.lean`). -/
+    is not zero. Fixture for programs with a refusing path. -/
 def refusingReturnDataEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   if n == 0 then setReturnData (input + 96) 8

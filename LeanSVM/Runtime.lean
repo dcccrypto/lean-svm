@@ -3725,6 +3725,11 @@ theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusal
   · rename_i h
     exact fun eq => h (beq_iff_eq.mpr eq)
 
+/-- The array of account infos ends below the input, also when it is empty. Solana refuses a call otherwise, because a
+called program could write what lies there (`cpi.rs:917-922`). -/
+def cpiInfosBelowInput (infosPtr infosLen : UInt64) : Bool :=
+  decide (infosPtr.toNat + 56 * infosLen.toNat < ACC_MEM_LO.toNat)
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     pins every account pointer and authoritative caller slot (`cpiAccountInfosValid`),
@@ -3734,7 +3739,7 @@ theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusal
     writable-account writeback boundary (`cpiAddrWritable`). -/
 @[noinline] def sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 || !cpiInfosBelowInput infosPtr infosLen ||
       !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat) then
     .err 1 s
   else

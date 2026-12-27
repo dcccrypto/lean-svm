@@ -5,7 +5,7 @@
     2. Unconditional interprocedural dead-helper elimination soundness (`removeDeadHelpers_evalIRProg_sound`)
     3. Universal same-program → interprocedural whole-program lifting (`lift_sameProg_to_interproc`)
     4. Sound per-pass translation validators with pure-kernel Lean 4 proofs over `evalIRProgBlocks`:
-       - `checkForwardOptStep` (`forwardOptPass`: const/alias/range/addOff/stackOff/cmpDef dataflow,
+       - `checkForwardMaskStep` (`forwardOptPass`: const/alias/range/addOff/stackOff/cmpDef dataflow,
          algebraic & power-of-2 strength reduction, `VRange` ALU32→64 & mask elim, local ALU/load CSE,
          store-to-load forwarding, `sol_memset_` inline expansion, compare-branch fusion)
        - `checkJumpThreadStep` (`jumpThreadPass`: constant-edge threading & dispatch inlining)

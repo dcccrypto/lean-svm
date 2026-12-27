@@ -95,12 +95,10 @@ def bindL (l : Vars) : List MonoVar → List MonoVal → Option Vars
   | p :: ps, x :: xs => bindL ((p, x) :: l) ps xs
   | _, _ => none
 
-/-- The two syscalls that read memory have no meaning yet. -/
-def externOk (sym : String) : Bool := !(sym == "sol_sha256")
-
 /-- The syscalls that can be refused. -/
 def refusalSyms : List String := ["sol_set_return_data", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
-  "sol_create_program_address", "sol_try_find_program_address", "sol_invoke_signed_c"]
+  "sol_create_program_address", "sol_try_find_program_address", "sol_invoke_signed_c",
+  "sol_sha256"]
 
 /-- When a syscall of `refusalSyms` answers an error: exactly when the source action does. The only
     way to `Out.refused`. -/
@@ -117,6 +115,10 @@ def refusal (sym : String) (args : List MonoVal) (mc : MonoMach) : Option (UInt6
     | .ok _ _ => none
   | "sol_get_rent_sysvar", [.scalar p] =>
     match sysGetRent p (SvmState.ofMemMeta mc.mem mc.host) with
+    | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+    | .ok _ _ => none
+  | "sol_sha256", [.scalar a, .scalar b, .scalar c] =>
+    match sysSha256 a b c (SvmState.ofMemMeta mc.mem mc.host) with
     | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
     | .ok _ _ => none
   | "sol_create_program_address", [.scalar a, .scalar b, .scalar c, .scalar d] =>
@@ -152,7 +154,6 @@ def denoteRhsR (call : Calls) (l : Vars) : MonoRhs → R
     | some xs => applyFnR m ro call fn xs mc
     | none => none
   | .externCall sym args => fun mc =>
-    if externOk sym = false then none else
     match atoms l args with
     | none => none
     | some xs =>
@@ -645,6 +646,14 @@ theorem refusal_trap {e : MonoEnv} {l : Vars} (hA : Agrees e l) {sym : String} {
         simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
       simp only [evalRhs, he, sysArgs, hn]
     · cases hr
+  · rename_i a b d _
+    split at hr
+    · rename_i c s hs
+      have hn : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_sha256" (a, b, d, 0, 0)
+          mc.mem mc.host = none := by
+        simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
+      simp only [evalRhs, he, sysArgs, hn]
+    · cases hr
   · rename_i a b d f _
     split at hr
     · rename_i c s hs
@@ -693,15 +702,12 @@ theorem rhs_done (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs : M
   | ctor tag args => simp only [denoteRhsR, evalRhs_env m ro hA] at h; exact plain_reaches m ro h hrest
   | proj i src => simp only [denoteRhsR, evalRhs_env m ro hA] at h; exact plain_reaches m ro h hrest
   | externCall sym args =>
-    cases hx : externOk sym with
-    | false => simp [denoteRhsR, hx] at h
-    | true =>
-      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, evalRhs_env m ro hA] at h
-      split at h
+    simp only [denoteRhsR, evalRhs_env m ro hA] at h
+    split at h
+    · cases h
+    · split at h
       · cases h
-      · split at h
-        · cases h
-        · exact plain_reaches m ro h hrest
+      · exact plain_reaches m ro h hrest
   | app fn args =>
     simp only [denoteRhsR] at h
     cases ha' : atoms l args with
@@ -757,20 +763,17 @@ theorem rhs_refused (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs 
   | ctor tag args => simp only [denoteRhsR, evalRhs_env m ro hA] at h; exact (plain _ h).elim
   | proj i src => simp only [denoteRhsR, evalRhs_env m ro hA] at h; exact (plain _ h).elim
   | externCall sym args =>
-    cases hx : externOk sym with
-    | false => simp [denoteRhsR, hx] at h
-    | true =>
-      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, evalRhs_env m ro hA] at h
+    simp only [denoteRhsR, evalRhs_env m ro hA] at h
+    split at h
+    · cases h
+    · rename_i xs ha
       split at h
-      · cases h
-      · rename_i xs ha
-        split at h
-        · rename_i c' mc' hr
-          intro k
-          exact ⟨x, sym, args, body, e, k, mc, .refl _, refusal_trap m ro hA ha hr, xs, _, (atoms_eq hA args).trans ha, by
-            simp only [Option.some.injEq, Out.refused.injEq] at h
-            exact h.1 ▸ hr⟩
-        · exact (plain _ h).elim
+      · rename_i c' mc' hr
+        intro k
+        exact ⟨x, sym, args, body, e, k, mc, .refl _, refusal_trap m ro hA ha hr, xs, _, (atoms_eq hA args).trans ha, by
+          simp only [Option.some.injEq, Out.refused.injEq] at h
+          exact h.1 ▸ hr⟩
+      · exact (plain _ h).elim
   | app fn args =>
     simp only [denoteRhsR] at h
     cases ha' : atoms l args with
@@ -1097,10 +1100,8 @@ theorem never_rhs (m : MonoProgram) (ro : MonoRodata) (call : Calls) (hc : ∀ n
     simp only [denoteRhsR] at h'
     split at h'
     · cases h'
-    · split at h'
-      · cases h'
-      · simp only [refusal_other hs] at h'
-        exact plain _ mc c mc' h'
+    · simp only [refusal_other hs] at h'
+      exact plain _ mc c mc' h'
   | app fn args =>
     simp only [denoteRhsR] at h'
     split at h'

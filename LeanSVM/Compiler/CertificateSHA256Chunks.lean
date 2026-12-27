@@ -12,9 +12,8 @@ SHA-256 implementation in `LeanSVM.Verify.CryptoPda` and its `ByteArray` wrapper
 - `sha256CompressBlocks_append`: compressing `n1 + n2` blocks from `b1 ++ b2` when
   `b1.length = 64 * n1` equals compressing `n2` blocks from `b2` starting at
   `sha256CompressBlocks n1 b1 st`.
-- `sha256Pad_decompose`: decomposing `sha256Pad (prefixBytes ++ tailBytes)` when
-  `prefixBytes.length = 64 * k` into `prefixBytes` followed by the final padded tail
-  blocks, without unfolding `prefixBytes` during kernel reduction.
+- `sha256Pad_append_tail`: the padding of `prefixBytes ++ tailBytes` is `prefixBytes` followed by the padded
+  tail, without unfolding `prefixBytes` during kernel reduction.
 - `SHA256Chunk`, `SHA256Trace`, `SHA256Trace.sound`, and `sha256Hex_of_trace`:
   composable chunk transitions and end-to-end soundness for `CertificateSHA256.sha256`
   and its lowercase hexadecimal rendering.
@@ -172,46 +171,6 @@ theorem sha256Pad_append_tail (prefixBytes tailBytes : List UInt8) :
       prefixBytes ++ (tailBytes ++ sha256PadSuffix (prefixBytes.length + tailBytes.length)) := by
   rw [sha256Pad_eq_append_suffix, List.length_append, List.append_assoc]
 
-/-- Full padding decomposition theorem: when `prefixBytes` consists of `k` full 64-byte
-    blocks, `sha256Pad (prefixBytes ++ tailBytes)` decomposes into `prefixBytes` followed
-    by `tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)`, with exact block count
-    `k + (tailBytes.length + 72) / 64` and exact 64-byte alignment on the padded tail. -/
-theorem sha256Pad_decompose (prefixBytes tailBytes : List UInt8) (k : Nat)
-    (hPrefix : prefixBytes.length = 64 * k) :
-    sha256Pad (prefixBytes ++ tailBytes) =
-      prefixBytes ++ (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)) ∧
-    ((prefixBytes ++ tailBytes).length + 72) / 64 = k + (tailBytes.length + 72) / 64 ∧
-    (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)).length =
-      64 * ((tailBytes.length + 72) / 64) := by
-  have hPad : sha256Pad (prefixBytes ++ tailBytes) =
-      prefixBytes ++ (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)) := by
-    rw [sha256Pad_append_tail, hPrefix]
-  have hBlocks : ((prefixBytes ++ tailBytes).length + 72) / 64 =
-      k + (tailBytes.length + 72) / 64 := by
-    rw [List.length_append, hPrefix]
-    omega
-  have hTailLen : (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)).length =
-      64 * ((tailBytes.length + 72) / 64) := by
-    have hTot := sha256Pad_length (prefixBytes ++ tailBytes)
-    rw [hPad, List.length_append, hPrefix, hBlocks] at hTot
-    omega
-  exact ⟨hPad, hBlocks, hTailLen⟩
-
-/-- Direct two-stage `sha256` decomposition over a 64-byte-aligned prefix and tail. -/
-theorem sha256_decompose (prefixBytes tailBytes : List UInt8) (k : Nat)
-    (hPrefix : prefixBytes.length = 64 * k) :
-    LeanSVM.Verify.sha256 (prefixBytes ++ tailBytes) =
-      sha256StateToBytes
-        (sha256CompressBlocks ((tailBytes.length + 72) / 64)
-          (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length))
-          (sha256CompressBlocks k prefixBytes sha256InitState)) := by
-  rcases sha256Pad_decompose prefixBytes tailBytes k hPrefix with ⟨hPad, hBlocks, _⟩
-  unfold LeanSVM.Verify.sha256
-  dsimp only
-  rw [hPad, hBlocks]
-  rw [sha256CompressBlocks_append k ((tailBytes.length + 72) / 64)
-    prefixBytes (tailBytes ++ sha256PadSuffix (64 * k + tailBytes.length)) sha256InitState hPrefix]
-
 /-! ### Composable Chunk Transitions and Traces -/
 
 /-- A single kernel-verified SHA-256 chunk transition compressing `numBlocks` 64-byte
@@ -251,20 +210,6 @@ def SHA256Chunk.compose (c1 c2 : SHA256Chunk) (hLink : c1.finalState = c2.initSt
   hStep := by
     rw [sha256CompressBlocks_append c1.numBlocks c2.numBlocks c1.bytes c2.bytes c1.initState c1.hLen]
     rw [c1.hStep, hLink, c2.hStep]
-
-/-- Recursive predicate witnessing that a list of chunks is state-chained from `s0` to `s1`. -/
-def ChunkListChained : Sha256State → Sha256State → List SHA256Chunk → Prop
-  | s0, s1, [] => s0 = s1
-  | s0, s1, c :: cs => c.initState = s0 ∧ ChunkListChained c.finalState s1 cs
-
-/-- Fold a state-chained list of chunks into a single verified `SHA256Chunk`. -/
-def composeChunkList :
-    {s0 s1 : Sha256State} → (cs : List SHA256Chunk) → ChunkListChained s0 s1 cs →
-      { c : SHA256Chunk // c.initState = s0 ∧ c.finalState = s1 }
-  | s0, _, [], hEq => ⟨SHA256Chunk.empty s0, rfl, hEq⟩
-  | _, _, c :: cs, hChain =>
-    let ⟨tail, ht0, ht1⟩ := composeChunkList cs hChain.2
-    ⟨c.compose tail ht0.symm, hChain.1, ht1⟩
 
 /-- A complete kernel-checkable chunked SHA-256 certificate for `msg` and `expectedDigest`. -/
 structure SHA256Trace (msg expectedDigest : ByteArray) where

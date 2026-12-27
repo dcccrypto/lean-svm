@@ -22,6 +22,7 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
     (hAccs : cpiAccountInfosValid s.mem inv = true)
     (hRecorded : cpiInfoLensValid s.callerSlots
       (decodeCpiInfos s.mem infosPtr infosLen.toNat) = true)
+    (hBelow : cpiInfosBelowInput infosPtr infosLen = true)
     (hBase : s.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
         s.cpiBaselineSlots = true)
@@ -54,11 +55,11 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
           (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
           then propMem a else s.mem a) inv] } := by
   have guard : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
-      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = false := by
+      !cpiInfosBelowInput infosPtr infosLen || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = false := by
     rcases hInfos with h | h
-    · rw [hRecorded]
+    · rw [hRecorded, hBelow]
       simp [hIx, h]
-    · simp [hIx, h, UInt64.not_lt.mpr hLen, hRecorded]
+    · simp [hIx, h, UInt64.not_lt.mpr hLen, hRecorded, hBelow]
   unfold sysInvokeSignedC
   rw [guard]
   simp only [Bool.false_eq_true, ↓reduceIte]

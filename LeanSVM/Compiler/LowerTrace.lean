@@ -217,7 +217,7 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
-    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨#[], 0, #[]⟩⟩
+    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨.ofArray #[], 0, #[]⟩⟩
     let n : LowerNode := ⟨0, .unreach, loc, vars, jpMap, depth, .mem, [], kont⟩
     if let some a := LowerMemory.access? ctx n then
       if fn == a.name then return (.mem, a.rep, advance loc 1)
@@ -945,6 +945,22 @@ private def tagFlatResume (p : Program) (loc : IRLoc) (rep : VarRep) : Option (I
   let arm ← LowerTagFlatJoin.tagFlatArm? p loc rep
   let (rep', []) ← LowerHelpers.Support.rebindFlat rep arm.params | none
   some (⟨loc.helperLabel?, arm.next, 0⟩, rep')
+
+/-- A value returned from inlined code or out of a loop goes to the caller through one of these join shapes, or
+stays where it is. Both kinds of return use this one list. -/
+private def returnToCaller (p : Program) (loc : IRLoc) (rep : VarRep) (resumeId dst : Nat) : ReplayM Unit := do
+  let st ← get
+  let wantsBool := resumeId ∈ st.boolResumes
+  let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
+  let shapes : Option (IRLoc × VarRep) :=
+    joinedResume p st.regFacts loc rep wantsBool <|> pairJoinedResume p loc rep <|>
+      structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep
+  let scalar : Option (IRLoc × VarRep) :=
+    if loc ∈ st.noScalarJoinLocs then none
+    else LowerScalarJoin.scalarJoin? p loc rep <|> flatJoinedResume p loc rep
+  if scalar.isSome then modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
+  let (resumeLoc, resumeRep) := (scalar <|> shapes).getD (loc, rep)
+  inlineReturn resumeId dst resumeLoc resumeRep
 
 /-- Join blocks targeted by arithmetic zero-guard diamonds (never user `jp` targets first). -/
 private def arithJoinBlocks (f : Func) : List BlockId :=
@@ -2433,48 +2449,14 @@ def replay (source : MonoProgram) (p : Program) :
       match kont with
       | .direct (some (resumeId, dst)) =>
         let rep ← requireSome "missing replay return value" (vars.lookup? v)
-        let st ← get
-        let wantsBool := resumeId ∈ st.boolResumes
-        let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
-        let (resumeLoc, resumeRep) ←
-          if !(loc ∈ st.noScalarJoinLocs) then
-            match LowerScalarJoin.scalarJoin? p loc rep <|> flatJoinedResume p loc rep with
-            | some res =>
-              modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
-              pure res
-            | none =>
-              pure ((joinedResume p st.regFacts loc rep wantsBool <|>
-                pairJoinedResume p loc rep <|>
-                structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
-          else
-            pure ((joinedResume p st.regFacts loc rep wantsBool <|>
-              pairJoinedResume p loc rep <|>
-              structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
-        inlineReturn resumeId dst resumeLoc resumeRep
+        returnToCaller p loc rep resumeId dst
         let id ← node code loc vars .inline kont jpMap depth reuse
         link id [resumeId]
         return id
       | .loop site _ =>
         if let some (resumeId, dst) := site then
           let rep ← requireSome "missing replay loop return" (vars.lookup? v)
-          let st ← get
-          let wantsBool := resumeId ∈ st.boolResumes
-          let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
-          let fallback? := joinedResume p st.regFacts loc rep wantsBool <|>
-            pairJoinedResume p loc rep <|>
-            structJoinedResume p loc rep existing?
-          let (resumeLoc, resumeRep) ←
-            match fallback? with
-            | some res => pure res
-            | none =>
-              if !(loc ∈ st.noScalarJoinLocs) then
-                match LowerScalarJoin.scalarJoin? p loc rep with
-                | some res =>
-                  modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
-                  pure res
-                | none => pure (loc, rep)
-              else pure (loc, rep)
-          inlineReturn resumeId dst resumeLoc resumeRep
+          returnToCaller p loc rep resumeId dst
         node code loc vars .inline kont jpMap depth reuse
       | _ =>
         let rule := if loc.helperLabel?.isSome then

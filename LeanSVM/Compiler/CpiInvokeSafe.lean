@@ -294,6 +294,10 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     have over := UInt64.lt_iff_toNat_lt.mp over
     have := (some fun h => by rw [h] at over; exact Nat.not_lt_zero _ over).1
     omega
+  cases below : cpiInfosBelowInput (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1
+  · -- an array outside is refused on the machine's memory too: the check reads the arguments only
+    refine .inr (.inl ⟨?_, ?_⟩) <;>
+      (unfold Rejected; rw [below, Bool.not_false, Bool.or_true, Bool.true_or])
   cases lens : cpiInfoLensValid env.callerSlots
       (decodeCpiInfos ir.mem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat)
   · -- the syscall refuses the call before the handler is asked, on the machine's memory too
@@ -309,7 +313,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       rw [machLens, Bool.not_false, Bool.or_true]
   have notRejected : ¬ Rejected (evalCallArgs ir args) ir.mem env := by
     unfold Rejected
-    rw [shaped, lens]
+    rw [shaped, below, lens]
     decide
   have seen := clear blk _ entry at_ dst _ args ss rfl rfl notRejected
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)

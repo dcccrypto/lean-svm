@@ -96,6 +96,24 @@ theorem assemble_segment_append (lp : List (String × Nat)) (roBase : UInt64) (r
     rw [assemble_segment_append lp roBase roSize _ _ ePc rest seg2 bs b2 hSeg h2]
     simp only [bind, Except.bind, pure, Except.pure, ba_app_assoc]
 
+/-! ### List equality for the kernel -/
+/-- Equality of two lists with the recursive call in tail position: the kernel's recursion does not grow with the
+    lists, while `rfl` or `decide` on a list equality nests once per element. -/
+def sameList {α : Type} [DecidableEq α] : List α → List α → Bool
+  | [], [] => true
+  | a :: as, b :: bs => if a = b then sameList as bs else false
+  | _, _ => false
+
+theorem eq_of_sameList {α : Type} [DecidableEq α] : ∀ a b : List α, sameList a b = true → a = b
+  | [], [], _ => rfl
+  | a :: as, b :: bs, h => by
+    simp only [sameList] at h
+    split at h
+    · next hab => rw [hab, eq_of_sameList as bs h]
+    · exact absurd h (by decide)
+  | [], _ :: _, h => by simp [sameList] at h
+  | _ :: _, [], h => by simp [sameList] at h
+
 /-! ### Encoding into a list of bytes, for the kernel -/
 /-- `encodeSegment` with the bytes as a list: appending lists costs the kernel the length of the first, appending
     byte arrays costs it a push for each byte of the second. -/

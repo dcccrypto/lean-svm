@@ -258,6 +258,33 @@ private def inferFacts (g : Func) : FuncFacts := Id.run do
     unless changed do break
   return g.blocks.toList.filterMap fun b => (known[b.id]?).map (b.id, ·)
 
+/-- For each block, the registers that it or a block after it reads. -/
+private def readFrom (g : Func) : Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
+  let mut read : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  for _ in [:g.blocks.size + 2] do
+    let mut changed := false
+    for b in g.blocks.reverse do
+      let old := read.getD b.id {}
+      let own := b.stmts.foldl (fun r s => r.insertMany s.usedRegs) (old.insertMany b.term.usedRegs)
+      let new := (succs b.term).foldl (fun r t => r.insertMany (read.getD t {})) own
+      if new.size != old.size then
+        read := read.insert b.id new
+        changed := true
+    unless changed do break
+  return read
+
+/-- Drop the facts about registers that are not read any more. A fact is only used where its register is read, and
+    `checkNormal` compares every fact of a block on each jump to it. -/
+private def pruneFacts (g : Func) (c : FuncFacts) : FuncFacts :=
+  let read := readFrom g
+  c.map fun (id, f) =>
+    let own := read.getD id {}
+    -- a fused branch also asks for the constants compared
+    let r := f.cmps.foldl (fun r e => if own.contains e.1 then (r.insert e.2.2.1).insert e.2.2.2 else r) own
+    (id, { consts := f.consts.filter fun e => r.contains e.1
+           adds := f.adds.filter fun e => r.contains e.1
+           cmps := f.cmps.filter fun e => r.contains e.1 })
+
 private def normBlock (c : FuncFacts) (b : Block) : Block :=
   let (f, out) := b.stmts.foldl (init := (c.at b.id, (#[] : Array Stmt)))
     fun (f, out) s => (f.step s, out.push (normStmt f s))
@@ -266,7 +293,7 @@ private def normBlock (c : FuncFacts) (b : Block) : Block :=
 private def normFunc (g : Func) : Func × FuncFacts :=
   let c := inferFacts g
   -- the listed blocks are the ones a jump can reach
-  ({ g with blocks := (g.blocks.filter fun b => c.any (·.1 == b.id)).map (normBlock c) }, c)
+  ({ g with blocks := (g.blocks.filter fun b => c.any (·.1 == b.id)).map (normBlock c) }, pruneFacts g c)
 
 /-- The rewritten program and the facts `checkNormal` needs. -/
 def normalize (p : Program) : Program × List FuncFacts :=

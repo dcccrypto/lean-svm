@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Math
 
 /-!
 Programs whose branches come together again while the source goes on with what differed (lean-svm#173): limits and
@@ -96,5 +97,74 @@ def bandEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 8 next
   storeU64 input 40 (max (min least next) (min most (max least next)))
   storeU64 input 48 (distance next price)
+
+/-- `a + b`, or a refusal. -/
+@[inline] def plus (a b : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (a <= a + b) 24
+  return a + b
+
+/-- Pays one claim, and after the last one gives what is left in three pots to where it belongs. The source chooses
+amounts that are zero while claims are open; the compiler makes paths of the choices. -/
+def leftEntry (input : Ptr) : SolanaM Unit := do
+  let claims ← loadU64 input
+  let claim ← loadU64 input 8
+  let pool ← loadU64 input 16
+  let reserve ← loadU64 input 24
+  let buffer ← loadU64 input 32
+  let rewards ← loadU64 input 40
+  let owned := (← loadU64 input 48) != 0
+  let loose := (← loadU64 input 56) == 0
+  let named := (← loadU64 input 64) != 0
+  SolanaM.require (claim <= claims) 5
+  SolanaM.require (claim <= pool) 6
+  let claims := claims - claim
+  let pool := pool - claim
+  let done := claims == 0
+  let fromPool := if done then pool else 0
+  let fromBuffer := if done && loose then buffer else 0
+  let fromReserve := if done && !owned then reserve else 0
+  let poolIn := if owned then fromPool else 0
+  let bufferIn := if owned && !named then fromBuffer else 0
+  let reserve' ← plus (reserve - fromReserve) (← plus poolIn bufferIn)
+  let poolOut := if owned then 0 else fromPool
+  let rewards' ← plus rewards (← plus (← plus poolOut (fromBuffer - bufferIn)) fromReserve)
+  storeU64 input 0 claims
+  storeU64 input 16 (pool - fromPool)
+  storeU64 input 24 reserve'
+  storeU64 input 32 (buffer - fromBuffer)
+  storeU64 input 40 rewards'
+
+/-- The next price: twice the last one if all was sold, half of it if little was, and within limits. Every path ends in
+a choice between two words, each on a condition of its own, and the compiler goes on from all of them in one place. -/
+@[inline] def nextPrice (price least sold offered pot : UInt64) : SolanaM UInt64 := do
+  if sold >= offered && pot > 0 then
+    if sold / pot >= 1000000 then return if price >= 500000000000 then 1000000000000 else price * 2
+    else
+      let cleared ← LeanSVM.Math.mulDiv64 sold 1000000 pot
+      return if cleared < least then least else cleared
+  else return if price / 2 < least then least else price / 2
+
+/-- Sets the next price and counts the round. -/
+def choiceEntry (input : Ptr) : SolanaM Unit := do
+  let price ← loadU64 input
+  let least ← loadU64 input 8
+  let sold ← loadU64 input 16
+  let offered ← loadU64 input 24
+  let pot ← loadU64 input 32
+  let next ← nextPrice price least sold offered pot
+  let round ← loadU64 input 40
+  SolanaM.require (round <= round + 1) 24
+  storeU64 input 0 next
+  storeU64 input 40 (round + 1)
+
+/-- A quotient that stops at the largest word. Below its test, `mulDiv64` has branches that end in one place with
+one and the same source left, of which what each of them knows would make two different forms. -/
+def quotientEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let d ← loadU64 input 8
+  let z ← loadU64 input 16
+  let v ← if d ≤ a >>> 32 then pure 18446744073709551615 else LeanSVM.Math.mulDiv64 a 1000000 d
+  let w := if v == 18446744073709551615 then v else if v * z == a * 10000 then v else v + 1
+  log64 v w 0 0 0
 
 end LeanSVM.Verify.MeaningJoinTest

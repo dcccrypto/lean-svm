@@ -14,10 +14,17 @@ Solana is true. That is the part for a human.
 - `ElfStepSoundStatement` and its neighbours say what this carries over to the promises of a program (they are proved
   once, in [`ElfStepProof.lean`](LeanSVM/Svm/ElfStepProof.lean)): the ELF does nothing that the program does not do, and
   does all that it does.
+- `elf_carries` ([`ElfCarries.lean`](LeanSVM/Svm/ElfCarries.lean)) says it for the words that promises use. Where
+  `Reached`, `Later`, `InRow`, a step, an `Attempt` or `Deployed` is about the Lean program, the same word with the bytes
+  run by the machine implies it, so a promise proved about the program holds of its `.so`, and a program's repository
+  needs only the hash. A call that succeeds in the model succeeds on the bytes if the called programs see only the call
+  and no account grew by more than 10240 bytes (which follows for a call that makes no calls). It is one theorem about
+  words, not one statement per promise, and it says nothing about a sentence on the program's text or on a function
+  inside it.
 
 `lake exe lean-svm certify <Module> <Entry> --kernel-proof` writes a theorem `CertifiedElf` for the bytes of the `.so`
-and has the Lean kernel check it. It does so today for programs without calls to other programs. `--certify`
-alone runs checks while compiling and states no theorem about the program.
+and has the Lean kernel check it. It does so also for programs that call other programs, within the limits under
+"Not covered". `--certify` alone runs checks while compiling and states no theorem about the program.
 
 ## Then: what is assumed
 
@@ -31,7 +38,12 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Accounts are serialized into the input as Agave does it, and written back as it does; a call checks each account against the record made then (place, key, first length), not against input bytes the program can overwrite; a program account is always the recorded one, whatever info is passed for it | `serializeTx`, `commitIx` in [`Verify/World.lean`](LeanSVM/Verify/World.lean) |
 | Syscalls (logs, sysvars, hashes, return data) do what the model says | [`Runtime.lean`](LeanSVM/Runtime.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean) |
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
-| The runtime's checks at the end of an instruction (lengths, owners) pass | `LengthsOk` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
+| SPL Token and the System program call no further program that writes accounts of others | `SolanaFacts` in `ElfStep.lean`, `PinnedUnlinked` |
+| The runtime's checks at the end of an instruction (lengths, owners) pass | `accepted` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
+| A transaction has at most 255 accounts and fits the input | `AgaveTxBounds` in [`Verify/CommitLift.lean`](LeanSVM/Verify/CommitLift.lean) |
+| Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
+| A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
+| Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
 
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
 features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
@@ -82,7 +94,7 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
   `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
-- Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
+- Compute units, the size of the transaction, and whether the deployed bytes are these bytes and stay so (compare them, below).
 - A program that overwrites the owner, lamports or data of a program account in its own input before a call and
   restores them afterwards: Solana shows the called program the original bytes, the model the overwritten ones
   (`lean-svm#267`).

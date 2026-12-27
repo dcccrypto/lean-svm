@@ -310,7 +310,7 @@ def cpiHost (m prop : Memory) (h : SvmMeta) (inv : CpiInvocation) : SvmMeta :=
 Baseline snapshots must be absent: otherwise the exact host metadata embeds all post-memory.
 The callee proposal is tied to the real handler, not selected independently of execution. -/
 structure CpiReady (m prop : Memory) (h : SvmMeta) (a : Args) : Prop where
-  pointers : (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255) = false
+  pointers : (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255 || !cpiInfosBelowInput a.2.1 a.2.2.1) = false
   privileges : cpiPrivilegesValid m (invocation m h a) = true
   infos : cpiAccountInfosValid m (invocation m h a) = true
   recorded : cpiInfoLensValid h.callerSlots (decodeCpiInfos m a.2.1 a.2.2.1.toNat) = true

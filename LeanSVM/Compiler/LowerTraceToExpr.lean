@@ -34,6 +34,9 @@ deriving instance Lean.ToExpr for LowerRule
 deriving instance Lean.ToExpr for KontMode
 deriving instance Lean.ToExpr for LowerNode
 deriving instance Lean.ToExpr for HelperBinding
+instance : Lean.ToExpr (NodeTable LowerNode) where
+  toExpr t := Lean.mkApp2 (Lean.mkConst ``NodeTable.ofList) (Lean.toTypeExpr LowerNode) (Lean.toExpr t.toList)
+  toTypeExpr := Lean.mkApp (Lean.mkConst ``NodeTable) (Lean.toTypeExpr LowerNode)
 deriving instance Lean.ToExpr for LowerCert
 deriving instance Lean.ToExpr for LowerEvidence
 

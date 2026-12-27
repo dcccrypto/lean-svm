@@ -153,8 +153,7 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
             hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
           have hlabel : s.irLoc.helperLabel? = parent := resolved_label hkind hfunc hparent
           have hj : fr.retNode ∈ ctx.succsOf n := by
-            have hlt := Array.getElem?_eq_some_iff.mp hs
-            exact ctx.mem_succsOf_any hedges hlt.1
+            exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
           have hkret : LowerHelperABI.abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
             change Frames ctx x (modeOf ctx s.irLoc.helperLabel?) k' ks cs
             rw [hlabel]
@@ -234,7 +233,7 @@ private theorem directBody_sound {ctx body}
     (h : checkDirectBody ctx body = true) {j : Nat} {t : LowerNode}
     (ht : ctx.cert.nodes[j]? = some t) (hb : t.srcCode = body) :
     t.kont = .direct none ∧ scalarizedOkLabel ctx t.irLoc.helperLabel? = false := by
-  have hm := Array.mem_toList_iff.mpr (Array.mem_of_getElem? ht)
+  have hm := NodeTable.mem_of_getElem? ht
   have hg := List.all_eq_true.mp h t hm
   simpa only [hb, ↓reduceIte, decide_eq_true_eq] using hg
 
@@ -389,8 +388,7 @@ theorem checkScalarReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
         have hj : fr.retNode ∈ ctx.succsOf n := by
-          have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact ctx.mem_succsOf_any hedges hlt.1
+          exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
           exact ABIFramesScoped.transport hkont (.call hguard hcall)
@@ -927,8 +925,7 @@ theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : 
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
         have hj : fr.retNode ∈ ctx.succsOf n := by
-          have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact ctx.mem_succsOf_any hedges hlt.1
+          exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ce.st.mem ce.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
           exact ABIFramesScoped.transport hkont (.call hguard hcall)

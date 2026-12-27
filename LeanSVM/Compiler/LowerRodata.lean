@@ -732,7 +732,7 @@ def witnessSucc : LowerNode :=
 
 def witnessCtx (idx : UInt64) : LowerCtx :=
   { source := witnessSource idx, rodata := [(5, witnessBytes)], target := witnessTarget idx
-    cert := { nodes := #[witnessNode, witnessSucc], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[witnessNode, witnessSucc], entry := 0, helpers := #[] } }
 
 theorem witness_source_valid (idx : UInt64) : checkMonoProgram (witnessSource idx) = true := by
   rfl

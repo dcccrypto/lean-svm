@@ -33,6 +33,8 @@ private def usage : String :=
   "  --require-read-bounds  Fail unless the read-bounds VC passes (implies --certify)\n" ++
   "  --oracle          Run deterministic JSONL differential oracle over stdin/stdout\n" ++
   "  --self-test       With --oracle, execute all built-in differential oracle vectors\n" ++
+  "  --jobs <n>        With --kernel-proof, the modules compiled at a time. Memory: about 7 GB a job\n" ++
+  "                    for a 43 KB program\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
   "  --dump-asm        Print generated sBPF v3 assembly to stdout\n" ++
   "  -h, --help        Show this help message\n\n" ++

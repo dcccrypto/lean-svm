@@ -193,7 +193,7 @@ private theorem sysInvokeSignedC_ok0_dataLens
     cpiDataLensValid s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv) = true := by
   unfold sysInvokeSignedC at h
   by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
-      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
+      !cpiInfosBelowInput infosPtr infosLen || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
@@ -4477,7 +4477,12 @@ theorem exec_forward {s u : SvmState} {call : CpiCallArgs} {program : AccountVie
     rw [wire.infos]
     refine cpiInfoLensValid_of (expectedCpiInfosList_recorded call.infosPtr views wire.origDataLens callerSlots)
   obtain ⟨t, ht⟩ := AgaveAuto.invoke_ok ixPtrNz iPtrNz' ilenLe priv hPinned
-    dataLens hRecorded baseOk
+    dataLens hRecorded
+    (decide_eq_true (by
+      have := wire.infosEnd
+      have : ACC_MEM_LO.toNat = 17179869184 := rfl
+      have : STACK_MEM_HI.toNat = 8590196728 := rfl
+      omega)) baseOk
     (wire.handler.symm ▸ callee) balanced budget
   have hStep : (do
         let rc ← sysInvokeSignedC call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen

@@ -146,7 +146,7 @@ def optProg : Program :=
 }
 
 def lowerCert : LowerCert :=
-  ⟨#[
+  ⟨.ofArray #[
   ⟨0, (subCode (monoProg.decls[0]!).body []), ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct (none)⟩,
   ⟨1, (subCode (monoProg.decls[0]!).body [0]), ⟨none, 0, 0⟩, [(1, .erased), (0, .reg 0)], [], some 0, .mem, [2],
   .direct (none)⟩,

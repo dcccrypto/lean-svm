@@ -413,7 +413,7 @@ def pairTarget (code : UInt64) : Program :=
     rodata := ByteArray.empty }
 
 def pairCert (code : UInt64) : LowerCert :=
-  { entry := 0, helpers := #[], nodes := #[
+  { entry := 0, helpers := #[], nodes := .ofArray #[
     { id := 0, srcCode := pairBody code, irLoc := ⟨none, 0, 0⟩, varMap := [(0, .reg 0)]
       jpMap := [], callDepth? := some 0, rule := .val, succs := [1] },
     { id := 1, srcCode := .letBind 1 (.ctor pairTag [.var 2, .erased]) (.ret 1)
@@ -464,7 +464,7 @@ theorem pair_wrong_return_rejected :
 /-- Replacing the pair representation with `SvmStep.ok` fails at its constructor link. -/
 def pairWrongTagCert : LowerCert :=
   let n := { (pairCert 7).nodes[2] with varMap := [(1, .ctorTag 0 [.reg 1, .erased])] }
-  { (pairCert 7) with nodes := (pairCert 7).nodes.set! 2 n }
+  { (pairCert 7) with nodes := .ofArray ((pairCert 7).nodes.toList.toArray.set! 2 n) }
 
 theorem pair_wrong_tag_rejected :
     validateLowerProgram (pairSource 7) [] (pairTarget 7) pairWrongTagCert = false := by decide

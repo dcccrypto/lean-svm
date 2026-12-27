@@ -8,12 +8,11 @@
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `joins20Entry` (more than sixteen join points in scope at once) passes.
-#      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
-#      `Examples.Counter` (a loop over the accounts) passes; it is read back.
+#      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes.
+#      `Examples.Counter` (a loop over the accounts) passes.
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
-#   4. A program with a refusing path (`sol_set_return_data` of 2000 bytes) gets `CertifiedElf` with no premise, from
-#      its dumped certificate and the hand proof in `check-certify-kernel/Refusal.lean`.
+#   4. A program with a refusing path (`sol_set_return_data` of 2000 bytes) gets `CertifiedElf` with no premise.
 #   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
 #      offsets 0 and 32 in the entry function and in a helper.
@@ -23,7 +22,8 @@ lake build lean-svm \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
-  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest
+  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
+  LeanSVM.Verify.HandlerClosesTest Examples.ClockReplay
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -81,6 +81,8 @@ refused() {
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
+# A syscall that can be refused, on one side of a branch.
+passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
 # The two program-address calls, with the seed table in a stack buffer.
 pda=LeanSVM.Svm.CertPdaProg
@@ -98,21 +100,22 @@ passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 # Functions of the program's own that stay calls in compiled code.
 own=LeanSVM.Verify.MeaningHelperTest
 passes "$own" "$own.joinEntry" certifiedElf_so
+# The entry ignores its argument, so the helper is called from a copy without a source (lean-svm#269).
+passes Examples.ClockReplay Examples.ClockReplay.slotEntrypoint certifiedElf_so
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
 passes "$loop" "$loop.searchEntry" certifiedElf_so
-# Types of arguments and results, arithmetic, then loads, stores and `Bool` operations.
-# The older path must not be what passed.
+passes "$loop" "$loop.pairsEntry" certifiedElf_so
+passes "$loop" "$loop.seekEntry" certifiedElf_so
+passes "$loop" "$loop.manyWaysEntry" certifiedElf_so
+refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
+# Types of arguments and results, arithmetic, then loads, stores, `Bool` operations, logs and hashes.
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$join.leftEntry" "$join.choiceEntry" "$join.quotientEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry" "$own.logEntry" "$own.hashEntry"; do
   passes "${d%.*}" "$d" certifiedElf_so
-  if grep -q "read-back not available" "$work/$d.log"; then
-    echo "FAIL: $d was not read back"
-    exit 1
-  fi
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
 # The same error refused in the entry function and in a function inlined into it.
@@ -125,6 +128,9 @@ cpi=LeanSVM.Svm.CertCpiProg
 passes "$cpi" "$cpi.callEntry" certifiedElf_so
 # A call with an account that signs by a signer seed, every premise proved.
 passes "$cpi" "$cpi.signedEntry" certifiedElf_so
+# A DSL handler whose call is signed by the program: a token transfer out of its vault.
+closes=LeanSVM.Verify.HandlerClosesTest
+passes "$closes" "$closes.redeemEntry" certifiedElf_so
 # The same program passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
@@ -132,10 +138,6 @@ refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program ma
 ret=LeanSVM.Verify.MeaningRefusalTest
 for d in "$ret.tailEntry" "$ret.failEntry"; do
   passes "$ret" "$d" certifiedElf_so
-  if grep -q "read-back not available" "$work/$d.log"; then
-    echo "FAIL: $d was not read back"
-    exit 1
-  fi
 done
 # Named accounts read after the walk over the remaining ones, with a stack buffer.
 passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.keptEntry certifiedElf_so
@@ -144,18 +146,10 @@ refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certi
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
 passes "$ret" "$ret.rentEntry" certifiedElf_so
 refused "$ret" "$ret.rentRefusedEntry" "syscall pointer arguments are not ones the witness scans can prove"
-# A helper with a loop: the older path could not do it, so it must be read back.
+# A helper with a loop.
 passes "$mod" "$mod.miniMatcherEntry" certifiedElf_so
-if grep -q "read-back not available" "$work/$mod.miniMatcherEntry.log"; then
-  echo "FAIL: $mod.miniMatcherEntry was not read back"
-  exit 1
-fi
-# A whole program, which must be read back as well.
+# A whole program.
 passes Examples.Counter Examples.Counter.entrypoint certifiedElf_so
-if grep -q "read-back not available" "$work/Examples.Counter.entrypoint.log"; then
-  echo "FAIL: Examples.Counter.entrypoint was not read back"
-  exit 1
-fi
 
 # A load through an address read from data: with `inputAddr` it is certified, without it the checker refuses.
 addr=LeanSVM.Compiler.InputAddrTest
@@ -213,13 +207,3 @@ for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelp
   echo "certificate for $name compiles: OK"
 done
 
-lake env "$bin" certify "$sys" "$sys.refusingReturnDataEntry" --dump-cert "$work/Cert_refusing.lean" Cert_refusing \
-  >/dev/null
-lake env lean -R "$work" "$work/Cert_refusing.lean" -o "$work/Cert_refusing.olean" >/dev/null
-lake env sh -c "LEAN_PATH='$work':\$LEAN_PATH lean -DwarningAsError=true scripts/check-certify-kernel/Refusal.lean" \
-  | tee "$work/refusal.log"
-grep -qF "'certifiedElf_refusing' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/refusal.log" || {
-  echo "FAIL: the refusing program did not get CertifiedElf"
-  exit 1
-}
-echo "certifiedElf_refusing checked: OK"

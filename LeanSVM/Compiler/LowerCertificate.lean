@@ -9,6 +9,7 @@
   `simulation_compose` which turns per-node simulations into `LowerRefines`, together with an
   end-to-end non-vacuity witness. The checker of each rule plugs in through `RuleSound`.
 -/
+import LeanSVM.Compiler.NodeTable
 import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerSource
 import LeanSVM.Compiler.LowerSemantics
@@ -145,7 +146,7 @@ structure HelperBinding where
 
 /-- A lowering certificate: a graph of nodes with an entry and helper bindings. -/
 structure LowerCert where
-  nodes   : Array LowerNode
+  nodes   : NodeTable LowerNode
   entry   : Nat
   helpers : Array HelperBinding
 
@@ -639,8 +640,10 @@ def locationsApart (p : Program) (a b : IRLoc) : Bool :=
   match a.func? p, b.func? p with
   | some f, some g =>
     match findBlock? f.blocks.toList a.blockId, findBlock? g.blocks.toList b.blockId with
-    | some ab, some bb => decide (f.blocks ≠ g.blocks ∨ a.blockId ≠ b.blockId ∨
-        ab.stmts.toList.drop a.stmtIdx ≠ bb.stmts.toList.drop b.stmtIdx)
+    | some ab, some bb =>
+      -- the blocks last: comparing two equal block arrays is quadratic for the kernel
+      decide (a.blockId ≠ b.blockId ∨
+        ab.stmts.toList.drop a.stmtIdx ≠ bb.stmts.toList.drop b.stmtIdx ∨ f.blocks ≠ g.blocks)
     | _, _ => false
   | _, _ => false
 
@@ -652,7 +655,7 @@ theorem locationsApart_sound {p a b c} (h : locationsApart p a b = true)
   have hablk' : findBlock? c.func.blocks.toList a.blockId = some ab := hab ▸ hablk
   have hbblk' : findBlock? c.func.blocks.toList b.blockId = some bb := hbb ▸ hbblk
   simp only [locationsApart, haf, hbf, hablk', hbblk', ne_eq, not_true_eq_false,
-    false_or, decide_eq_true_eq] at h
+    or_false, decide_eq_true_eq] at h
   exact h.elim (fun hn => hn (hab.symm.trans hbb)) (fun hn => hn (has.symm.trans hbs))
 
 /-- Fuel bounds traversal even for malformed cyclic certificates. -/
@@ -1366,8 +1369,7 @@ theorem simulation_star (ctx : LowerCtx)
     | running code env k mc =>
       rcases hN.2 code env k mc hStep with ⟨j, _, n', ks', ic', cs', hn', hSegs, hRel'⟩
       have hMem : n' ∈ ctx.cert.nodes.toList := by
-        rw [Array.mem_toList_iff]
-        exact Array.mem_of_getElem? hn'
+        exact NodeTable.mem_of_getElem? hn'
       obtain ⟨hGood', hBot⟩ := hSegs.good_bottom hGood
       rcases ih y hc n' ks' x ic' cs' hMem hRel' hGood' with ⟨ic'', z, hS2, hRet, hObs⟩
       exact ⟨ic'', z, (hBot ic cs ic' cs' rfl rfl).trans hS2, hRet, hObs⟩
@@ -1410,8 +1412,7 @@ theorem simulation_star_with {K : KontSpec} (h0 : EmptyOK K) (P : Input → Mono
     | running code env k mc =>
       rcases hN.2 code env k mc hStep with ⟨j, _, n', ks', ic', cs', hn', hSegs, hRel'⟩
       have hMem : n' ∈ ctx.cert.nodes.toList := by
-        rw [Array.mem_toList_iff]
-        exact Array.mem_of_getElem? hn'
+        exact NodeTable.mem_of_getElem? hn'
       obtain ⟨hGood', hBot⟩ := hSegs.good_bottom hGood
       rcases ih y hc n' ks' x ic' cs' hMem hRel' hGood'
           (fun s hs => hInv s (.step hStep hs)) with ⟨ic'', z, hS2, hRet, hObs⟩
@@ -1467,8 +1468,7 @@ theorem simulation_compose (ctx : LowerCtx) (hLinks : checkNodeLinks ctx = true)
   | running code env k mc =>
     rcases hEntry x code env k mc hInit with ⟨blk, hBlk, n, hn, hRel⟩
     have hMem : n ∈ ctx.cert.nodes.toList := by
-      rw [Array.mem_toList_iff]
-      exact Array.mem_of_getElem? hn
+      exact NodeTable.mem_of_getElem? hn
     rcases simulation_star ctx hSim hHalts y rfl n [] x _ [] hMem hRel True.intro with
       ⟨ic', z, hS, hRet, hObs⟩
     exact ⟨z, (irRun_iff_evalIRProg ctx.target x z).mp ⟨blk, hBlk, ic', hS, hRet⟩, hObs⟩
@@ -1500,8 +1500,7 @@ theorem simulation_compose_with
   | running code env k mc =>
     rcases hEntry x code env k mc hInit with ⟨blk, hBlk, n, hn, hRel⟩
     have hMem : n ∈ ctx.cert.nodes.toList := by
-      rw [Array.mem_toList_iff]
-      exact Array.mem_of_getElem? hn
+      exact NodeTable.mem_of_getElem? hn
     rcases simulation_star_with h0 P ctx hSim hHalts y rfl n [] x _ [] hMem hRel True.intro hInv with
       ⟨ic', z, hS, hRet, hObs⟩
     exact ⟨z, (irRun_iff_evalIRProg ctx.target x z).mp ⟨blk, hBlk, ic', hS, hRet⟩, hObs⟩
@@ -1551,7 +1550,7 @@ def witnessAfter (ic : IRCursor) : IRCursor :=
 
 /-- Two-node certificate. -/
 def witnessCert : LowerCert :=
-  { nodes := #[witnessNode0, witnessNode1], entry := 0, helpers := #[] }
+  { nodes := .ofArray #[witnessNode0, witnessNode1], entry := 0, helpers := #[] }
 
 def witnessCtx : LowerCtx :=
   { source := witnessSource, rodata := [], target := witnessTarget, cert := witnessCert }
@@ -1561,19 +1560,19 @@ theorem witness_links_ok : checkNodeLinks witnessCtx = true := by decide
 
 /-- Witness 2: a dangling successor index is rejected. -/
 theorem witness_dangling_succ_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [99] }] } } = false := by decide
 
 /-- Witness 3: a statement index beyond the block is rejected. -/
 theorem witness_bad_stmt_idx_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 5⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
 /-- Witness 3b: a nonexistent block is rejected. -/
 theorem witness_bad_block_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 7, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -1584,7 +1583,7 @@ theorem witness_bad_helper_rejected :
 
 /-- Witness 5: a dangling join-point node index is rejected. -/
 theorem witness_bad_jp_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [(3, 42)]
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -1747,7 +1746,7 @@ def nestedNodeInner : LowerNode :=
     callDepth? := none, rule := .control, succs := [0] }
 
 def nestedCtx : LowerCtx :=
-  { witnessCtx with cert := { witnessCert with nodes := #[nestedNodeOuter, nestedNodeInner] } }
+  { witnessCtx with cert := { witnessCert with nodes := .ofArray #[nestedNodeOuter, nestedNodeInner] } }
 
 theorem nested_outer_rel (st : IRState) :
     JpEnvRel nestedCtx [(1, 0)] [(1, nestedOuter)] st := by

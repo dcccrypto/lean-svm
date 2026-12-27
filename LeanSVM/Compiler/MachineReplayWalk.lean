@@ -681,6 +681,16 @@ def checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) :
   decide ((generateFuncCodeL s.func s.orderedBlocks s.locs.reverse).toList
     = (codeAt whole offset size).toList)
 
+/-- The size of a function's code follows from the comparison with the program, so it is not generated again to
+    be counted: the kernel copies an array on each push. -/
+theorem size_of_checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat)
+    (h : checkFrameCode s whole offset size = true) (hs : (codeAt whole offset size).size = size) :
+    (generateFuncCodeWithAlloc s.toFuncCert.func s.toFuncCert.alloc).size = size := by
+  rw [s.code_eq_codeL]
+  have hl := congrArg List.length (of_decide_eq_true h)
+  rw [Array.length_toList, Array.length_toList] at hl
+  exact hl.trans hs
+
 /-- The function refines into its ordered blocks. -/
 def checkFrameRefine (s : FuncCertSpec) (prog : Program) (func : Func) : Bool :=
   validateFuncRefinementFullL prog.helpers.toList func s.orderedBlocks s.totalStackBytes

@@ -3,7 +3,7 @@
   `sol_sha256`, at the stack pointer every certificate runs with. `certify` refuses other syscalls here
   (`checkExternSupported`).
 -/
-import LeanSVM.Compiler.FrontendDischarge
+import LeanSVM.Compiler.SourceSimKit
 import LeanSVM.Compiler.ReturnDataWitness
 import LeanSVM.Compiler.Sha256Witness
 
@@ -13,7 +13,7 @@ namespace LeanSVM.Compiler.ReturnDataDischarge
 
 open LeanSVM SBPF Verify Compiler Proofs CompileProofs LowerObservation LowerSource LowerSemantics
 open EntrypointSemantics LowerCertificate LowerReachEndToEnd ExecutionContract ProgramRefinement
-open StrictElfDischargeCursor SourceSimKit SourceSimExec FrontendDischarge
+open StrictElfDischargeCursor SourceSimKit
 open RuntimeFrameSafety LowerHelperABI SpillReachability
 
 /-- Every syscall node of the lowered program is one the certificate has a host-safety argument for. -/

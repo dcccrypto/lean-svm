@@ -51,7 +51,7 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
 info says (`cpiInfoLensValid`, which reads the info array and the records). -/
 def Rejected (a : Args) (mem : Memory) (host : SvmMeta) : Prop :=
   (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255 ||
-    !cpiInfoLensValid host.callerSlots (decodeCpiInfos mem a.2.1 a.2.2.1.toNat)) = true
+    !cpiInfosBelowInput a.2.1 a.2.2.1 || !cpiInfoLensValid host.callerSlots (decodeCpiInfos mem a.2.1 a.2.2.1.toNat)) = true
 theorem rejected_err {a : Args} {s : SvmState} (h : Rejected a s.mem s.toMeta) :
     sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 s = .err 1 s := by
   unfold sysInvokeSignedC

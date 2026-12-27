@@ -2602,7 +2602,7 @@ theorem inline_checked :
 
 theorem inline_simulations : ∀ n ∈ inlineCtx.cert.nodes.toList, NodeSimulation inlineCtx n := by
   intro n hn
-  simp only [inlineCtx, List.mem_cons, List.not_mem_nil, or_false] at hn
+  simp only [inlineCtx, NodeTable.toList_ofArray, List.mem_cons, List.not_mem_nil, or_false] at hn
   rcases hn with rfl | rfl | rfl | rfl
   · exact checkInline_sound _ _ inline_checked.2.2.2.1
   · exact checkInlineRet_sound _ _ inline_checked.2.2.2.2.1
@@ -2714,7 +2714,7 @@ theorem tail_checked :
 
 theorem tail_simulations : ∀ n ∈ tailCtx.cert.nodes.toList, NodeSimulation tailCtx n := by
   intro n hn
-  simp only [tailCtx, List.mem_cons, List.not_mem_nil, or_false] at hn
+  simp only [tailCtx, NodeTable.toList_ofArray, List.mem_cons, List.not_mem_nil, or_false] at hn
   rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact LowerControl.checkControl_sound _ _ tail_checked.2.2.2.1
   · exact checkValue_sound _ _ tail_checked.2.2.2.2.1

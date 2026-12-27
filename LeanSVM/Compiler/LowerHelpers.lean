@@ -396,8 +396,7 @@ theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
             hrest hstack hro' hvars hjps hdepth hdst hprotected hkont =>
           rename_i dst e0
           have hj : fr.retNode ∈ ctx.succsOf n := by
-            have hlt := Array.getElem?_eq_some_iff.mp hs
-            exact ctx.mem_succsOf_any hedges hlt.1
+            exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
           refine ⟨fr.retNode, hj, s, ks, callRet caller fr.dst? rest rv ic.st.mem ic.env, cs,
             hs, (StackSegs.of_segs hseg _).trans (.step (.pop hcall hret) (.refl _)), ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, hkont.transport (.call hcall), hdepth, hfunc, hb'.symm,
@@ -493,7 +492,7 @@ def redirectedCtx : LowerCtx :=
       entry := { incTarget.entry with blocks := #[{ entryBlock with
         stmts := #[.constImm 1 41, .call (some 2) "wrong_helper" #[1]] }] }
       helpers := #[incFunc, { incFunc with name := "wrong", labelPrefix := "wrong_helper" }] }
-    cert := { incCtx.cert with nodes := #[callNode,
+    cert := { incCtx.cert with nodes := .ofArray #[callNode,
       { calleeNode with irLoc := ⟨some "wrong_helper", 0, 0⟩ }, resumeNode,
       { returnNode with irLoc := ⟨some "wrong_helper", 0, 1⟩ }] } }
 theorem redirected_rejected : checkHelperCall redirectedCtx callNode = false := by decide
@@ -513,7 +512,7 @@ def erasedCall : LowerNode :=
 def erasedCtx : LowerCtx :=
   { incCtx with
     source := ⟨`entry, [⟨`entry, [0], entryBody⟩, ⟨`inc, [9, 10], incBody⟩]⟩
-    cert := { incCtx.cert with nodes := #[erasedCall,
+    cert := { incCtx.cert with nodes := .ofArray #[erasedCall,
       { calleeNode with varMap := [(9, .erased), (10, .reg 3)] }, resumeNode, returnNode] } }
 theorem erased_call_checked : checkHelperCall erasedCtx erasedCall = true := by decide
 theorem argument_mismatch_rejected :

@@ -217,10 +217,10 @@ private theorem signedBody {u : SvmState} (sp : u.stackSp = stackCell) :
           | .err c w => .err c w
         else .err 1 u
       else .err 1 u := by
-  unfold signedEntry CPI.writeInstruction CPI.writeMeta stackAlloc storeU64 storeU8 loadU64 loadU8
+  unfold signedEntry CPI.writeInstruction CPI.writeMeta CPI.requireNotProgram stackAlloc storeU64 storeU8 loadU64 loadU8
     signedWritten signedStored
   simp only [bind, SolanaM.bind, rawLoadU64, rawLoadU8, rawStackAlloc, rawStoreU64, rawStoreU8,
-    SolanaM.require, AccountView.keyPtr]
+    SolanaM.require, pure, SolanaM.pure, AccountView.keyPtr, show ((0 : UInt8) == 0) = true from rfl, ↓reduceIte]
   by_cases one : (u.readU64 (ACC_MEM_LO + 0) == 1) = true
   rotate_left
   · simp only [ite_eq_right one, SolanaM.fail]

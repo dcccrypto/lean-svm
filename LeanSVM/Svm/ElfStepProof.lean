@@ -1,3 +1,4 @@
+import LeanSVM.Svm.ElfReturns
 import LeanSVM.Svm.ElfStep
 import LeanSVM.Verify.Hygiene
 
@@ -154,6 +155,12 @@ theorem commitIx_congr {c : Chain} {metas : List TxAccMeta} {signers : List Pubk
 
 variable {so : ByteArray} {entry : Ptr → SolanaM Unit}
 
+/-- No account grew by more than a transaction allows in a successful run of the bytes. -/
+theorem ElfRan.lengths {c : Chain} {metas signers data progId cpi linked returns z}
+    (ran : ElfRan so c metas signers data progId cpi linked returns z) :
+    LengthsOk c metas signers (machineSvmState z) :=
+  lengthsOk_of_returns ran.solana.bounds (returns_within so ran.solana.bounds ran.runs) ran.accepted
+
 /-- A successful run of the ELF is a successful run of the program, with the same calls and the same chain. -/
 theorem CertifiedElf.source (same : CertifiedElf so entry) {c metas signers data progId cpi linked returns z}
     (ran : ElfRan so c metas signers data progId cpi linked returns z) :
@@ -176,15 +183,14 @@ theorem CertifiedElf.elf (same : CertifiedElf so entry) {c metas signers data pr
     ∃ z, RawMachineHalts (elfText so) (elfRodata so)
         (elfInput so (instrStart c metas signers data progId cpi linked returns)) z ∧
       z.retCode = 0 ∧ z.finalHost.cpiCalls = post.cpiCalls ∧
-      (LengthsOk c metas signers (machineSvmState z) →
-        commitIx c metas signers post = commitIx c metas signers (machineSvmState z)) ∧
-      (LengthsOk c metas signers post → LengthsOk c metas signers (machineSvmState z)) ∧
-      (LengthsOk c metas signers post → EndAccepted c metas signers progId post →
-        EndAccepted c metas signers progId (machineSvmState z)) := by
+      (EndAccepted c metas signers progId post →
+        EndAccepted c metas signers progId (machineSvmState z) ∧
+        commitIx c metas signers post = commitIx c metas signers (machineSvmState z)) := by
   obtain ⟨z, halts, rc, mem, calls⟩ := same.ok _ _ _ _ _ _ _ _ _ solana run
-  exact ⟨z, halts, rc, calls, fun ok => (commitIx_congr solana.bounds mem ok).symm,
-    fun ok => ok.congr solana.bounds mem.symm,
-    fun ok accepted => accepted.congr solana.bounds mem.symm calls.symm ok⟩
+  refine ⟨z, halts, rc, calls, fun accepted => ?_⟩
+  have within : ReturnsWithinLimit c metas post.cpiCalls := calls ▸ returns_within so solana.bounds halts
+  have ok := lengthsOk_of_returns solana.bounds within accepted
+  exact ⟨accepted.congr solana.bounds mem.symm calls.symm ok, (commitIx_congr solana.bounds mem.symm ok)⟩
 
 /-! ## 3. The four theorems -/
 
@@ -198,11 +204,11 @@ theorem elfStep_sound : ElfStepSoundStatement := by
   | other notOurs rules sameClock => exact EntryStep.other notOurs rules sameClock
 
 theorem elfStep_complete : ElfStepCompleteStatement := by
-  intro so d same c metas signers data cpi linked returns post solana signed run lengths accepted
-  obtain ⟨z, halts, rc, calls, commit, keep, holds⟩ := same.elf solana run
-  have ok := keep lengths
-  rw [commit ok, ← calls]
-  exact ElfStep.ours signed ⟨solana, halts, rc, ok, holds lengths accepted⟩
+  intro so d same c metas signers data cpi linked returns post solana signed run accepted
+  obtain ⟨z, halts, rc, calls, holds⟩ := same.elf solana run
+  obtain ⟨accepted', commit⟩ := holds accepted
+  rw [commit, ← calls]
+  exact ElfStep.ours signed ⟨solana, halts, rc, accepted'⟩
 
 theorem elf_attempt : ElfAttemptStatement := by
   intro so entry op n same d
@@ -218,14 +224,14 @@ theorem elf_attempt : ElfAttemptStatement := by
       rw [d.result_of_run run accepted]
       exact commit
   · obtain ⟨post, run, accepted⟩ := ok
-    obtain ⟨z, halts, rc, calls, commit, _⟩ := same.elf ⟨d.policy, d.unlinked, sees, d.fits⟩ (start ▸ run)
-    refine ⟨z, start ▸ halts, rc, ?_, fun lengths => ?_⟩
+    obtain ⟨z, halts, rc, calls, holds⟩ := same.elf ⟨d.policy, d.unlinked, sees, d.fits⟩ (start ▸ run)
+    refine ⟨z, start ▸ halts, rc, ?_, ?_⟩
     · unfold Attempt.calls
       rw [d.result_of_run run accepted]
       exact calls
     · unfold Attempt.committed
       rw [d.result_of_run run accepted]
-      exact commit lengths
+      exact (holds accepted).2
 
 /-- A history of the ELF is a history of the program, so what holds after every history of the program holds after
 every history of the ELF. -/

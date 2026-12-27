@@ -2,7 +2,7 @@
   LeanSVM.Compiler.OptimizeForwardProofs
   Formally verified translation validators for:
     1. `Optimize.switchDispatchPass` (`checkSwitchDispatchStep`, `checkSwitchDispatchStep_sound`)
-    2. `Optimize.forwardOptPass` (`checkForwardOptStep`, `checkForwardOptStep_sound`)
+    2. `Optimize.forwardOptPass` (`checkForwardMaskStep`, `checkForwardMaskStep_sound`)
     3. End-to-end whole-program certified optimizer validator (`validateOptProgram`, `validateOptProgram_sound`)
        covering the ACTUAL `Optimize.optimizeFuncWithTrace` + `Optimize.removeDeadHelpers` pipeline,
        plus concrete non-vacuity witness theorems!

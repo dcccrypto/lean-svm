@@ -556,14 +556,40 @@ private def regionAccess (allocLo : Option Int) (spLo spHi : Int) (env : SpillEn
         | .regionPtr bl bh l h => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8) && spillWritable (.regionPtr bl bh l h) (rodataStride sz)
         | _ => false
     | _ => false
+/-- The frame-aware checks, with the spill intervals of node `u` (`ancSpillIntervals`, `allReachSpillIntervalsFor`)
+read from `ivs`. -/
+@[specialize] private def frameOpsWith (ivs : Nat → List (Int × Int) × List (Int × Int)) (cert : SpillProgCert)
+    (rodataSize : Nat) : SpillCheckOps :=
+  { acc := fun u lo hi sa e w s => regionAccess cert.allocLo lo hi e s ||
+      checkSpillAccessFrame lo hi cert.frameLo sa rodataSize (ivs u).1 (ivs u).2 e w s
+    boxSpills := fun u => some (ivs u)
+    host := fun u lo hi w q n => sysvarPtrOk cert.allocLo lo hi (ivs u).1 (ivs u).2 w q n }
+private def frameIntervals (p : Program) (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
+    (u : Nat) : List (Int × Int) × List (Int × Int) :=
+  (ancSpillIntervals p fcert ec hs u, allReachSpillIntervalsFor p fcert ec hs u)
 private def frameOps (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (cert : SpillProgCert) (p : Program) : SpillCheckOps :=
-  { acc := fun u lo hi sa e w s => regionAccess cert.allocLo lo hi e s ||
-      checkSpillAccessFrame lo hi cert.frameLo sa p.rodata.size
-        (ancSpillIntervals p fcert ec hs u) (allReachSpillIntervalsFor p fcert ec hs u) e w s
-    boxSpills := fun u => some (ancSpillIntervals p fcert ec hs u, allReachSpillIntervalsFor p fcert ec hs u)
-    host := fun u lo hi w q n => sysvarPtrOk cert.allocLo lo hi (ancSpillIntervals p fcert ec hs u)
-      (allReachSpillIntervalsFor p fcert ec hs u) w q n }
+  frameOpsWith (frameIntervals p fcert ec hs) cert p.rodata.size
+/- `frameIntervals` walks the call graph and every function's statements, and the checks ask for it at every
+   statement. The compiled form holds each node's value once it is asked for. -/
+private def frameOpsFast (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
+    (cert : SpillProgCert) (p : Program) : SpillCheckOps :=
+  let held : Array (Thunk (List (Int × Int) × List (Int × Int))) :=
+    Array.ofFn (n := p.helpers.size + 1) fun u => Thunk.mk fun _ => frameIntervals p fcert ec hs u.val
+  frameOpsWith (fun u => match held[u]? with
+    | some t => t.get
+    | none => frameIntervals p fcert ec hs u) cert p.rodata.size
+@[csimp] private theorem frameOps_eq_fast : @frameOps = @frameOpsFast := by
+  funext fcert ec hs cert p
+  unfold frameOps frameOpsFast
+  refine congrArg (fun ivs => frameOpsWith ivs cert p.rodata.size) (funext fun u => ?_)
+  simp only [Array.getElem?_ofFn]
+  split
+  · next t h =>
+    split at h
+    · cases h; rfl
+    · exact absurd h (by simp)
+  · rfl
 /-- Frame-spill-aware whole-program checker supporting caller-ancestor spill exclusions,
     IR stack accesses (`.loadStack`/`.storeStack`/`.stackAddr`), clean-written tracking, and `.rodataLoad`. -/
 def checkSpillProgFrame (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
@@ -7498,7 +7524,7 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
     intro n len pos span
     have hHost := stepSpillStmtWith_syscall_host hStep alloc len
     have hSpan := span _ (stepSpillStmtWith_syscall_keeps hStep alloc)
-    simp only [frameOps] at hHost
+    simp only [frameOps, frameOpsWith, frameIntervals] at hHost
     cases ha : args[0]? with
     | none =>
       rw [ha] at hHost
@@ -7638,7 +7664,7 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
       rename_i ir1 hS
       have ⟨hChk, hAcc, _, hCleanEq⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h)
         (fun _ _ _ h => by cases h) (fun _ _ _ _ h => by cases h) hStep
-      dsimp only [frameOps] at hAcc
+      dsimp only [frameOps, frameOpsWith, frameIntervals] at hAcc
       have hSp1 := evalIRStmt_sp _ ir ir1 hS
       have ⟨hB1, hBy1, hM1⟩ := evalIRStmt_rodata_pres hLo hHi hPre (checkSpillProgWith_floorRange hProg) hAcc hS hRoBound hBase hBytes hMir
       have hM' := hCleanEq ▸ spillTransferRange_sound_walk (ir.stackPtr.toNat : Int) spLo spHi scert.frameLo
@@ -7794,7 +7820,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have ⟨_, hAcc, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h ▸ he)
       (fun _ _ _ h => by cases h ▸ he) (fun _ _ _ _ h => by cases h ▸ he) hStep
-    dsimp only [frameOps] at hAcc
+    dsimp only [frameOps, frameOpsWith, frameIntervals] at hAcc
     exact evalIRStmt_rodata_pres hLo hHi hMod (checkSpillProgWith_floorRange hProg) hAcc he hRoBound hB hBy hM
   | @syscall _ _ _ _ _ dst _ _ _ ir _ rv mem' _ hrPre hSys ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
@@ -8623,7 +8649,7 @@ theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
   have hSp := reach_stackPtr hr.toReach
   have hKeeps := stepSpillStmtWith_syscall_keeps hStep hAlloc
   have hHost := stepSpillStmtWith_syscall_host hStep hAlloc len
-  simp only [frameOps] at hHost
+  simp only [frameOps, frameOpsWith, frameIntervals] at hHost
   have pos : 0 < n ∧ n ≤ 40 ∧ ∀ (spHi : Int) (e : SpillEnv), syscallKeepsCell spHi e sym args = true →
       cellSpan spHi ((args[0]?.map e.get).getD .unknown) n = true := by
     unfold sysvarSlotBytes? at len

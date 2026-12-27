@@ -183,6 +183,7 @@ structure Admitted (next : Ptr → UInt8) : Prop where
   ix : call.ixPtr ≠ 0
   infos : call.infosPtr ≠ 0
   count : call.infosLen ≤ 255
+  below : cpiInfosBelowInput call.infosPtr call.infosLen = true
   priv : cpiPrivilegesValid u.mem (call.inv u) = true
   accounts : cpiAccountInfosValid u.mem (call.inv u) = true
   recorded : cpiInfoLensValid u.callerSlots (decodeCpiInfos u.mem call.infosPtr call.infosLen.toNat) = true
@@ -198,7 +199,7 @@ theorem Admitted.exec {next} (h : Admitted u call next)
     (ok : u.cpiHandler u.mem (call.inv u) = (0, next)) :
     ∃ t, invoke call u = .ok () t ∧ SignedCpiCallSpec call u t := by
   have run := ConstructiveCpiFwd.sysInvokeSignedC_succeeds _ _ _ _ _ u (call.inv u) next h.ix (.inr h.infos)
-    h.count rfl h.priv h.accounts h.recorded
+    h.count rfl h.priv h.accounts h.recorded h.below
     (by simp [h.baseline]) ok balanced h.lens h.budget.1 h.budget.2
   refine ⟨_, ?_, signedCall_of_run run⟩
   exact (bind_ok_iff ..).mpr ⟨_, _, run, rfl⟩

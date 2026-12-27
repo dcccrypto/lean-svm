@@ -659,7 +659,8 @@ def arithSucc : LowerNode :=
 
 def arithCtx (fn : Lean.Name) (target : Program) : LowerCtx :=
   { source := { entry := `entry, decls := [{ name := `entry, params := [0], body := .ret 0 }] }
-    rodata := [], target := target, cert := { nodes := #[arithNode fn, arithSucc], entry := 0, helpers := #[] } }
+    rodata := [], target := target,
+    cert := { nodes := .ofArray #[arithNode fn, arithSucc], entry := 0, helpers := #[] } }
 
 def u64Div : Lean.Name := wn "UInt64" "div"
 def u64Mod : Lean.Name := wn "UInt64" "mod"

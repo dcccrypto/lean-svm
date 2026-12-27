@@ -3,6 +3,7 @@
   `Meaning.node_answer`.
 -/
 import LeanSVM.Compiler.MeaningNodes
+import LeanSVM.Compiler.FrontendDischarge
 
 set_option autoImplicit false
 
@@ -35,5 +36,25 @@ theorem findAddress_call (a b c d e : UInt64) (mc : MonoMach) :
       = match sysTryFindProgramAddress a b c d e (SvmState.ofMemMeta mc.mem mc.host) with
       | .ok w s => some (w, s.mem, s.toMeta)
       | .err _ _ => none := rfl
+
+theorem sha256_refusal (a b c : UInt64) (mc : MonoMach) :
+    refusal "sol_sha256" [.scalar a, .scalar b, .scalar c] mc
+      = match sysSha256 a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err e s => some (e, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := rfl
+
+theorem sha256_call (a b c : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_sha256" (a, b, c, 0, 0) mc.mem mc.host
+      = match sysSha256 a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok w s => some (w, s.mem, s.toMeta)
+      | .err _ _ => none := rfl
+
+theorem neverErr0_sysSha256 (a b c : UInt64) : FrontendDischarge.NeverErr0 (sysSha256 a b c) := by
+  intro s e s' h
+  unfold sysSha256 at h
+  split at h
+  · cases h
+    decide
+  · cases h
 
 end LeanSVM.Compiler.Meaning

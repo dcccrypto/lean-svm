@@ -2152,7 +2152,12 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     · exact (input.callerSlots auth (by simp)).2.2.2.length found
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL recorded baseOk handler balanced invBudget
+    priv pinned activeDL recorded
+    (decide_eq_true (by
+      have : (4 : UInt64).toNat = 4 := rfl
+      have : ACC_MEM_LO.toNat = 17179869184 := rfl
+      have : STACK_MEM_HI.toNat = 8590196728 := rfl
+      omega)) baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq
@@ -2862,7 +2867,12 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     · exact (input.callerSlots auth (by simp)).2.2.2.length found
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL recorded baseOk handler balanced invBudget
+    priv pinned activeDL recorded
+    (decide_eq_true (by
+      have : (4 : UInt64).toNat = 4 := rfl
+      have : ACC_MEM_LO.toNat = 17179869184 := rfl
+      have : STACK_MEM_HI.toNat = 8590196728 := rfl
+      omega)) baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq

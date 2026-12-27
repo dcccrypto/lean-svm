@@ -97,7 +97,7 @@ private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
     = G.code at fails
   unfold sysInvokeSignedC
   rw [ite_eq_right (show ¬ (a == 0 || (c != 0 && b == 0) || c > 255 ||
-    !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem b c.toNat)) = true from taken)]
+    !cpiInfosBelowInput b c || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem b c.toNat)) = true from taken)]
   dsimp only
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
     s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots = inv at fails ⊢

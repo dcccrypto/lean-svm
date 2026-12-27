@@ -141,7 +141,7 @@ def readInputProg : Program :=
   { entry := readInputFunc, helpers := #[], rodata := ByteArray.empty }
 
 def readInputLowerCert : LowerCertificate.LowerCert :=
-  ⟨#[⟨0, readInputCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .mem, [1], .direct none⟩,
+  ⟨.ofArray #[⟨0, readInputCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .mem, [1], .direct none⟩,
      ⟨1, readInputCode1, ⟨none, 0, 1⟩, [(2, .ctorTag 0 [.reg 2, .erased])], [], some 0,
        .layout, [2], .direct none⟩,
      ⟨2, readInputCode2, ⟨none, 0, 1⟩, [(3, .reg 2)], [], some 0, .control, [3, 5], .direct none⟩,

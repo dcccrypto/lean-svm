@@ -316,7 +316,7 @@ theorem cpiStep_txAlloc_le {call : CpiCallArgs} {u t : SvmState}
   unfold CpiStep sysInvokeSignedC at h
   by_cases hBad :
       (call.ixPtr == 0 || (call.infosLen != 0 && call.infosPtr == 0) || call.infosLen > 255 ||
-      !cpiInfoLensValid u.callerSlots (decodeCpiInfos u.mem call.infosPtr call.infosLen.toNat)) = true
+      !cpiInfosBelowInput call.infosPtr call.infosLen || !cpiInfoLensValid u.callerSlots (decodeCpiInfos u.mem call.infosPtr call.infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h

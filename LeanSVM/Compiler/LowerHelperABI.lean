@@ -1558,8 +1558,7 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
           (hrestore s j resume blk tag word reload t _ ic.env lbl args value
             hchoice hs hsWait.2.1 hsWait.1 hcall hb' hsBranch hsBlk hsParams hsLoad)
         have hj : j ∈ ctx.succsOf n := by
-          have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact ctx.mem_succsOf_any hedges hlt.1
+          exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
         exact ⟨j, hj, s, ks, cf, cs, hs, hsteps, hrel⟩
       rcases htags with ht | ht
       · subst t
@@ -1844,8 +1843,7 @@ theorem checkUnitReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNod
         (hrestore blk okBlk tag word ic.st.mem ic.env lbl args 0 hok hwait.2.1 hwait.1
           hcall hb' hbr hokBlk hokParams)
       have hj : fr.retNode ∈ ctx.succsOf n := by
-        have hlt := Array.getElem?_eq_some_iff.mp hok
-        exact ctx.mem_succsOf_any hedges hlt.1
+        exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hok)
       refine ⟨fr.retNode, hj, ok, ks, cf, cs, hok,
         (StackSegs.of_segs hseg _).trans
           (.step (.popTagWord hcall hret) (StackSegs.of_segs hload _)), ?_⟩
@@ -2088,7 +2086,7 @@ def unitCtx : LowerCtx :=
             ⟨1, #[], #[.constImm 5 0], .ret 5⟩ }
         helpers := #[{ fallHelper 0 with blocks := #[⟨0, #[],
           #[.constImm 3 0, .constImm 2 0], .retTagWord 2 3⟩] }] }
-    cert := { (fallCtx 0 7).cert with nodes := #[callN,
+    cert := { (fallCtx 0 7).cert with nodes := .ofArray #[callN,
       { layoutN 0 with srcCode := unitBody },
       unitRet,
       { okN with irLoc := ⟨none, 1, 0⟩, varMap := [(1, .ctorTag 0 [.erased, .erased])] }, errN] } }
@@ -2116,7 +2114,7 @@ theorem entry_fallible_return_rejected :
 def inconsistentCtx : LowerCtx :=
   { fallCtx 1 7 with cert :=
       { (fallCtx 1 7).cert with
-        nodes := (fallCtx 1 7).cert.nodes.push { callN with succs := [1, 3] } } }
+        nodes := .ofArray ((fallCtx 1 7).cert.nodes.toList.toArray.push { callN with succs := [1, 3] }) } }
 
 theorem inconsistent_mode_rejected : classification? inconsistentCtx "fall" = none := by decide
 

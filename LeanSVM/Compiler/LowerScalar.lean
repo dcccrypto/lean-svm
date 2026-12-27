@@ -1395,7 +1395,7 @@ def scalarCtx (fn : Lean.Name) (stmts : Array Stmt) (len : Nat) (rd : VReg) : Lo
   { source := witnessSource, rodata := []
     target := { entry := { name := "scalar", params := #[0], blocks := #[
       { id := 0, stmts := stmts, term := .ret 2 }] }, rodata := ByteArray.empty }
-    cert := { nodes := #[scalarNode fn, scalarSucc len rd], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[scalarNode fn, scalarSucc len rd], entry := 0, helpers := #[] } }
 
 def addStmts : Array Stmt := #[.binOp .add64 3 1 2, .binImm .and64 4 3 255]
 
@@ -1484,7 +1484,7 @@ def unaryNode (fn : Lean.Name) : LowerNode :=
 
 def unaryCtx (fn : Lean.Name) (stmts : Array Stmt) : LowerCtx :=
   { scalarCtx fn stmts stmts.size (slot stmts.toList (stmts.size - 1)) with
-    cert := { nodes := #[unaryNode fn, scalarSucc stmts.size (slot stmts.toList (stmts.size - 1))]
+    cert := { nodes := .ofArray #[unaryNode fn, scalarSucc stmts.size (slot stmts.toList (stmts.size - 1))]
               entry := 0, helpers := #[] } }
 
 theorem production_u64_to_u32_ok :
@@ -1589,7 +1589,7 @@ def scalarFactsCtx (fn : Lean.Name) (stmts : Array Stmt) (start len : Nat) (rd :
   { source := witnessSource, rodata := []
     target := { entry := { name := "scalar", params := #[0], blocks := #[
       { id := 0, stmts := stmts, term := .ret 2 }] }, rodata := ByteArray.empty }
-    cert := { nodes := #[scalarFactsNode fn start, scalarSucc (start + len) rd], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[scalarFactsNode fn start, scalarSucc (start + len) rd], entry := 0, helpers := #[] } }
 
 /-- Direct unmasked `UInt8.land` is accepted when preceding block statements establish `0xff` masks. -/
 theorem narrowBit_u8_land_masked_ok :

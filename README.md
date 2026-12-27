@@ -72,11 +72,11 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
       • Formally verified constant-edge & dispatch jump threading (`jumpThreadPass`) with strict SSA unique-def & live-param safety guards
    │
    ▼  LeanSVM.Compiler.RegAlloc
-      • Loop-aware RPO block ordering + natural loop 10× use weighting
+      • Block order that leaves out the frequent jumps; uses weighted 8× per loop, error paths next to nothing
       • SSA constant rematerialization (`Loc.imm`, zero register pressure / zero spills)
       • Exact iterative backward `liveIn`/`liveOut` CFG liveness
-      • Coalescing linear-scan allocator over sBPF `r0..r9` (`r6..r9` callee-saved across calls)
-      • Lifetime-verified spill-slot recycling (0 stack bytes when no spills or stack buffers)
+      • Graph colouring with coalescing over sBPF `r1..r9` (`r6..r9` callee-saved across calls)
+      • Spill slots shared by values that are never live together (0 stack bytes when no spills or stack buffers)
    │
    ▼  LeanSVM.Compiler.Validate (formally verified Translation Validator)
       • Mandatory post-optimize strict-SSA unique-def + CFG/call-target/shift-immediate check (`checkProgramCFG`, `checkFuncSSA`)
@@ -151,8 +151,8 @@ What is **proved** and what is only **checked** differ between the two commands.
 - `lake exe lean-svm certify <Module> <entry> --kernel-proof` **writes the theorem** that puts them together for one
   program, and the Lean kernel checks it: `CertifiedElf suppliedElf entry`
   ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. Programs with `.rodata` get the
-  older `ChainRefines`. Today this covers programs without calls to other programs; a program with stack buffers may
-  call only the log, clock, rent and compute-unit syscalls.
+  older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
+  within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs.
 
 ### 1. Link-by-Link Chain
 

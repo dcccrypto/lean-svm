@@ -18,10 +18,8 @@
   Not covered: a source module whose metaprograms add declarations to the environment without
   kernel checking, or tamper with files during elaboration.
 
-  Supported class (anything else fails closed): source code that `svm_safe_exec` and
-  `svm_never_err0` close without loop lemmas, with no stack allocation, and with syscalls limited to what
-  `checkReturnDataArgs` (only `sol_set_return_data`) or `checkSha256Args` (only `sol_sha256`) accepts, so one
-  program cannot use both, nor either with `sol_log_64_`, which is accepted alone.
+  Supported class (anything else fails closed): source code whose lowered code `MeaningGen` reads back, with
+  syscalls that the certificate covers and pointer arguments that the witness scans prove.
 -/
 import LeanSVM.Compiler.MeaningGen
 import LeanSVM.Compiler.CertDump
@@ -40,38 +38,6 @@ private def runDirName (entry : String) (pid : UInt32) : String :=
   let safe := entry.toList.map fun c => if c.isAlphanum || c == '_' || c == '.' then c else '_'
   s!"{String.ofList (safe.take 80)}_{pid}"
 
-private def moduleOf (env : Environment) (n : Name) : Name :=
-  match env.getModuleIdxFor? n with
-  | some i => env.header.moduleNames[i.toNat]!
-  | none => env.mainModule
-
-/-- Definitions the tactics may unfold: `entry` and, transitively, the definitions it uses that
-    live in its own module or outside the toolchain and `LeanSVM`. -/
-partial def userDefs (env : Environment) (entry : Name) : List Name :=
-  let home := moduleOf env entry
-  let wanted (n : Name) : Bool :=
-    let m := moduleOf env n
-    !n.isInternalDetail && (m == home || !([`Init, `Std, `Lean, `LeanSVM].contains m.getRoot))
-  let rec go (todo : List Name) (seen : List Name) : List Name :=
-    match todo with
-    | [] => seen.reverse
-    | n :: rest =>
-      match env.find? n with
-      | some (.defnInfo d) =>
-        let next := d.value.getUsedConstants.toList.filter fun u =>
-          wanted u && !seen.contains u && !todo.contains u && u != n &&
-            (match env.find? u with | some (.defnInfo _) => true | _ => false)
-        go (next ++ rest) (n :: seen)
-      | _ => go rest seen
-  go [entry] []
-
-/-- `frontendSafe` for programs whose loads all read account memory. -/
-private def accountSafety (entry ds : String) (param : Nat) : String :=
-  let c := "_root_.LeanSVM.Compiler."
-  s!"theorem frontendSafe : {c}SourceSimExec.SafeEntry monoProg monoRodata {param}\n" ++
-  "    (monoProg.decls.head (by decide)).body (fun _ => _root_.True)\n" ++
-  s!"    _root_.{entry} := by\n  svm_safe_exec [{ds}]\n\n"
-
 /-- The theorem that `certify` states about the `.so`. -/
 def targetName (certified : Bool) : String :=
   if certified then "certifiedElf_so" else "chainRefines_so"
@@ -84,42 +50,22 @@ def statesCertifiedElf (res : CertifiedCompileResult) : Bool :=
   | none => false
 
 /-- The section appended inside the generated namespace. -/
-private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
-    (so : ByteArray) (certified calls : Bool) (meaning : Option String) : String :=
+private def dischargeSection (entry : String) (so : ByteArray) (certified calls : Bool) (meaning : String) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
-  let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
   -- A program with a syscall that can be refused has only the weaker correspondence.
-  let refusing := match meaning with
-    | some text => (text.splitOn "theorem meaningCorrespondence (").length == 1
-    | none => false
-  "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
-  -- With the read-back of the lowered code there is no symbolic run of the source.
-  (match meaning with
-  | some text => text ++
-    let (statement, proof) := if refusing then ("SourceCorrespondenceOrRefusesOn", "meaningCorrespondenceOrRefuses")
-      else ("SourceCorrespondenceOn", "meaningCorrespondence")
-    s!"theorem frontendCorr : {c}ExecutionContract.{statement}\n" ++
-    s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
-    s!"  {proof} _ (fun _ _ h => h.ptrEq)\n\n"
-  | none =>
-    accountSafety entry ds param ++
-    s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
-    s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
-    s!"  svm_never_err0 [{ds}]\n\n" ++
-    s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
-      s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
-      s!"  {c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
-      "    (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro)\n\n") ++
+  let refusing := (meaning.splitOn "theorem meaningCorrespondence (").length == 1
+  let (statement, proof) := if refusing then ("SourceCorrespondenceOrRefusesOn", "meaningCorrespondenceOrRefuses")
+    else ("SourceCorrespondenceOn", "meaningCorrespondence")
+  "\n/-! ## Front-end discharge: no premise about the program -/\n" ++ meaning ++
+  s!"theorem frontendCorr : {c}ExecutionContract.{statement}\n" ++
+  s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
+  s!"  {proof} _ (fun _ _ h => h.ptrEq)\n\n" ++
   s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
   s!"    _root_.{entry} :=\n" ++
-  (if meaning.isSome then
-    s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
-    "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq))\n" ++
-    "    neverErr0\n\n"
-  else
-    s!"  {c}FrontendDischarge.namedFrontendTcb_of_safeEntry (c := fullCert)\n" ++
-    "    frontendSafe _root_.rfl neverErr0\n\n") ++
+  s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
+  "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq))\n" ++
+  "    neverErr0\n\n" ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   CertDump.renderByteDefs "suppliedElf" so ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
@@ -219,16 +165,15 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
   go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
-    `chunks`, which only need `base` and can be compiled at the same time, then `final`, which
-    holds the statement. -/
+    `chunks`, each with the other chunks that it imports, then `final`, which holds the statement. -/
 structure KernelModules where
-  base : Option (String × String)
-  chunks : List (String × String)
+  /-- The modules beside `final`: name, the modules among them that it imports, text. -/
+  beside : List (String × List String × String)
   final : String
 
 /-- What the proof about the source needs, before the imports of the certificate itself. -/
-private def proofImports (readBack : Bool) : String :=
-  (if readBack then "import LeanSVM.Compiler.MeaningTcb\n" else "") ++
+private def proofImports : String :=
+  "import LeanSVM.Compiler.MeaningTcb\n" ++
   "import LeanSVM.Compiler.ReturnDataDischarge\n" ++
   "import LeanSVM.Svm.ElfStepBridge\n"
 
@@ -243,37 +188,80 @@ private def libraryImports (text : String) : List String :=
 /-- Every module of the library that a certificate or a read-back can import. `CertImports` imports them
     all, so that `lake build lean-svm` builds them. -/
 def everyImport : List String :=
-  libraryImports (proofImports true ++ callImports ++ CertDump.importLines "" true)
+  libraryImports (proofImports ++ callImports ++ CertDump.importLines "" true)
 
 /-- The most modules that the theorems beside the lowering chunks are spread over. There are more of them
     than are compiled at a time, so that one dear module does not hold back the rest. -/
 private def sideModules : Nat := 32
 
-/-- Compiles `names`, `jobs` at a time, in the order given as far as the workers are free. -/
-private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat) (names : List String) :
-    IO (List IO.Process.Output) := do
-  let queue ← IO.mkRef names
+/-- Texts joined into modules: each takes those that follow it until it is `size` bytes long. -/
+private def pack (size : Nat) (texts : List String) : List String :=
+  let (done, last) := texts.foldl (init := (([] : List String), "")) fun (done, last) t =>
+    if last.isEmpty then (done, t)
+    else if size < last.utf8ByteSize + t.utf8ByteSize then (last :: done, t)
+    else (done, last ++ t)
+  (if last.isEmpty then done else last :: done).reverse
+
+/-- The names of the theorems of `text`. -/
+private def theoremNames (text : String) : List String :=
+  (text.splitOn "\n").filterMap fun line =>
+    if line.startsWith "theorem " then
+      some ((line.drop 8).takeWhile fun c => c.isAlphanum || c == '_').toString
+    else none
+
+private def words (text : String) : Std.HashSet String :=
+  Std.HashSet.ofList <| (text.split fun c => !(c.isAlphanum || c == '_')).toList.map (·.toString)
+
+/-- The modules of the read-back, by name, imports and body: the definitions, then the comparisons with the source,
+which import those of the callees, then what the blocks' code computes, which imports nothing of each other. -/
+private def readBackModules (modName : String) (m : MeaningGen.Rendered) : List (String × List String × String) :=
+  let defs := s!"{modName}_defs"
+  let named (kind : String) (texts : List String) :=
+    texts.zipIdx.map fun (t, i) => (s!"{modName}_{kind}{i}", t)
+  -- A source module holds little text and dear proofs.
+  let sources := named "source" (pack 8000 m.sources)
+  let lowered := named "lowered" (pack 200000 m.lowered)
+  let homes : Std.HashMap String String := sources.foldl (init := {}) fun homes (name, t) =>
+    (theoremNames t).foldl (·.insert · name) homes
+  let module (name text : String) :=
+    let used := words text
+    let needs := sources.filterMap fun (other, _) =>
+      if other != name && used.any (fun w => homes[w]? == some other) then some other else none
+    (name, defs :: needs, text)
+  (defs, [], m.defs) :: (sources ++ lowered).map fun (name, t) => module name t
+
+/-- Compiles the modules, `jobs` at a time: each after those that it imports, and otherwise in the order given. -/
+private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
+    (modules : List (String × List String)) : IO (List IO.Process.Output) := do
+  -- What waits, and what is compiled.
+  let state ← IO.mkRef (modules, (Std.HashSet.emptyWithCapacity : Std.HashSet String))
   let outs ← IO.mkRef ([] : List IO.Process.Output)
   let worker : IO Unit := do
     repeat
-      let next ← queue.modifyGet fun
-        | [] => (none, [])
-        | name :: rest => (some name, rest)
-      let some name := next | break
+      let (next, waiting) ← state.modifyGet fun (queue, done) =>
+        match queue.find? fun (_, needs) => needs.all done.contains with
+        | some (name, _) => ((some name, true), queue.filter (·.1 != name), done)
+        | none => ((none, !queue.isEmpty), queue, done)
+      let some name := next
+        | if waiting then IO.sleep 200; continue else break
       let out ← compile name
       outs.modify (· ++ [out])
-  let tasks ← (List.range (min jobs names.length)).mapM fun _ => IO.asTask worker .dedicated
+      -- After a failure the ones that import it fail too, and say so.
+      state.modify fun (queue, done) => (queue, done.insert name)
+  let tasks ← (List.range (min jobs modules.length)).mapM fun _ => IO.asTask worker .dedicated
   for t in tasks do
     IO.ofExcept t.get
   outs.get
 
-/-- The certificate's modules and, if they do not read the lowered code back, why not. Or why the
-    program is outside the supported class. With `jobs ≥ 2` and enough lowering chunks, these go
-    into `jobs` modules of their own, and the other theorems that need the base only into up to `sideModules`
-    more. -/
+/-- A certificate with less data than this keeps it in one base module: each more module costs an import. -/
+private def splitDataAbove : Nat := 40000000
+
+/-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
+    lowering chunks, these go into `jobs` modules of their own, and the other theorems that need the base only into
+    up to `sideModules` more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
-    Except String (KernelModules × Option String) := do
+    Except String KernelModules := do
   -- The frames of this many calls end where the buffers of `stackAlloc` start (`AllocBound.floorTop`).
   unless (ReplayLayout.inferFrame res.rawProg).maxDepth ≤ callDepthCpi do
     throw s!"the program nests more than {callDepthCpi} calls, the certifier supports {callDepthCpi}"
@@ -299,29 +287,34 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let some d := ev.monoProg.decls.head? | .error "lowered program has no declarations"
   unless d.name == ev.monoProg.entry do
     throw "lowered entry declaration is not first"
-  let [param] := d.params | .error "lowered entry does not take a single pointer"
+  unless d.params.length == 1 do throw "lowered entry does not take a single pointer"
   let parts ← CertDump.renderCursorCertParts modName targetMod entryStr res
   let footer := s!"end {modName}\n"
   unless parts.rest.endsWith footer do
     throw "unexpected generated module footer"
   let rest := (parts.rest.take (parts.rest.length - footer.length)).toString
-  let defs := userDefs env entry
-  -- Read the lowered code back where that is supported. The rest keeps the symbolic run.
-  let readBack : Except String String := MeaningGen.render ev.monoProg entryStr (meaningSig env)
-  let meaning := readBack.toOption
-  let whyNot := match readBack with
-    | .ok _ => none
-    | .error why => some why
-  if calls && meaning.isNone then
-    throw s!"a program that calls others has to be read back: {whyNot.getD ""}"
-  let imports := proofImports meaning.isSome ++
-    (if calls then callImports else "")
-  let tail := rest ++
-    dischargeSection entryStr defs param so (statesCertifiedElf res) calls meaning ++ footer
+  let meaning ← MeaningGen.render ev.monoProg entryStr (meaningSig env)
+  let imports := proofImports ++ (if calls then callImports else "")
+  let tail (text : String) := rest ++
+    dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
   let count := min jobs parts.chunks.length
   if jobs < 2 || parts.chunks.length < 16 then
-    let whole := { parts with rest := tail }
-    return ({ base := none, chunks := [], final := imports ++ whole.whole }, whyNot)
+    let whole := { parts with rest := tail meaning.whole }
+    return { beside := [], final := imports ++ whole.whole }
+  let baseName := s!"{modName}_base"
+  let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
+  let split := splitDataAbove < size
+  let dataName (name : String) := s!"{modName}_data_{name}"
+  let present := parts.data.map (·.1)
+  let dataMods := if !split then [] else parts.data.map fun (name, needs, text) =>
+    let needs := (needs.filter present.contains).map dataName
+    (dataName name, needs,
+      imports ++ "".intercalate (needs.map fun n => s!"import {n}\n") ++ parts.header ++ text ++ "\n" ++ footer)
+  -- `base` names all the data, and whoever imports it has it.
+  let baseMod :=
+    (baseName, dataMods.map (·.1),
+      imports ++ "".intercalate (dataMods.map fun (n, _, _) => s!"import {n}\n") ++ parts.header ++
+        (if split then "" else "".intercalate (parts.data.map (·.2.2))) ++ parts.base ++ "\n" ++ footer)
   -- Round robin: the later chunks are the dearer ones.
   let numbered := parts.chunks.zipIdx
   let chunkMods := (List.range count).map fun k =>
@@ -338,12 +331,27 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     (s!"{modName}_side{k}",
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
-  -- The theorems about the whole program are the dearest, so their modules are compiled first.
-  let beside := sideMods ++ chunkMods
-  let final := imports ++ "".intercalate (beside.map fun (m, _) => s!"import {m}\n") ++
-    s!"import {modName}_base\n" ++ parts.header ++ tail
-  return ({ base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
-            chunks := beside, final }, whyNot)
+  -- A large step has a module to itself; the others share one module per job. The theorems of one module are
+  -- checked in turn: one of a large step takes many GB, and side by side they would add up.
+  let (large, small) := parts.steps.partition (·.large)
+  let shared := min jobs small.length
+  let groups := (large.map fun u => [u]) ++ (List.range shared).map fun k =>
+    small.zipIdx.filterMap fun (u, i) => if i % shared == k then some u else none
+  let stepMods := groups.zipIdx.map fun (units, k) =>
+    (s!"{modName}_steps{k}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "set_option Elab.async false\n\n" ++
+        "".intercalate (units.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ footer)
+  -- The step and chunk modules are the longest, so they are started first and the others fill in behind them.
+  let own (needs : List String) (name body : String) :=
+    let others := "".intercalate (needs.map fun n => s!"import {n}\n")
+    (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
+  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
+    (readBackModules modName meaning).map fun (name, needs, body) =>
+      own needs name (parts.header ++ body ++ "\n" ++ footer)
+  let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
+    s!"import {modName}_base\n" ++ parts.header ++ tail meaning.closing
+  let beside := beside.map fun (name, needs, text) => (name, baseName :: needs, text)
+  return { beside := dataMods ++ baseMod :: beside, final }
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -437,15 +445,13 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   let nonce ← IO.getRandomBytes 8
   let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
   let mods ← match renderKernelModules env modName targetMod entry res so jobs with
-    | .ok (s, whyNot) =>
-      if let some why := whyNot then
-        IO.println s!"read-back not available: {why}, falling back"
+    | .ok s =>
       pure s
     | .error e =>
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
   -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
-  let written := mods.base.toList ++ mods.chunks
+  let written := mods.beside.map fun (name, _, text) => (name, text)
   let unlisted := (mods.final :: written.map (·.2)).flatMap libraryImports |>.filter fun m =>
     m != targetMod && !everyImport.contains m
   unless unlisted.isEmpty do
@@ -458,13 +464,12 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.FS.createDirAll dir
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  let parts := mods.base.toList ++ mods.chunks
-  for (name, src) in parts do
+  for (name, src) in written do
     IO.FS.writeFile (dir / s!"{name}.lean") src
   IO.FS.writeFile file mods.final
   IO.println s!"certificate : {file}"
-  unless mods.chunks.isEmpty do
-    IO.println s!"              and {parts.length} modules beside it, up to {jobs} at a time"
+  unless mods.beside.isEmpty do
+    IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
@@ -473,11 +478,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
         args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
-  let mut outs : List IO.Process.Output := []
-  if let some (name, _) := mods.base then
-    outs := [← compile name]
-  if outs.all (·.exitCode == 0) then
-    outs := outs ++ (← compileAll compile jobs (mods.chunks.map (·.1)))
+  let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
   let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
@@ -507,16 +508,42 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
     return 0
 
+/-- The lowered program and the read-back of its functions. -/
+private def readBackParts (env : Environment) (entry : Name) :
+    Except String (MonoProgram × List MeaningGen.FunctionText × String) := do
+  let (m, _) ← LowerExtract.extractForLower env entry
+  return (m, ← MeaningGen.renderEach m (toString entry) (meaningSig env))
+
+private def readBackDecls (m : MonoProgram) (functions : List MeaningGen.FunctionText) (rest : String) : String :=
+  CertDump.renderMonoProg m ++ "\n\n" ++
+  "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata := []\n\n" ++
+  String.join (functions.map (·.marked)) ++ rest
+
+/-- `svm_read_back f` declares here what a certificate says about the source of `f`: its lowered code `monoProg`,
+the theorem `meaningCorrespondenceOrRefuses` that this code does what `f` does, and `neverErr0`. -/
+elab "svm_read_back " entry:ident : command => do
+  let name ← Elab.Command.liftCoreM (realizeGlobalConstNoOverload entry)
+  let text ← match readBackParts (← getEnv) name with
+    | .ok (m, functions, rest) => pure (readBackDecls m functions rest)
+    | .error why => throwError "svm_read_back: {why}"
+  let input := Parser.mkInputContext text "<read-back>"
+  let mut state : Parser.ModuleParserState := {}
+  repeat
+    let scope ← Elab.Command.getScope
+    let context := { env := ← getEnv, options := scope.opts, currNamespace := scope.currNamespace }
+    let (command, next, messages) := Parser.parseCommand input context state {}
+    if messages.hasErrors then throwError "svm_read_back: the generated text does not parse"
+    if Parser.isTerminalCommand command then break
+    state := next
+    Elab.Command.elabCommand command
+
 /-- Writes the read-back of each function of a program to `out`, for `scripts/check-read-back.sh`, which
     lets Lean check it, then what the certificate concludes from it. The lines `-- function <name>` and
     `-- calls <names>` start the text of a function. The functions that are not read are printed with the
     reason. This also covers programs that `certify` refuses. -/
 def writeReadBack (env : Environment) (targetMod : String) (entry : Name) (out : System.FilePath) :
     IO UInt32 := do
-  let read : Except String (MonoProgram × List MeaningGen.FunctionText × String) := do
-    let (m, _) ← LowerExtract.extractForLower env entry
-    return (m, ← MeaningGen.renderEach m (toString entry) (meaningSig env))
-  match read with
+  match readBackParts env entry with
   | .error e =>
     IO.eprintln s!"read-back FAIL ({entry}): {e}"
     return 1
@@ -524,11 +551,9 @@ def writeReadBack (env : Environment) (targetMod : String) (entry : Name) (out :
     for f in functions do
       if let .error why := f.text then IO.println s!"not read {f.name}: {why}"
     IO.FS.writeFile out <|
-      proofImports true ++ CertDump.importLines targetMod true ++
+      proofImports ++ CertDump.importLines targetMod true ++
       "set_option autoImplicit false\nnoncomputable section\nnamespace ReadBack\n\n" ++
-      (CertDump.renderMonoProg m).1 ++ "\n\n" ++
-      "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata := []\n\n" ++
-      String.join (functions.map (·.marked)) ++ rest ++ "end ReadBack\n"
+      readBackDecls m functions rest ++ "end ReadBack\n"
     return 0
 
 end LeanSVM.Compiler.CertKernel

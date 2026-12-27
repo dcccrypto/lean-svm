@@ -35,7 +35,7 @@ theorem lensChecked (ix infos n seeds k : UInt64) (s : SvmState)
     have := List.all_eq_true.1 fits info member
     simpa only [found, decide_eq_true_eq] using this
   unfold LeanSVM.Compiler.RuntimeHostSafety.Rejected
-  change (_ || _ || _ || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infos n.toNat)) = true
+  change (_ || _ || _ || !cpiInfosBelowInput infos n || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infos n.toNat)) = true
   rw [refused]
   simp
 
