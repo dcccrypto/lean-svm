@@ -566,7 +566,7 @@ def manyInfosStack (input : Ptr) : SolanaM Unit := do
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   let cnt ← loadU8 ix.ptr 0
   let buf ← stackAlloc 64
-  let infos ← stackAlloc 7280
+  let infos ← stackAlloc 14336
   write16Infos infos callee
   write16Infos (infos + 896) callee
   write16Infos (infos + 1792) callee
