@@ -18,6 +18,4 @@ jobs:
       - uses: actions/cache/save@v4
         if: always()
         with: { path: .lake, key: "nf-${{ github.sha }}" }
-      - run: cat /proc/cpuinfo | grep -m1 model; JOBS=2 scripts/cert-scale/series.sh 4 8 16
-      - if: always()
-        run: tail -5 .lake/build/cert-series/*.log
+      - run: JOBS=3 scripts/cert-scale/series.sh 16; python3 .github/diag.py .lake/build/cert-series 8
