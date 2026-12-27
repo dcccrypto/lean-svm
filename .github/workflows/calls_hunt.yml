@@ -30,7 +30,7 @@ jobs:
       - name: Evaluate Lean model on I01-I20
         if: always()
         run: |
-          timeout 180 lake env lean Examples/CallsHuntModel.lean
+          timeout 180 lake env lean --run Examples/CallsHuntModel.lean
       - name: Check --certify on CallsHunt entrypoints
         if: always()
         run: |

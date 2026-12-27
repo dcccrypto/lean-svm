@@ -49,7 +49,7 @@ fn compile(entry: &str) -> Vec<u8> {
     elf
 }
 
-fn svm() -> (LiteSVM, Keypair) {
+fn new_svm() -> (LiteSVM, Keypair) {
     let mut svm = LiteSVM::new();
     let mut rent = Rent::default();
     rent.lamports_per_byte = LAMPORTS_PER_BYTE;
@@ -176,7 +176,7 @@ fn run_all_i01_to_i20() {
     // === I01: Writable program account credited via System::Transfer & UnwrapLamports ===
     {
         for (tag, mode) in [("I01_sys_transfer_to_exec_raw", 0u8), ("I01_sys_transfer_to_exec_sdk", 9u8)] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
             let before = svm.get_account(&prog_b).unwrap().lamports;
@@ -202,7 +202,7 @@ fn run_all_i01_to_i20() {
             println!("  {tag}: prog_b lamports {before} -> {after} (delta={})", after.saturating_sub(before));
         }
         // UnwrapLamports to writable executable account
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let before = svm.get_account(&prog_b).unwrap().lamports;
@@ -234,7 +234,7 @@ fn run_all_i01_to_i20() {
         ("I02_system_writable_cpi", SYSTEM),
         ("I02_token_writable_cpi", TOKEN),
     ] {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let ix = Instruction {
@@ -259,7 +259,7 @@ fn run_all_i01_to_i20() {
         ("I03c_exec_bogus_dataPtr", 3, 1, 0),
         ("I03d_exec_writable_inspect", 0, 0, 1),
     ] {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         svm.add_program(prog_c, &insp_elf).unwrap();
@@ -284,7 +284,7 @@ fn run_all_i01_to_i20() {
         ("I04b_dup_RO_RW_mutate", 0, 1, 6),
         ("I04c_dup_RW_RO_inspect", 1, 0, 0),
     ] {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let acc = Address::new_from_array([1; 32]);
@@ -308,7 +308,7 @@ fn run_all_i01_to_i20() {
         ("I04d_spl_src_RO_then_RW", [(0, 0, 0), (1, 1, 0), (2, 0, 1), (0, 1, 0)]),
         ("I04e_spl_auth_nonS_then_S", [(0, 1, 0), (1, 1, 0), (2, 0, 0), (2, 0, 1)]),
     ] {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let mint = Address::new_from_array([4; 32]);
         let auth = Keypair::new();
@@ -336,7 +336,7 @@ fn run_all_i01_to_i20() {
 
     // === I05: Shrink and read; Close and revive ===
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("shrinkAndRead")).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let acc = Address::new_from_array([1; 32]);
@@ -349,7 +349,7 @@ fn run_all_i01_to_i20() {
         report("I05a_shrink_and_read", &send_signers(&mut svm, &payer, &[], ix));
     }
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("closeAndRevive")).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let a0 = Keypair::new();
@@ -371,7 +371,7 @@ fn run_all_i01_to_i20() {
 
     // === I06: Nested CPI 10 KiB growth cap ===
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("nestedGrowCaller")).unwrap();
         svm.add_program(prog_b, &compile("nestedGrowCallee")).unwrap();
         let acc = Address::new_from_array([1; 32]);
@@ -386,7 +386,7 @@ fn run_all_i01_to_i20() {
 
     // === I07: Unpassed foreign lamports / unpassed RO dirty across unrelated CPI ===
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("unpassedLamports")).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let own = Address::new_from_array([1; 32]);
@@ -405,7 +405,7 @@ fn run_all_i01_to_i20() {
         report("I07a_unpassed_lamports_credit_then_reduce", &send_signers(&mut svm, &payer, &[], ix));
     }
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("unpassedRoDirty")).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let ro = Address::new_from_array([1; 32]);
@@ -420,7 +420,7 @@ fn run_all_i01_to_i20() {
 
     // === I08: Owner handover to caller, then caller writes & grows ===
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("ownerHandover")).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let acc = Address::new_from_array([1; 32]);
@@ -445,7 +445,7 @@ fn run_all_i01_to_i20() {
             ("I09b_old_cpi_ret_cleared_by_new_cpi", 1u8),
             ("I09_nested_child_ret_preserved", 3u8),
         ] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &rd_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
             svm.add_program(prog_c, &rd_elf).unwrap();
@@ -456,10 +456,10 @@ fn run_all_i01_to_i20() {
             };
             report(tag, &send_signers(&mut svm, &payer, &[], ix));
         }
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("retDataOverlap")).unwrap();
         report("I09c_get_return_data_overlap", &send_signers(&mut svm, &payer, &[], Instruction { program_id: prog_a, accounts: vec![], data: vec![] }));
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("pdaOverlap")).unwrap();
         report("I09d_pda_overlap", &send_signers(&mut svm, &payer, &[], Instruction { program_id: prog_a, accounts: vec![], data: vec![] }));
     }
@@ -470,7 +470,7 @@ fn run_all_i01_to_i20() {
         ("I10_unused_17seeds", 7u8),
         ("I10_unused_33byte_seed", 8u8),
     ] {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let ix = Instruction {
@@ -488,7 +488,7 @@ fn run_all_i01_to_i20() {
     }
     // Signer seeds of another program (try signing for prog_b's PDA from prog_a)
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let (other_pda, bump) = Address::find_program_address(&[&[0x42]], &prog_b);
@@ -520,7 +520,7 @@ fn run_all_i01_to_i20() {
             ("I11_burn_exec_auth", 3u8, false, [vec![8], 100u64.to_le_bytes().to_vec()].concat()),
             ("I11_unwrap_exec_auth", 3u8, true, [vec![45, 1], 100u64.to_le_bytes().to_vec()].concat()),
         ] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             svm.add_program(ap, &insp_elf).unwrap();
             put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&ap, 1000, 6));
@@ -558,7 +558,7 @@ fn run_all_i01_to_i20() {
             ("I12f_spl_setAuth_same_RO", vec![(0,0,0),(2,0,1)], [vec![6, 2, 1], auth.pubkey().to_bytes().to_vec()].concat()),
         ];
         for (tag, ms, cpi) in cases {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
             put(&mut svm, src, TOKEN, 1_000_000, spl_tok(&mint, &auth.pubkey(), 1000, 1, None, None, None));
@@ -577,7 +577,7 @@ fn run_all_i01_to_i20() {
             report(tag, &send_signers(&mut svm, &payer, &[&auth], ix));
         }
         // System::Transfer(0) with RO non-empty non-system from & RO to
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let from = Keypair::new();
         let to = Address::new_from_array([2; 32]);
@@ -608,7 +608,7 @@ fn run_all_i01_to_i20() {
         let src = Address::new_from_array([1; 32]);
         let dst = Address::new_from_array([2; 32]);
         let run_tok = |tag: &str, src_d: Vec<u8>, src_lam: u64, dst_sys: bool, ms: &[(u8,u8,u8)], cpi: &[u8]| {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
             put(&mut svm, src, TOKEN, src_lam, src_d);
@@ -657,7 +657,7 @@ fn run_all_i01_to_i20() {
         run_tok("I13d_unwrap_self_100", normal_wsol.clone(), TOKEN_MIN + 100_000, true, &[(0,1,0),(0,1,0),(2,0,1)], &[&[45,1][..], &100u64.to_le_bytes()].concat());
         // UnwrapLamports to empty account (10 lamports) vs incinerator
         for (tag, target_key) in [("I13d_unwrap_empty_normal_10", dst), ("I13d_unwrap_empty_incinerator_10", INCINERATOR)] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             put(&mut svm, src, TOKEN, TOKEN_MIN + 100_000, normal_wsol.clone());
             let ix = Instruction {
@@ -675,7 +675,7 @@ fn run_all_i01_to_i20() {
         }
         // I13e: SyncNative with stored reserve != live rentMin -> violates TokenKept.backed!
         {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             // Raise live rentMin to ~1_500_000 (lamports_per_byte = 5120 -> 293*5120 = 1_500_160)
             let mut rent = Rent::default();
             rent.lamports_per_byte = 5120;
@@ -698,7 +698,7 @@ fn run_all_i01_to_i20() {
     {
         let relay_elf = compile("depthRelay");
         for (tag, hops) in [("I14_depth_4_hops3", 3u8), ("I14_depth_5_hops4", 4u8)] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &relay_elf).unwrap();
             let ix = Instruction {
                 program_id: prog_a,
@@ -713,7 +713,7 @@ fn run_all_i01_to_i20() {
     {
         let many_elf = compile("manyInfosCpi");
         for cnt in [64u8, 65, 128, 129] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &many_elf).unwrap();
             svm.add_program(prog_b, &insp_elf).unwrap();
             let ix = Instruction {
@@ -723,7 +723,7 @@ fn run_all_i01_to_i20() {
             };
             report(&format!("I15a_infos_{cnt}"), &send_signers(&mut svm, &payer, &[], ix));
         }
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         svm.add_program(prog_b, &insp_elf).unwrap();
         let acc = Address::new_from_array([1; 32]);
@@ -744,7 +744,7 @@ fn run_all_i01_to_i20() {
 
     // === I17: infoResizeSelf ===
     {
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &compile("infoResizeSelf")).unwrap();
         let acc = Address::new_from_array([1; 32]);
         put(&mut svm, acc, prog_a, 1_000_000, vec![0; 8]);
@@ -759,7 +759,7 @@ fn run_all_i01_to_i20() {
     // === I18 / I19 / I20 ===
     {
         // I18: InitAcc3 with dirty bytes 0..64
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let acc = Address::new_from_array([1; 32]);
         let mint = Address::new_from_array([2; 32]);
@@ -789,7 +789,7 @@ fn run_all_i01_to_i20() {
             ("I19_transfer_trailing", vec![(0,1,0),(1,1,0),(2,0,1)], [&[3u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
             ("I19_mintto_trailing", vec![(3,1,0),(1,1,0),(2,0,1)], [&[7u8][..], &10u64.to_le_bytes(), &[0xFF]].concat()),
         ] {
-            let (mut svm, payer) = svm();
+            let (mut svm, payer) = new_svm();
             svm.add_program(prog_a, &flex_elf).unwrap();
             put(&mut svm, mint, TOKEN, 1_000_000, spl_mint(&auth.pubkey(), 1000, 6));
             put(&mut svm, src, TOKEN, 1_000_000, spl_tok(&mint, &auth.pubkey(), 1000, 1, None, None, None));
@@ -809,7 +809,7 @@ fn run_all_i01_to_i20() {
         }
 
         // I20a: System::Allocate(0) on RO account; I20b: System::Transfer trailing byte
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let a = Keypair::new();
         put(&mut svm, a.pubkey(), SYSTEM, 1_000_000, vec![]);
@@ -826,7 +826,7 @@ fn run_all_i01_to_i20() {
         };
         report("I20a_sys_allocate_0_RO", &send_signers(&mut svm, &payer, &[&a], ix));
 
-        let (mut svm, payer) = svm();
+        let (mut svm, payer) = new_svm();
         svm.add_program(prog_a, &flex_elf).unwrap();
         let a = Keypair::new();
         let b = Address::new_from_array([2; 32]);

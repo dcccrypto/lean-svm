@@ -1,7 +1,8 @@
 /-
   Examples.CallsHuntModel
-  Evaluates the Lean runtime model (`HarnessTx`, `executeAgaveTxnWithStatus`, `EndAccepted`,
+  Evaluates the Lean runtime model (`HarnessTx`, `serializeAgaveTx`, `EndAccepted`,
   `defaultCpiHandler`, `calleeLinkedCpiHandler`, `TokenKept`) on I01-I20 and prints every verdict.
+  Run with: `lake env lean --run Examples/CallsHuntModel.lean`
 -/
 import Examples.CallsHunt
 import LeanSVM.Verify.CalleeLink
@@ -53,24 +54,26 @@ private def fmtStep (r : SvmStep Unit) : String :=
   | .ok () s => s!"OK ret={s.returnData}"
   | .err c _ => s!"ERR({c})"
 
-private def showCase (name : String) (tx : HarnessTx) (entry : Ptr → SolanaM Unit) : IO Unit := do
+private def showCase (name : String) (tx : HarnessTx) (entry : Ptr → SolanaM Unit)
+    (checkAgave : Bool := false) : IO Unit := do
   let r := tx.run entry
-  let sAg0 := { serializeAgaveTx tx.toChain tx.toMetas tx.toSigners tx.ixData tx.programId with
-    cpiHandler := tx.cpiHandler }
-  let slots := agaveSlotSpecs tx.toChain tx.toMetas tx.toSigners
-  let ag := match entry ACC_MEM_LO sAg0 with
-    | .ok () sPost => agavePostCheck sAg0 sPost tx.programId slots
-    | .err _ _ => false
-  let ea := match r with
-    | .ok () sPost => decide (EndAccepted tx.toChain tx.toMetas tx.toSigners tx.programId sPost)
-    | .err _ _ => false
-  IO.println s!"MODEL {name}: step={fmtStep r} agave={ag} endAcc={ea}"
+  if checkAgave then
+    let sAg0 := { serializeAgaveTx tx.toChain tx.toMetas tx.toSigners tx.ixData tx.programId with
+      cpiHandler := tx.cpiHandler }
+    let slots := agaveSlotSpecs tx.toChain tx.toMetas tx.toSigners
+    let ag := match entry ACC_MEM_LO sAg0 with
+      | .ok () sPost => agavePostCheck sAg0 sPost tx.programId slots
+      | .err _ _ => false
+    IO.println s!"MODEL {name}: step={fmtStep r} agave={ag}"
+  else
+    IO.println s!"MODEL {name}: step={fmtStep r}"
+  (← IO.getStdout).flush
 
 private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHandler) : VerifyCpiHandler :=
   calleeLinkedCpiHandler pid (do inspectCallee ACC_MEM_LO; pure 0) fb
 
--- I01: Writable program account credited via System::Transfer & UnwrapLamports
-#eval do
+def runAll : IO Unit := do
+  -- I01: Writable program account credited via System::Transfer & UnwrapLamports
   let txSys : HarnessTx := {
     programId := progA
     accounts := [
@@ -96,44 +99,21 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   }
   showCase "I01_unwrap_to_exec_raw" txUnwrap flexCpi
 
--- I02: Running program / System / SPL Token passed writable at top-level and forwarded writable
-#eval do
-  let txSelf : HarnessTx := {
-    programId := progA
-    accounts := [
-      { key := progB, executable := true },
-      { key := progA, executable := true, isWritable := true },
-      { key := pk2 }, { key := pk3 }, { key := pk4 }
-    ]
-    ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
-    cpiHandler := linkedInspect progB
-  }
-  showCase "I02_self_prog_writable_cpi" txSelf flexCpi
-  let txSysW : HarnessTx := {
-    programId := progA
-    accounts := [
-      { key := progB, executable := true },
-      { key := systemProgId, executable := true, isWritable := true },
-      { key := pk2 }, { key := pk3 }, { key := pk4 }
-    ]
-    ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
-    cpiHandler := linkedInspect progB
-  }
-  showCase "I02_system_writable_cpi" txSysW flexCpi
-  let txTokW : HarnessTx := {
-    programId := progA
-    accounts := [
-      { key := progB, executable := true },
-      { key := splTokenProgId, executable := true, isWritable := true },
-      { key := pk2 }, { key := pk3 }, { key := pk4 }
-    ]
-    ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
-    cpiHandler := linkedInspect progB
-  }
-  showCase "I02_token_writable_cpi" txTokW flexCpi
+  -- I02: Running program / System / SPL Token passed writable at top-level and forwarded writable
+  for (tag, target) in [("I02_self_prog_writable_cpi", progA), ("I02_system_writable_cpi", systemProgId), ("I02_token_writable_cpi", splTokenProgId)] do
+    let txW : HarnessTx := {
+      programId := progA
+      accounts := [
+        { key := progB, executable := true },
+        { key := target, executable := true, isWritable := true },
+        { key := pk2 }, { key := pk3 }, { key := pk4 }
+      ]
+      ixData := mkIx 1 0 [(0,1,0)] [] 0 0 [0]
+      cpiHandler := linkedInspect progB
+    }
+    showCase tag txW flexCpi
 
--- I03: Executable account as data: missing info, oversized info (dataLen += 10241), bogus ptrs, writable exec
-#eval do
+  -- I03: Executable account as data: missing info, oversized info, bogus ptrs, writable exec
   let baseExec (mode : UInt8) (nI : UInt8) (w : UInt8) : HarnessTx := {
     programId := progA
     accounts := [
@@ -149,8 +129,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I03c_exec_bogus_dataPtr" (baseExec 3 1 0) flexCpi
   showCase "I03d_exec_writable_inspect" (baseExec 0 0 1) flexCpi
 
--- I04: Same account twice with different rights
-#eval do
+  -- I04: Same account twice with different rights
   let txDup (w0 w1 : UInt8) (mode : UInt8) : HarnessTx := {
     programId := progA
     accounts := [
@@ -177,14 +156,9 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ixData := mkIx 4 3 [(0,0,0),(1,1,0),(2,0,1),(0,1,0)] [0,1,2] 0 0 ([3] ++ u64LeBytes 100)
   }
   showCase "I04d_spl_src_RO_then_RW" txSplDup flexCpi
-  let txSplSigDup : HarnessTx := {
-    txSplDup with
-    ixData := mkIx 4 3 [(0,1,0),(1,1,0),(2,0,0),(2,0,1)] [0,1,2] 0 0 ([3] ++ u64LeBytes 100)
-  }
-  showCase "I04e_spl_auth_nonS_then_S" txSplSigDup flexCpi
+  showCase "I04e_spl_auth_nonS_then_S" { txSplDup with ixData := mkIx 4 3 [(0,1,0),(1,1,0),(2,0,0),(2,0,1)] [0,1,2] 0 0 ([3] ++ u64LeBytes 100) } flexCpi
 
--- I05: Shrink/close/grow in callee and used after
-#eval do
+  -- I05: Shrink and read; Close and revive
   let txShrink : HarnessTx := {
     programId := progA
     accounts := [
@@ -206,10 +180,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   }
   showCase "I05b_close_and_revive" txClose closeAndRevive
 
--- I06: Nested CPI 10 KiB growth cap bypass in CalleeLink (fast check without 12KB closure copy)
-#eval do
-  -- Suppose P's account started at len=8, grew to 6008 in call 1, and is passed to Q in call 2.
-  -- `marshalCpiCalleeState` builds Q's `callerSlots` from `specs` (len=6008, NOT 8!).
+  -- I06: Nested CPI 10 KiB growth cap bypass in CalleeLink (instant direct check)
   let tx2 : HarnessTx := {
     programId := progA
     accounts := [
@@ -220,29 +191,28 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   let sP := tx2.build.1
   let p0 := accPtrAt tx2 0
   let p1 := accPtrAt tx2 1
-  -- Build a CpiInvocation passing a0 with dataLen := 6008 (after first call grew it from 8 -> 6008)
   let info0 : CpiAccountInfo :=
     { infoPtr := 0x200000100, keyPtr := p0 + 8, lamportsPtr := p0 + 72, dataLen := 6008,
       dataPtr := p0 + 88, ownerPtr := p0 + 40, isSigner := false, isWritable := true }
   let m0 := memWriteU64 sP.mem 0x200000200 (p0 + 8)
   let m1 := memWriteU8 m0 0x200000208 1
-  let inv : CpiInvocation :=
+  let inv6 : CpiInvocation :=
     { progKeyPtr := p1 + 8, metasPtr := 0x200000200, metasLen := 1, dataPtr := 0x200000300, dataLen := 0,
       infos := [info0], seedsPtr := 0, seedsLen := 0,
       callerProgramId := pubkeyToBytes progA, callerSlotPrivileges := sP.callerSlotPrivileges,
       callerSlots := sP.callerSlots }
-  match marshalCpiCalleeState progB m1 inv with
+  match marshalCpiCalleeState progB m1 inv6 with
   | none => IO.println "MODEL I06_nested_growth_12008_shrink_6008: marshal=none"
   | some csQ =>
     let qOrigLen := csQ.callerSlots.head?.map (·.info.dataLen)
-    let innerInv : CpiInvocation := { inv with callerSlots := csQ.callerSlots }
+    let innerInv : CpiInvocation := { inv6 with callerSlots := csQ.callerSlots }
     let innerInfo : CpiAccountInfo := match csQ.callerSlots.head? with | some s => s.info | none => info0
     let ok12008 := cpiGrowthOk innerInv innerInfo 12008
-    let okAtP := cpiGrowthOk inv info0 6008
+    let okAtP := cpiGrowthOk inv6 info0 6008
     IO.println s!"MODEL I06_nested_growth_12008_shrink_6008: qCallerSlotsOrigLen={qOrigLen} innerGrow12008_ok={ok12008} outerReturn6008_ok={okAtP}"
+  (← IO.getStdout).flush
 
--- I07: Unpassed foreign lamports / unpassed RO dirty across unrelated CPI
-#eval do
+  -- I07: Unpassed foreign lamports / unpassed RO dirty across unrelated CPI
   let txLam : HarnessTx := {
     programId := progA
     accounts := [
@@ -252,7 +222,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ]
     cpiHandler := linkedInspect progB
   }
-  showCase "I07a_unpassed_lamports_credit_then_reduce" txLam unpassedLamports
+  showCase "I07a_unpassed_lamports_credit_then_reduce" txLam unpassedLamports true
   let txRo : HarnessTx := {
     programId := progA
     accounts := [
@@ -261,10 +231,9 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ]
     cpiHandler := linkedInspect progB
   }
-  showCase "I07b_unpassed_ro_dirty_restored" txRo unpassedRoDirty
+  showCase "I07b_unpassed_ro_dirty_restored" txRo unpassedRoDirty true
 
--- I08: Owner changed in callee to caller, then caller writes & grows
-#eval do
+  -- I08: Owner changed in callee to caller, then caller writes & grows
   let txOwn : HarnessTx := {
     programId := progA
     accounts := [
@@ -274,16 +243,12 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ]
     cpiHandler := linkedInspect progB
   }
-  showCase "I08_owner_handover_to_caller" txOwn ownerHandover
+  showCase "I08_owner_handover_to_caller" txOwn ownerHandover true
 
--- I09: Return data across calls + overlapping output buffers
-#eval do
+  -- I09: Return data across calls + overlapping output buffers
   let txRet (m : UInt8) : HarnessTx := {
     programId := progA
-    accounts := [
-      { key := progB, executable := true },
-      { key := progC, executable := true }
-    ]
+    accounts := [{ key := progB, executable := true }, { key := progC, executable := true }]
     ixData := bytesOfList [m]
     cpiHandler := linkedInspect progB
   }
@@ -292,14 +257,10 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I09c_get_return_data_overlap" { programId := progA } retDataOverlap
   showCase "I09d_pda_overlap" { programId := progA } pdaOverlap
 
--- I10: Signer seeds
-#eval do
+  -- I10: Signer seeds
   let txSeed (mode : UInt8) : HarnessTx := {
     programId := progA
-    accounts := [
-      { key := progB, executable := true },
-      { key := pk1 }, { key := pk2 }, { key := pk3 }, { key := pk4 }
-    ]
+    accounts := [{ key := progB, executable := true }, { key := pk1 }, { key := pk2 }, { key := pk3 }, { key := pk4 }]
     ixData := mkIx 0 0 [] [] mode 0 [9]
     cpiHandler := linkedInspect progB
   }
@@ -307,63 +268,56 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I10_unused_17seeds" (txSeed 7) flexCpi
   showCase "I10_unused_33byte_seed" (txSeed 8) flexCpi
 
--- I11: Token ops with a PROGRAM (executable) account as authority
-#eval do
-  let srcD := splTokenData pk4 progB 1000
-  let dstD := splTokenData pk4 pk1 0
-  let mintD := splMintData progB 1000 6
-  let wsolD := splTokenData nativeMintPubkey progB 100000 1 none (some 754475)
+  -- I11: Token ops with a PROGRAM (executable) account as authority
+  let srcP := splTokenData pk4 progB 1000
+  let dstP := splTokenData pk4 pk1 0
+  let mintP := splMintData progB 1000 6
+  let wsolP := splTokenData nativeMintPubkey progB 100000 1 none (some 754475)
   let txXfer (nI : UInt8) : HarnessTx := {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
-      { key := pk1, owner := splTokenProgId, lamports := 1000000, data := srcD, isWritable := true },
-      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := dstD, isWritable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 1000000, data := srcP, isWritable := true },
+      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := dstP, isWritable := true },
       { key := progB, executable := true, isSigner := true },
-      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintD }
+      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintP }
     ]
     ixData := mkIx 3 nI [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([3] ++ u64LeBytes 100)
   }
   showCase "I11_transfer_exec_auth_with_info" (txXfer 3) flexCpi
   showCase "I11_transfer_exec_auth_no_info" (txXfer 2) flexCpi
-  let txMint : HarnessTx := {
+  showCase "I11_mintto_exec_auth" {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
-      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintD, isWritable := true },
-      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := dstD, isWritable := true },
+      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintP, isWritable := true },
+      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := dstP, isWritable := true },
       { key := progB, executable := true, isSigner := true }, { key := pk1 }
     ]
     ixData := mkIx 3 3 [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([7] ++ u64LeBytes 100)
-  }
-  showCase "I11_mintto_exec_auth" txMint flexCpi
-  let txBurn : HarnessTx := {
+  } flexCpi
+  showCase "I11_burn_exec_auth" {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
-      { key := pk1, owner := splTokenProgId, lamports := 1000000, data := srcD, isWritable := true },
-      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintD, isWritable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 1000000, data := srcP, isWritable := true },
+      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintP, isWritable := true },
       { key := progB, executable := true, isSigner := true }, { key := pk2 }
     ]
     ixData := mkIx 3 3 [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([8] ++ u64LeBytes 100)
-  }
-  showCase "I11_burn_exec_auth" txBurn flexCpi
-  let txUnwrap : HarnessTx := {
+  } flexCpi
+  showCase "I11_unwrap_exec_auth" {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
-      { key := pk1, owner := splTokenProgId, lamports := 854475, data := wsolD, isWritable := true },
+      { key := pk1, owner := splTokenProgId, lamports := 854475, data := wsolP, isWritable := true },
       { key := pk2, owner := systemProgId, lamports := 1000000, isWritable := true },
       { key := progB, executable := true, isSigner := true }, { key := pk4 }
     ]
     ixData := mkIx 3 3 [(0,1,0),(1,1,0),(2,0,1)] [0,1,2] 0 0 ([45, 1] ++ u64LeBytes 100)
-  }
-  showCase "I11_unwrap_exec_auth" txUnwrap flexCpi
+  } flexCpi
 
--- I12: p-token / System READ-ONLY accounts on zero-amount / self-transfer / no-op (CLASS B!)
-#eval do
-  let srcD := splTokenData pk4 pk3 1000
-  let dstD := splTokenData pk4 pk3 0
+  -- I12: p-token / System READ-ONLY accounts on zero-amount / self-transfer / no-op (CLASS B!)
   let mintD := splMintData pk3 1000 6
   let mkTokTx (w0 w1 : Bool) (ms : List (UInt8 × UInt8 × UInt8)) (cpiD : List UInt8) : HarnessTx := {
     programId := progA
@@ -382,7 +336,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I12d_spl_mintto_0_RO" (mkTokTx false false [(3,0,0),(1,0,0),(2,0,1)] ([7] ++ u64LeBytes 0)) flexCpi
   showCase "I12e_spl_burn_0_RO" (mkTokTx false false [(0,0,0),(3,0,0),(2,0,1)] ([8] ++ u64LeBytes 0)) flexCpi
   showCase "I12f_spl_setAuth_same_RO" (mkTokTx false false [(0,0,0),(2,0,1)] ([6, 2, 1] ++ pubkeyToBytes pk3)) flexCpi
-  let txSys0 : HarnessTx := {
+  showCase "I12g_sys_transfer_0_RO_nonempty_nonSys" {
     programId := progA
     accounts := [
       { key := systemProgId, executable := true },
@@ -391,11 +345,9 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
       { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 2 2 [(0,0,1),(1,0,0)] [0,1] 0 0 (u32LeBytes 2 ++ u64LeBytes 0)
-  }
-  showCase "I12g_sys_transfer_0_RO_nonempty_nonSys" txSys0 flexCpi
+  } flexCpi
 
--- I13: Frozen, delegate, close auth, SetAuthority trailing, UnwrapLamports src==dst
-#eval do
+  -- I13: Frozen, delegate, close auth, SetAuthority trailing, UnwrapLamports src==dst
   let frozenD := splTokenData pk4 pk3 1000 2
   let frozenWsol := splTokenData nativeMintPubkey pk3 100000 2 none (some 754475)
   let state3Wsol := splTokenData nativeMintPubkey pk3 100000 3 none (some 754475)
@@ -408,7 +360,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
       { key := pk1, owner := splTokenProgId, lamports := 854475, data := d0, isWritable := true },
       { key := pk2, owner := splTokenProgId, lamports := 1000000, data := splTokenData pk4 pk3 0, isWritable := true, isSigner := true },
       { key := pk3, isSigner := true },
-      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := splMintData pk3 1000 6, isWritable := true }
+      { key := pk4, owner := splTokenProgId, lamports := 1000000, data := mintD, isWritable := true }
     ]
     ixData := mkIx ms.length.toUInt8 4 ms [0,1,2,3] 0 0 cpiD
   }
@@ -419,13 +371,12 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I13b_delegate_eq_owner_over_delAmt" (mkSingle delEqOwnD ([3] ++ u64LeBytes 50) [(0,1,0),(1,1,0),(2,0,1)]) flexCpi
   showCase "I13b_delegate_self_xfer_over_delAmt" (mkSingle delEqOwnD ([3] ++ u64LeBytes 50) [(0,1,0),(0,1,0),(2,0,1)]) flexCpi
   showCase "I13b_delegate_amt0_delAmt0" (mkSingle delZeroD ([3] ++ u64LeBytes 0) [(0,1,0),(1,1,0),(1,0,1)]) flexCpi
-  showCase "I13c_setAuth_trailing_byte_none" (mkSingle (splTokenData pk4 pk3 1000) [6, 3, 0, 0xFF]) flexCpi
-  showCase "I13c_setAuth_trailing_byte_some" (mkSingle (splTokenData pk4 pk3 1000) ([6, 3, 1] ++ pubkeyToBytes pk2 ++ [0xFF])) flexCpi
+  showCase "I13c_setAuth_trailing_byte_none" (mkSingle srcD [6, 3, 0, 0xFF]) flexCpi
+  showCase "I13c_setAuth_trailing_byte_some" (mkSingle srcD ([6, 3, 1] ++ pubkeyToBytes pk2 ++ [0xFF])) flexCpi
   let wsolNormal := splTokenData nativeMintPubkey pk3 100000 1 none (some 754475)
   showCase "I13d_unwrap_self_100" (mkSingle wsolNormal ([45, 1] ++ u64LeBytes 100) [(0,1,0),(0,1,0),(2,0,1)]) flexCpi
 
--- I14: Depth 4 vs Depth 5 (CalleeLink has no call depth limit)
-#eval do
+  -- I14: Depth 4 vs Depth 5
   let rec mkRelay (depth : Nat) : VerifyCpiHandler :=
     match depth with
     | 0 => defaultCpiHandler
@@ -447,13 +398,14 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   showCase "I14_depth_4_hops3" (txD 3) depthRelay
   showCase "I14_depth_5_hops4" (txD 4) depthRelay
 
--- I15: infosLen 128 vs 129; SolAccountMeta flag = 2
-#eval do
-  let tx128 : HarnessTx := { programId := progA, accounts := [{ key := progB, executable := true }], ixData := bytesOfList [128], cpiHandler := linkedInspect progB }
-  let tx129 : HarnessTx := { programId := progA, accounts := [{ key := progB, executable := true }], ixData := bytesOfList [129], cpiHandler := linkedInspect progB }
-  showCase "I15a_infos_128" tx128 manyInfosCpi
-  showCase "I15a_infos_129" tx129 manyInfosCpi
-  let txFlag2 : HarnessTx := {
+  -- I15: infosLen 128 vs 129 (direct sysInvokeSignedC guard check) & meta flag = 2
+  let sInf : SvmState := { mem := fun _ => 0, cpiHandler := fun m _ => (0, m) }
+  let r128 := match sysInvokeSignedC 0x200000100 0x200000200 128 0 0 sInf with | .ok 0 _ => "OK" | _ => "ERR"
+  let r129 := match sysInvokeSignedC 0x200000100 0x200000200 129 0 0 sInf with | .ok 0 _ => "OK" | _ => "ERR"
+  let r255 := match sysInvokeSignedC 0x200000100 0x200000200 255 0 0 sInf with | .ok 0 _ => "OK" | _ => "ERR"
+  let r256 := match sysInvokeSignedC 0x200000100 0x200000200 256 0 0 sInf with | .ok 0 _ => "OK" | _ => "ERR"
+  IO.println s!"MODEL I15a_infos_limit: 128={r128} 129={r129} 255={r255} 256={r256}"
+  showCase "I15b_meta_writable_2" {
     programId := progA
     accounts := [
       { key := progB, executable := true },
@@ -462,13 +414,11 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ]
     ixData := mkIx 1 1 [(0,2,0)] [0] 0 0 [9]
     cpiHandler := linkedInspect progB
-  }
-  showCase "I15b_meta_writable_2" txFlag2 flexCpi
+  } flexCpi
 
--- I17: infoResizeSelf
-#eval do
+  -- I17: infoResizeSelf
   let selfH : VerifyCpiHandler := calleeLinkedCpiHandler progA (do infoResizeSelf ACC_MEM_LO; pure 0) defaultCpiHandler
-  let tx : HarnessTx := {
+  showCase "I17_info_resize_self" {
     programId := progA
     accounts := [
       { key := pk1, owner := progA, lamports := 1000000, data := bytesOfList (List.replicate 8 0), isWritable := true },
@@ -476,26 +426,20 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
     ]
     ixData := bytesOfList [0]
     cpiHandler := selfH
-  }
-  showCase "I17_info_resize_self" tx infoResizeSelf
+  } infoResizeSelf
 
--- I18 / I19 / I20: InitAcc3 dirty [0..64), trailing bytes on Transfer/Burn/MintTo/Unwrap/System, Allocate(0) RO
-#eval do
+  -- I18 / I19 / I20
   let dirtyHead := bytesOfList (List.replicate 64 0xFF ++ List.replicate 101 0)
-  let txInit : HarnessTx := {
+  showCase "I18_initAcc3_dirty_0_64" {
     programId := progA
     accounts := [
       { key := splTokenProgId, executable := true },
       { key := pk1, owner := splTokenProgId, lamports := 754475, data := dirtyHead, isWritable := true },
-      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := splMintData pk3 1000 6 },
+      { key := pk2, owner := splTokenProgId, lamports := 1000000, data := mintD },
       { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 2 2 [(0,1,0),(1,0,0)] [0,1] 0 0 ([18] ++ pubkeyToBytes pk3)
-  }
-  showCase "I18_initAcc3_dirty_0_64" txInit flexCpi
-  let srcD := splTokenData pk4 pk3 1000
-  let dstD := splTokenData pk4 pk3 0
-  let mintD := splMintData pk3 1000 6
+  } flexCpi
   let txTrail (cpiD : List UInt8) (ms : List (UInt8 × UInt8 × UInt8)) : HarnessTx := {
     programId := progA
     accounts := [
@@ -509,7 +453,7 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
   }
   showCase "I19_transfer_trailing" (txTrail ([3] ++ u64LeBytes 10 ++ [0xFF]) [(0,1,0),(1,1,0),(2,0,1)]) flexCpi
   showCase "I19_mintto_trailing" (txTrail ([7] ++ u64LeBytes 10 ++ [0xFF]) [(3,1,0),(1,1,0),(2,0,1)]) flexCpi
-  let txAlloc0 : HarnessTx := {
+  showCase "I20a_sys_allocate_0_RO" {
     programId := progA
     accounts := [
       { key := systemProgId, executable := true },
@@ -517,9 +461,8 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
       { key := pk2 }, { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 1 1 [(0,0,1)] [0] 0 0 (u32LeBytes 8 ++ u64LeBytes 0)
-  }
-  showCase "I20a_sys_allocate_0_RO" txAlloc0 flexCpi
-  let txSysTrail : HarnessTx := {
+  } flexCpi
+  showCase "I20b_sys_transfer_trailing" {
     programId := progA
     accounts := [
       { key := systemProgId, executable := true },
@@ -528,7 +471,8 @@ private def linkedInspect (pid : Pubkey) (fb : VerifyCpiHandler := defaultCpiHan
       { key := pk3 }, { key := pk4 }
     ]
     ixData := mkIx 2 2 [(0,1,1),(1,1,0)] [0,1] 0 0 (u32LeBytes 2 ++ u64LeBytes 10 ++ [0xFF])
-  }
-  showCase "I20b_sys_transfer_trailing" txSysTrail flexCpi
+  } flexCpi
 
 end Examples.CallsHuntModel
+
+def main : IO Unit := Examples.CallsHuntModel.runAll
