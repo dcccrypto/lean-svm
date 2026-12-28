@@ -145,7 +145,7 @@ end of `whole`, so nothing has to be generated or compared a second time. -/
 open MachineReplayFast MachineReplayWalk in
 theorem codeL_of_checkFrameCode {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat}
     (h : checkFrameCode s whole offset size = true) : s.codeL = codeAt whole offset size :=
-  Array.toList_inj.mp (of_decide_eq_true h)
+  code_of_checkFrameCode h
 
 open MachineReplayFast MachineReplayWalk in
 theorem drop_of_slice {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat} {rest : List SBPF.Insn}

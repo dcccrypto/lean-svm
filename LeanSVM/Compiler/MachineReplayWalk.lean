@@ -7,6 +7,7 @@
 -/
 import LeanSVM.Compiler.CodeTree
 import LeanSVM.Compiler.MachineReplayFast
+import LeanSVM.Compiler.MachineReplayCalls
 import LeanSVM.Compiler.EmitAppend
 import LeanSVM.Compiler.LabelTree
 
@@ -41,7 +42,7 @@ theorem ext_const {o x : Array Insn} (r : Reg) (v : UInt64) (h : Extends o x) :
   repeat' split
   all_goals exact ext_push _ h
 
-theorem ext_load {o x : Array Insn} (ls : List (VReg × Loc)) (v : VReg) (r : Reg)
+theorem ext_load {o x : Array Insn} (ls : LocTable) (v : VReg) (r : Reg)
     (h : Extends o x) : Extends o (loadVRegL ls v r x).2 := by
   unfold loadVRegL
   split
@@ -49,7 +50,7 @@ theorem ext_load {o x : Array Insn} (ls : List (VReg × Loc)) (v : VReg) (r : Re
   · exact ext_push _ h
   · exact ext_const _ _ h
 
-theorem ext_store {o x : Array Insn} (ls : List (VReg × Loc)) (v : VReg) (r : Reg)
+theorem ext_store {o x : Array Insn} (ls : LocTable) (v : VReg) (r : Reg)
     (h : Extends o x) : Extends o (storeVRegL ls v r x) := by
   unfold storeVRegL
   repeat' split
@@ -92,7 +93,7 @@ local macro "ext_tac" : tactic => `(tactic| repeat' first
   | split
   | dsimp only)
 
-theorem ext_stmt {o x : Array Insn} (f : Func) (ls : List (VReg × Loc)) (s : Stmt) (c : Nat)
+theorem ext_stmt {o x : Array Insn} (f : Func) (ls : LocTable) (s : Stmt) (c : Nat)
     (h : Extends o x) : Extends o (emitStmtL f ls s c x).1 := by
   unfold emitStmtL emitStmtWith
   cases s
@@ -124,32 +125,32 @@ theorem forIn_inv {α β : Type} (P : β → Prop) (g : α → β → Id (ForInS
 
 abbrev St := Array Insn × Nat
 
-def headL (f : Func) (ls : List (VReg × Loc)) (b : Block) (s : St) : St :=
+def headL (f : Func) (ls : LocTable) (b : Block) (s : St) : St :=
   emitHeadWith f (getLocL ls) (loadVRegL ls) (storeVRegL ls) (callArgMovesL ls) b s
 
-def termL (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block) (t : Term)
+def termL (f : Func) (ls : LocTable) (find : BlockId → Option Block) (t : Term)
     (next : Option BlockId) (s : St) : St :=
   emitTermWith f (getLocL ls) (loadVRegL ls) find t next s
 
-def blocksL (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+def blocksL (f : Func) (ls : LocTable) (find : BlockId → Option Block)
     (l : List Block) (s : St) : St :=
   emitBlocksWith f (getLocL ls) (loadVRegL ls) (storeVRegL ls) (callArgMovesL ls) find l s
 
 /-- The blocks `l`, the last one told that `after` follows it. -/
-def walkTo (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+def walkTo (f : Func) (ls : LocTable) (find : BlockId → Option Block)
     (after : Option BlockId) : List Block → St → St
   | [], s => s
   | b :: rest, s =>
     walkTo f ls find after rest
       (termL f ls find b.term ((rest.head?.map (·.id)).or after) (headL f ls b s))
 
-theorem blocksL_cons (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+theorem blocksL_cons (f : Func) (ls : LocTable) (find : BlockId → Option Block)
     (b : Block) (rest : List Block) (s : St) :
     blocksL f ls find (b :: rest) s =
       blocksL f ls find rest
         (termL f ls find b.term (rest.head?.map (·.id)) (headL f ls b s)) := rfl
 
-theorem blocksL_split (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+theorem blocksL_split (f : Func) (ls : LocTable) (find : BlockId → Option Block)
     (b : Block) (post : List Block) (pre : List Block) (s : St) :
     blocksL f ls find (pre ++ b :: post) s =
       blocksL f ls find (b :: post) (walkTo f ls find (some b.id) pre s) := by
@@ -163,7 +164,7 @@ theorem blocksL_split (f : Func) (ls : List (VReg × Loc)) (find : BlockId → O
     rw [List.cons_append, blocksL_cons, hn, ih]
     rfl
 
-theorem ext_head {o : Array Insn} (f : Func) (ls : List (VReg × Loc)) (b : Block) (s : St)
+theorem ext_head {o : Array Insn} (f : Func) (ls : LocTable) (b : Block) (s : St)
     (h : Extends o (s.1.push (.label (blkLabel f b.id)))) : Extends o (headL f ls b s).1 := by
   unfold headL emitHeadWith
   simp only [Id.run, bind, pure, ← Array.forIn_toList]
@@ -175,7 +176,7 @@ theorem ext_head {o : Array Insn} (f : Func) (ls : List (VReg × Loc)) (b : Bloc
   · exact ext_moves _ _ _ h
   · exact h
 
-theorem ext_edge {o x : Array Insn} (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+theorem ext_edge {o x : Array Insn} (ls : LocTable) (find : BlockId → Option Block)
     (t : BlockId) (args : Array VReg) (h : Extends o x) :
     Extends o (emitEdgeMovesWith (getLocL ls) find t args x) := by
   unfold emitEdgeMovesWith
@@ -186,7 +187,7 @@ theorem ext_edge {o x : Array Insn} (ls : List (VReg × Loc)) (find : BlockId �
     · exact h
     · exact ext_moves _ _ _ h
 
-theorem ext_term {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+theorem ext_term {o : Array Insn} (f : Func) (ls : LocTable)
     (find : BlockId → Option Block) (t : Term) (next : Option BlockId) (s : St)
     (h : Extends o s.1) : Extends o (termL f ls find t next s).1 := by
   unfold termL emitTermWith
@@ -201,13 +202,13 @@ theorem ext_term {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
     | split
     | dsimp only
 
-theorem ext_block {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+theorem ext_block {o : Array Insn} (f : Func) (ls : LocTable)
     (find : BlockId → Option Block) (b : Block) (next : Option BlockId) (s : St)
     (h : Extends o (s.1.push (.label (blkLabel f b.id)))) :
     Extends o (termL f ls find b.term next (headL f ls b s)).1 :=
   ext_term f ls find _ _ _ (ext_head f ls b s h)
 
-theorem ext_blocks {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+theorem ext_blocks {o : Array Insn} (f : Func) (ls : LocTable)
     (find : BlockId → Option Block) (l : List Block) (s : St) (h : Extends o s.1) :
     Extends o (blocksL f ls find l s).1 := by
   induction l generalizing s with
@@ -238,7 +239,7 @@ theorem edge_congr (getL : VReg → Loc) (F G : BlockId → Option Block)
       cases hG : G t
       all_goals simp_all
 
-theorem walkTo_congr (f : Func) (ls : List (VReg × Loc)) (F G : BlockId → Option Block)
+theorem walkTo_congr (f : Func) (ls : LocTable) (F G : BlockId → Option Block)
     (h : ∀ t, (F t).map (·.params) = (G t).map (·.params)) (after : Option BlockId)
     (l : List Block) (s : St) : walkTo f ls F after l s = walkTo f ls G after l s := by
   have ht : termL f ls F = termL f ls G := by
@@ -273,7 +274,7 @@ theorem findIn_params (g : Block → Block) (hid : ∀ b, (g b).id = b.id)
   rw [← List.map_reverse, ← List.map_reverse, ← List.map_reverse]
   exact (lookup_params g hid hp t l.reverse).symm
 
-theorem generate_eq (f : Func) (blocks : Array Block) (ls : List (VReg × Loc)) :
+theorem generate_eq (f : Func) (blocks : Array Block) (ls : LocTable) :
     generateFuncCodeL f blocks ls = (blocksL f ls (findIn blocks.toList) blocks.toList (#[], 0)).1 :=
   rfl
 
@@ -329,7 +330,7 @@ theorem mark_params (id : BlockId) (b : Block) : (mark id b).params = b.params :
 theorem blockLabel_eq (f : Func) (id : BlockId) : blockLabel f id = blkLabel f id := rfl
 
 /-- What the walk knows when it stands at `b`. -/
-theorem termPc_at (f : Func) (ob : Array Block) (ls : List (VReg × Loc)) (pre post : List Block)
+theorem termPc_at (f : Func) (ob : Array Block) (ls : LocTable) (pre post : List Block)
     (b : Block) (hsplit : ob.toList = pre ++ b :: post)
     (hpre : ∀ a ∈ pre, (a.id == b.id) = false) (hpost : ∀ a ∈ post, (a.id == b.id) = false)
     (hu : Unique (generateFuncCodeL f ob ls)) :
@@ -486,7 +487,7 @@ theorem View.withTable_eq {code : Array Insn} {table : ElfReplay.LabelTree}
 
 /-- The checks of one block, given its compare counter and terminator position. -/
 def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
   let L := blockCodeL f ls b c
   let a := bodyPcLWith whole.find whole.size f ls offset b
@@ -496,7 +497,7 @@ def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (
   decide (a + L.length = offset + tpc) &&
   checkPlacedWith whole.get (fun i => L.toArray[i]?) L.toArray.size a &&
   checkLabelsWith whole.find (fun i => L.toArray[i]?) L.toArray.size a &&
-  checkBlockWithCallsL prog f ob total outCert ls b &&
+  checkOwnBlockL prog f total outCert ls b &&
   checkDataRefinementLWith f code.find total inCert outCert ls b &&
   bEquiv && noDup &&
   (findBlock? f.blocks.toList b.id == some b) &&
@@ -508,7 +509,7 @@ def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (
    | _ => true)
 
 def walk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) : List Block → St → Bool
   | [], _ => true
   | b :: rest, st =>
@@ -550,7 +551,7 @@ theorem ids_apart (ob pre post : List Block) (b : Block) (h : ob = pre ++ b :: p
         exact (nomatch hn.1)
     · exact r.1 a ha
 
-theorem walkTo_snoc (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+theorem walkTo_snoc (f : Func) (ls : LocTable) (find : BlockId → Option Block)
     (b : Block) (after : Option BlockId) (pre : List Block) (s : St) :
     walkTo f ls find after (pre ++ [b]) s =
       termL f ls find b.term after (headL f ls b (walkTo f ls find (some b.id) pre s)) := by
@@ -564,10 +565,29 @@ theorem walkTo_snoc (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Opt
     simp only [List.cons_append, walkTo]
     rw [hn, ih]
 
+/-- The walk checks the calls of every block. -/
+theorem calls_of_walk {prog : Program} {whole code : View} {f : Func} {ob : Array Block} {total : Nat}
+    {inCert outCert : List (BlockId × List VReg)} {ls : LocTable} {bEquiv noDup : Bool} {offset : Nat}
+    {after : Option BlockId} (l : List Block) (st : St)
+    (h : walk prog whole code f ob total inCert outCert ls bEquiv noDup offset after l st = true) :
+    ∀ b ∈ l, checkOwnBlockL prog f total outCert ls b = true := by
+  induction l generalizing st with
+  | nil => exact fun _ hb => (nomatch hb)
+  | cons b rest ih =>
+    have hw := Bool.and_eq_true_iff.mp h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · have hb := hw.1
+      unfold blockOk at hb
+      simp only [Bool.and_eq_true] at hb
+      exact hb.1.1.1.1.1.1.1.2
+    · exact ih _ hw.2 x hx
+
 theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block)
-    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv : Bool) (offset : Nat)
     (hn : listNoDup (ob.toList.map (·.id)) = true)
+    (hcalls : ∀ b ∈ ob.toList, checkBlockWithCallsL prog f ob total outCert ls b = true)
     (hu : Unique (generateFuncCodeL f ob ls)) (rest pre : List Block)
     (hsplit : ob.toList = pre ++ rest) (st : St)
     (hst : st = walkTo f ls (findIn ob.toList) (rest.head?.map (·.id)) pre (#[], 0))
@@ -592,7 +612,7 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩ := hb
       unfold checkBlockReplayFast
       simp only [Bool.and_eq_true]
-      refine ⟨⟨?_, h5⟩, ?_⟩
+      refine ⟨⟨?_, hcalls x (hsplit ▸ List.mem_append_right _ (List.mem_cons_self ..))⟩, ?_⟩
       · unfold findBlockCounterL
         rw [List.find?_isSome]
         refine ⟨st.2, List.mem_append_right _ (List.mem_range.mpr (Nat.lt_succ_of_le h1)), ?_⟩
@@ -613,7 +633,7 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
 /-- `checkFunctionReplayFast` with the blocks checked by one walk. -/
 def checkFunctionWalk (prog : Program) (whole : Array Insn)
     (func fcFunc : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (offset : Nat) : Bool :=
   let code := generateFuncCodeL fcFunc ob ls
   let bEquiv := blocksLookupEquiv fcFunc.blocks.toList ob.toList
@@ -637,7 +657,7 @@ def checkFunctionWalk (prog : Program) (whole : Array Insn)
 
 theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
     (func fcFunc : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (offset : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable) (offset : Nat)
     (h : checkFunctionWalk prog whole func fcFunc ob total inCert outCert ls offset = true) :
     checkFunctionReplayFast prog whole func fcFunc ob total inCert outCert ls offset = true := by
   unfold checkFunctionWalk at h
@@ -648,13 +668,13 @@ theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
   refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, ?_⟩
   rw [List.all_eq_true]
   refine blocks_of_walk prog whole fcFunc ob total inCert outCert ls _ offset hn
-    (unique_of_checkLabels whole _ offset h11) ob.toList [] rfl (#[], 0) rfl hw
+    (blocks_of_own (calls_of_walk ob.toList (#[], 0) hw)) (unique_of_checkLabels whole _ offset h11) ob.toList [] rfl (#[], 0) rfl hw
 
 /-- The walk, stated for a certificate's `FuncCertSpec`. -/
 theorem checkFast_of_walk (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (func : Func) (offset : Nat)
     (h : checkFunctionWalk prog whole func s.func s.orderedBlocks s.totalStackBytes s.inCert
-      s.outCert s.locs.reverse offset = true) :
+      s.outCert s.locTable offset = true) :
     s.checkFast prog whole func offset = true :=
   checkFunctionReplayFast_of_walk _ _ _ _ _ _ _ _ _ _ h
 
@@ -664,7 +684,7 @@ Each piece of a function's blocks is a theorem of its own, so that no declaratio
 function. A piece starts from the state the pieces before it reach. -/
 
 theorem walk_append (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
-    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (pre post : List Block) (st : St)
     (hpre : walk prog whole code f ob total inCert outCert ls bEquiv noDup offset
       (post.head?.map (·.id)) pre st = true)
@@ -687,26 +707,103 @@ theorem walk_append (prog : Program) (whole code : View) (f : Func) (ob : Array 
 def codeAt (whole : Array Insn) (offset size : Nat) : Array Insn :=
   ((whole.toList.drop offset).take size).toArray
 
-/-- The function's code, read from the whole program, is the code generated for it. The lists are
-    compared, not the arrays: the kernel reads an array by index, from the start each time. -/
+theorem loadVRegL_appends (ls : LocTable) : EmitAppend.LoadAppends (loadVRegL ls) := by
+  intro v r p a
+  unfold loadVRegL
+  split
+  all_goals simp only [EmitAppend.push_append, EmitAppend.emitConst64_append]
+
+theorem storeVRegL_appends (ls : LocTable) : EmitAppend.StoreAppends (storeVRegL ls) := by
+  intro v r p a
+  unfold storeVRegL
+  repeat' split
+  all_goals simp only [EmitAppend.push_append]
+
+theorem headL_append (f : Func) (ls : LocTable) (b : Block) (pre : Array Insn) (c : Nat) :
+    headL f ls b (pre, c) = (pre ++ (headL f ls b (#[], c)).1, (headL f ls b (#[], c)).2) := by
+  have h := EmitAppend.emitHeadWith_append f (getLocL ls) (callArgMovesL ls) (loadVRegL_appends ls)
+    (storeVRegL_appends ls) b pre #[] c
+  rwa [Array.append_empty] at h
+
+theorem termL_append (f : Func) (ls : LocTable) (find : BlockId → Option Block) (t : Term)
+    (next : Option BlockId) (pre a : Array Insn) (c : Nat) :
+    termL f ls find t next (pre ++ a, c) =
+      (pre ++ (termL f ls find t next (a, c)).1, (termL f ls find t next (a, c)).2) :=
+  EmitAppend.emitTermWith_append f (getLocL ls) find (loadVRegL_appends ls) t next pre a c
+
+/-- What follows `code` in a list that starts with it. -/
+def after? : List Insn → List Insn → Option (List Insn)
+  | [], rest => some rest
+  | _ :: _, [] => none
+  | x :: xs, y :: ys => if x = y then after? xs ys else none
+
+theorem append_of_after? {code all rest : List Insn} (h : after? code all = some rest) : all = code ++ rest := by
+  induction code generalizing all with
+  | nil => exact Option.some.inj h
+  | cons x xs ih =>
+    cases all with
+    | nil => exact (nomatch h)
+    | cons y ys =>
+      unfold after? at h
+      split at h
+      · rename_i hxy
+        rw [ih h, hxy]
+        rfl
+      · exact (nomatch h)
+
+/-- `code` is the code of the blocks `l`, one block after the other. The code of each block is generated by itself
+    and compared with the next part of `code`: the kernel copies an array on each push, so that the code of a
+    whole function costs it the square of its length. -/
+def codeOfBlocks (f : Func) (ls : LocTable) (find : BlockId → Option Block) :
+    List Block → Nat → List Insn → Bool
+  | [], _, code => code.isEmpty
+  | b :: rest, c, code =>
+    let t := termL f ls find b.term (rest.head?.map (·.id)) (headL f ls b (#[], c))
+    match after? t.1.toList code with
+    | none => false
+    | some code => codeOfBlocks f ls find rest t.2 code
+
+theorem blocksL_of_codeOfBlocks {f : Func} {ls : LocTable} {find : BlockId → Option Block} (l : List Block)
+    (c : Nat) (code : List Insn) (h : codeOfBlocks f ls find l c code = true) (pre : Array Insn) :
+    (blocksL f ls find l (pre, c)).1.toList = pre.toList ++ code := by
+  induction l generalizing c code pre with
+  | nil =>
+    rw [List.isEmpty_iff.mp h, List.append_nil]
+    rfl
+  | cons b rest ih =>
+    unfold codeOfBlocks at h
+    dsimp only at h
+    split at h
+    · exact (nomatch h)
+    · rename_i code' hcode
+      have hhead := headL_append f ls b pre #[] c
+      rw [Array.append_empty] at hhead
+      rw [blocksL_cons, hhead, termL_append, ih _ _ h, append_of_after? hcode, Array.toList_append,
+        List.append_assoc]
+
+/-- The function's code, read from the whole program, is the code generated for it. -/
 def checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) : Bool :=
-  decide ((generateFuncCodeL s.func s.orderedBlocks s.locs.reverse).toList
-    = (codeAt whole offset size).toList)
+  codeOfBlocks s.func s.locTable (findIn s.orderedBlocks.toList) s.orderedBlocks.toList 0
+    (codeAt whole offset size).toList
+
+theorem code_of_checkFrameCode {s : FuncCertSpec} {whole : Array Insn} {offset size : Nat}
+    (h : checkFrameCode s whole offset size = true) :
+    generateFuncCodeL s.func s.orderedBlocks s.locTable = codeAt whole offset size := by
+  rw [generate_eq]
+  exact Array.toList_inj.mp ((blocksL_of_codeOfBlocks _ _ _ h #[]).trans (List.nil_append _))
 
 /-- The size of a function's code follows from the comparison with the program, so it is not generated again to
-    be counted: the kernel copies an array on each push. -/
+    be counted. -/
 theorem size_of_checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat)
     (h : checkFrameCode s whole offset size = true) (hs : (codeAt whole offset size).size = size) :
     (generateFuncCodeWithAlloc s.toFuncCert.func s.toFuncCert.alloc).size = size := by
   rw [s.code_eq_codeL]
-  have hl := congrArg List.length (of_decide_eq_true h)
-  rw [Array.length_toList, Array.length_toList] at hl
-  exact hl.trans hs
+  exact (congrArg Array.size (code_of_checkFrameCode h)).trans hs
 
 /-- The function refines into its ordered blocks. -/
 def checkFrameRefine (s : FuncCertSpec) (prog : Program) (func : Func) : Bool :=
   validateFuncRefinementFullL prog.helpers.toList func s.orderedBlocks s.totalStackBytes
-    s.locs.reverse s.inCert s.outCert
+    s.locTable s.inCert s.outCert
 
 /-- The function's code and labels are where the whole program has them. -/
 def checkFramePlaced (whole : Array Insn) (offset size : Nat) : Bool :=
@@ -719,7 +816,7 @@ def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offse
     Bool :=
   let code := codeAt whole offset size
   let ob := s.orderedBlocks
-  let ls := s.locs.reverse
+  let ls := s.locTable
   let total := s.totalStackBytes
   blocksLookupEquiv s.func.blocks.toList ob.toList &&
   decide (s.func = func) &&
@@ -734,7 +831,7 @@ def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offse
 def blocksFrom (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (offset size first : Nat)
     (st : St) : Bool :=
   walk prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
-    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset none
+    s.totalStackBytes s.inCert s.outCert s.locTable true true offset none
     (s.orderedBlocks.toList.drop first) st
 
 /-- The `count` blocks from number `first` on pass, and take the walk from `st` to `st'`. -/
@@ -743,8 +840,8 @@ def pieceOk (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
   let blocks := (s.orderedBlocks.toList.drop first).take count
   let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
   walk prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
-      s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after blocks st &&
-    decide (walkTo s.func s.locs.reverse (findIn s.orderedBlocks.toList) after blocks st = st')
+      s.totalStackBytes s.inCert s.outCert s.locTable true true offset after blocks st &&
+    decide (walkTo s.func s.locTable (findIn s.orderedBlocks.toList) after blocks st = st')
 
 theorem blocksFrom_piece {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
     {offset size first count : Nat} {st st' : St}
@@ -769,30 +866,6 @@ The kernel copies an array on each push, so a walk that carries the code is quad
 The emitters only append (`EmitAppend`): each block is emitted from the empty array. The certificate
 proves its pieces with `pieceOk2`, which implies `pieceOk`. -/
 
-theorem loadVRegL_appends (ls : List (VReg × Loc)) : EmitAppend.LoadAppends (loadVRegL ls) := by
-  intro v r p a
-  unfold loadVRegL
-  split
-  all_goals simp only [EmitAppend.push_append, EmitAppend.emitConst64_append]
-
-theorem storeVRegL_appends (ls : List (VReg × Loc)) : EmitAppend.StoreAppends (storeVRegL ls) := by
-  intro v r p a
-  unfold storeVRegL
-  repeat' split
-  all_goals simp only [EmitAppend.push_append]
-
-theorem headL_append (f : Func) (ls : List (VReg × Loc)) (b : Block) (pre : Array Insn) (c : Nat) :
-    headL f ls b (pre, c) = (pre ++ (headL f ls b (#[], c)).1, (headL f ls b (#[], c)).2) := by
-  have h := EmitAppend.emitHeadWith_append f (getLocL ls) (callArgMovesL ls) (loadVRegL_appends ls)
-    (storeVRegL_appends ls) b pre #[] c
-  rwa [Array.append_empty] at h
-
-theorem termL_append (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block) (t : Term)
-    (next : Option BlockId) (pre a : Array Insn) (c : Nat) :
-    termL f ls find t next (pre ++ a, c) =
-      (pre ++ (termL f ls find t next (a, c)).1, (termL f ls find t next (a, c)).2) :=
-  EmitAppend.emitTermWith_append f (getLocL ls) find (loadVRegL_appends ls) t next pre a c
-
 /-- Each label of the code is found where it stands: no label is there twice. -/
 def LabelsFound (find : String → Option Nat) (get : Nat → Option Insn) : Prop :=
   ∀ i name, get i = some (.label name) → find name = some i
@@ -800,7 +873,7 @@ def LabelsFound (find : String → Option Nat) (get : Nat → Option Insn) : Pro
 /-- `blockOk` without a search for a label. The walk knows where the block's code must be; the block's
 label is read just before that place, and the labels of the block are where the block's code is. -/
 def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
   let L := blockCodeL f ls b c
   let a := Nat.sub (offset + tpc) L.length
@@ -813,7 +886,7 @@ def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
       | 0 => false
       | k + 1 => decide (whole.get k = some (.label (blockLabel f b.id)))) &&
   checkPlacedWith whole.get (fun i => L.toArray[i]?) L.toArray.size a &&
-  checkBlockWithCallsL prog f ob total outCert ls b &&
+  checkOwnBlockL prog f total outCert ls b &&
   checkDataRefinementLWith f code.find total inCert outCert ls b &&
   bEquiv && noDup &&
   (findBlock? f.blocks.toList b.id == some b) &&
@@ -825,7 +898,7 @@ def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
    | _ => true)
 
 theorem blockOk_of_blockOkAt {prog : Program} {whole code : View} {f : Func} {ob : Array Block}
-    {total : Nat} {inCert outCert : List (BlockId × List VReg)} {ls : List (VReg × Loc)}
+    {total : Nat} {inCert outCert : List (BlockId × List VReg)} {ls : LocTable}
     {bEquiv noDup : Bool} {offset : Nat} {b : Block} {c tpc : Nat}
     (found : LabelsFound whole.find whole.get)
     (h : blockOkAt prog whole code f ob total inCert outCert ls bEquiv noDup offset b c tpc = true) :
@@ -863,7 +936,7 @@ theorem blockOk_of_blockOkAt {prog : Program} {whole code : View} {f : Func} {ob
 
 /-- `walk` from a code of length `st.1` and counter `st.2`, which must end at `last`. -/
 def walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) (last : Nat × Nat) :
     List Block → Nat × Nat → Bool
   | [], st => Nat.beq st.1 last.1 && Nat.beq st.2 last.2
@@ -876,7 +949,7 @@ def walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (to
        (Nat.add st.1 t.1.size, t.2))
 
 theorem walk_of_walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) (last : Nat × Nat)
     (l : List Block) (st : Nat × Nat)
     (found : LabelsFound whole.find whole.get)
@@ -915,7 +988,7 @@ def pieceOk2 (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
   let blocks := (s.orderedBlocks.toList.drop first).take count
   let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
   walk2 prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
-    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after st' blocks st
+    s.totalStackBytes s.inCert s.outCert s.locTable true true offset after st' blocks st
 
 theorem pieceOk_of_pieceOk2 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
     {offset size first count : Nat} {st st' : Nat × Nat}
@@ -948,7 +1021,7 @@ def pieceOk3 (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (table : E
   let blocks := (s.orderedBlocks.toList.drop first).take count
   let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
   walk2 prog (.withTable whole table) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
-    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after st' blocks st
+    s.totalStackBytes s.inCert s.outCert s.locTable true true offset after st' blocks st
 
 theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Insn} {table : ElfReplay.LabelTree}
     {offset size first count : Nat} {st st' : Nat × Nat}
@@ -985,7 +1058,7 @@ theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array I
   simp only [Bool.and_eq_true] at hplace hshape
   obtain ⟨hplaced, hlabels⟩ := hplace
   obtain ⟨⟨⟨⟨⟨⟨hequiv, hfunc⟩, hsame⟩, hpro⟩, hparams⟩, hall⟩, hnodup⟩ := hshape
-  have hcode' := Array.toList_inj.mp (of_decide_eq_true hcode)
+  have hcode' := code_of_checkFrameCode hcode
   have hfunc' := of_decide_eq_true hfunc
   subst hfunc'
   unfold checkFrameRefine at hrefine

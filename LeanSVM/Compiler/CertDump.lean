@@ -1283,7 +1283,7 @@ private def walkPieces (sizes : List Nat) : List (Nat × Nat) :=
 private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (offset : Nat) :
     List String × String :=
   let w := "_root_.LeanSVM.Compiler.MachineReplayWalk."
-  let ls := s.locs.reverse
+  let ls := s.locTable
   let ob := s.orderedBlocks.toList
   let find := MachineReplayWalk.findIn ob
   let size := (MachineReplayFast.generateFuncCodeL s.func s.orderedBlocks ls).size
@@ -1526,7 +1526,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!":=\ndata_term% {renderFuncCertSpec helperSpecs[i]!}\n"
   -- One lemma per function about its code size, and one per helper about the chain from there on.
   let codeSize (sp : FuncCertSpec) : Nat :=
-    (MachineReplayFast.generateFuncCodeL sp.func sp.orderedBlocks sp.locs.reverse).size
+    (MachineReplayFast.generateFuncCodeL sp.func sp.orderedBlocks sp.locTable).size
   let sizeThm (name replay spec check : String) (offset size : Nat) : String :=
     let gen := "_root_.LeanSVM.Compiler.generateFuncCodeWithAlloc"
     s!"theorem {name} :\n    ({gen} {replay}.fc.func {replay}.fc.alloc).size = {size} :=\n" ++
