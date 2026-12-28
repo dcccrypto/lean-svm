@@ -603,8 +603,83 @@ def filterTermByLive (get : BlockId → Option Block) (live : VReg → Bool) (t 
   | .brCmpImm op l imm t ta e ea => .brCmpImm op l imm t (filtEdge t ta) e (filtEdge e ea)
   | other => other
 
-/-- `checkDceStep` with the block lookup of `f` and the set of live registers as functions. -/
-def checkDceStepWith (get : BlockId → Option Block) (live : VReg → Bool) (f f' : Func) : Bool :=
+/-- `out` is `args` without those whose parameter is not in `live`: `filterArgsByLive`, compared number by
+    number, where a decided equality of the two lists costs the kernel gigabytes on a large function. -/
+def argsFiltered (live : VReg → Bool) : List VReg → List VReg → List VReg → Bool
+  | p :: ps, a :: as, out =>
+    match live p with
+    | true =>
+      match out with
+      | o :: os => match Nat.beq o a with
+        | true => argsFiltered live ps as os
+        | false => false
+      | [] => false
+    | false => argsFiltered live ps as out
+  | _, _, out => out.isEmpty
+
+theorem argsFiltered_eq (live : VReg → Bool) (ps as out : List VReg) :
+    argsFiltered live ps as out = decide (out = filterArgsByLive live ps as) := by
+  fun_induction argsFiltered live ps as out with
+  | case1 p ps a as hp o os ho ih =>
+    rw [ih, filterArgsByLive, ite_eq_left hp, Nat.eq_of_beq_eq_true ho]; simp
+  | case2 p ps a as hp o os ho =>
+    have hne : o ≠ a := Nat.ne_of_beq_eq_false ho
+    rw [filterArgsByLive, ite_eq_left hp]; simp [hne]
+  | case3 p ps a as hp => rw [filterArgsByLive, ite_eq_left hp]; simp
+  | case4 out p ps a as hp ih => rw [ih, filterArgsByLive, ite_eq_right (by simp [hp])]
+  | case5 ps as out h =>
+    cases ps with
+    | nil => cases out <;> simp [filterArgsByLive]
+    | cons p ps => cases as with
+      | nil => cases out <;> simp [filterArgsByLive]
+      | cons a as => exact absurd rfl (h p ps a as rfl)
+
+/-- `out` is what `filterTermByLive` leaves of `args` on the edge to `tgt`. -/
+def edgeFiltered (get : BlockId → Option Block) (live : VReg → Bool) (tgt : BlockId)
+    (args out : Array VReg) : Bool :=
+  match get tgt with
+  | some tb => argsFiltered live tb.params.toList args.toList out.toList
+  | none => decide (out = args)
+
+/-- The second terminator is `filterTermByLive` of the first. -/
+def termFiltered (get : BlockId → Option Block) (live : VReg → Bool) : Term → Term → Bool
+  | .jmp t a, .jmp t' a' => t' == t && edgeFiltered get live t a a'
+  | .br c t ta e ea, .br c' t' ta' e' ea' =>
+    c' == c && t' == t && e' == e && edgeFiltered get live t ta ta' && edgeFiltered get live e ea ea'
+  | .brCmp op l r t ta e ea, .brCmp op' l' r' t' ta' e' ea' =>
+    decide (op' = op) && l' == l && r' == r && t' == t && e' == e && edgeFiltered get live t ta ta' &&
+      edgeFiltered get live e ea ea'
+  | .brCmpImm op l i t ta e ea, .brCmpImm op' l' i' t' ta' e' ea' =>
+    decide (op' = op) && l' == l && decide (i' = i) && t' == t && e' == e && edgeFiltered get live t ta ta' &&
+      edgeFiltered get live e ea ea'
+  | t, t' => decide (t' = filterTermByLive get live t)
+
+theorem termFiltered_eq (get : BlockId → Option Block) (live : VReg → Bool) (t t' : Term) :
+    termFiltered get live t t' = decide (t' = filterTermByLive get live t) := by
+  have edge : ∀ tgt args out, edgeFiltered get live tgt args out =
+      decide (out = match get tgt with
+        | some tb => (filterArgsByLive live tb.params.toList args.toList).toArray
+        | none => args) := by
+    intro tgt args out
+    unfold edgeFiltered
+    cases get tgt with
+    | none => rfl
+    | some tb =>
+      dsimp only
+      rw [argsFiltered_eq, decide_eq_decide]
+      exact ⟨fun h => by rw [← h], fun h => by rw [h]⟩
+  unfold termFiltered
+  split
+  all_goals first
+    | rfl
+    | rw [Bool.eq_iff_iff]
+      simp only [edge, filterTermByLive, Term.jmp.injEq, Term.br.injEq, Term.brCmp.injEq, Term.brCmpImm.injEq,
+        Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, and_assoc]
+      try grind
+
+/-- `checkDceStep` with the block lookup of `f`, the set of live registers and the comparison of two
+    terminators as functions. -/
+def checkDceStepOf (sameTerm : Term → Term → Bool) (live : VReg → Bool) (f f' : Func) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
@@ -614,17 +689,23 @@ def checkDceStepWith (get : BlockId → Option Block) (live : VReg → Bool) (f 
     (b'.params.toList == b.params.toList.filter (live ·)) &&
     decide (b'.stmts.toList = b.stmts.toList.filter (dceKeepStmtList live)) &&
     (b'.stmts.toList.all fun s => s.usedRegs.toList.all (live ·)) &&
-    decide (b'.term = filterTermByLive get live b.term) &&
+    sameTerm b.term b'.term &&
     (b'.term.usedRegs.toList.all (live ·))
+
+/-- `checkDceStepOf` with the terminators compared as a decided equality. -/
+abbrev checkDceStepWith (get : BlockId → Option Block) (live : VReg → Bool) (f f' : Func) : Bool :=
+  checkDceStepOf (fun t t' => decide (t' = filterTermByLive get live t)) live f f'
 
 /-- Pure, total translation validator for `Optimize.dcePass` given candidate `live : List VReg`. -/
 def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
-  checkDceStepWith (blockTable f.blocks.toList).get (natMask live).testBit f f'
+  checkDceStepOf (termFiltered (blockTable f.blocks.toList).get (natMask live).testBit) (natMask live).testBit f f'
 
 theorem checkDceStep_eq (f f' : Func) (live : List VReg) :
     checkDceStep f f' live =
       checkDceStepWith (findBlock? f.blocks.toList) (fun v => live.contains v) f f' := by
-  rw [checkDceStep, testBit_natMask, funext (blockTable_get f.blocks.toList)]
+  have h : termFiltered (findBlock? f.blocks.toList) (fun v => live.contains v) = _ :=
+    funext fun t => funext (termFiltered_eq _ _ t)
+  rw [checkDceStep, testBit_natMask, funext (blockTable_get f.blocks.toList), h]
 
 private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEffect = false)
     (st : IRState) :
@@ -1177,7 +1258,7 @@ private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VRe
 theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (live : List VReg)
     (hCheck : checkDceStep f f' live = true) :
     FuncSameProgEquiv sys f f' := by
-  rw [checkDceStep_eq] at hCheck; unfold checkDceStepWith at hCheck
+  rw [checkDceStep_eq] at hCheck; unfold checkDceStepWith checkDceStepOf at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true] at hCheck
   rcases hCheck with ⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, hSz⟩, hBlks⟩
   have hLen : f.blocks.toList.length = f'.blocks.toList.length := by simpa using hSz

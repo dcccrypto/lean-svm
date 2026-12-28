@@ -3727,7 +3727,7 @@ theorem validateFuncOptTrace_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
       · unfold checkForwardMaskStep checkForwardMaskHead at hStep
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · rw [checkJumpThreadStep_eq] at hStep; unfold checkJumpThreadStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
-      · rw [checkDceStep_eq] at hStep; unfold checkDceStepWith at hStep
+      · rw [checkDceStep_eq] at hStep; unfold checkDceStepWith checkDceStepOf at hStep
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
       · rw [checkCfgCleanupStep_eq] at hStep; unfold checkCfgCleanupStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · unfold checkSwitchDispatchStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
