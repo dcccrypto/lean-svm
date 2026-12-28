@@ -10,6 +10,11 @@ import LeanSVM.Compiler.MachineReplayFastMirrors
 
 set_option autoImplicit false
 
+deriving instance ReflBEq, LawfulBEq for LeanSVM.SBPF.MemSize
+deriving instance ReflBEq, LawfulBEq for LeanSVM.Compiler.BinOp
+deriving instance ReflBEq, LawfulBEq for LeanSVM.Compiler.CmpOp
+deriving instance ReflBEq, LawfulBEq for LeanSVM.Compiler.Stmt
+
 namespace LeanSVM.Compiler.MachineReplayFast
 
 open LeanSVM LeanSVM.SBPF LeanSVM.Compiler
@@ -35,7 +40,7 @@ def checkOwnBodyL (p : Program) (f : Func) (total : Nat) (ls : LocTable) :
 
 /-- The registers live before a block's terminator. -/
 def liveOutL (outCert : List (BlockId × List VReg)) (b : Block) : List VReg :=
-  lookupLive outCert b.id ++ b.term.directUses.filter (fun u => !(lookupLive outCert b.id).contains u)
+  lookupLiveL outCert b.id ++ b.term.directUses.filter (fun u => !(lookupLiveL outCert b.id).contains u)
 
 /-- `checkBlockWithCallsL` with each call checked at its place only. -/
 def checkOwnBlockL (p : Program) (f : Func) (total : Nat) (outCert : List (BlockId × List VReg))
@@ -57,10 +62,6 @@ private theorem ownBody_cons {p : Program} {f : Func} {total : Nat} {ls : LocTab
       exact ⟨mid, rfl, hs, h.symm⟩
     · simp [checkOwnBodyL, hr, hs] at h
 
-private theorem beq_self (s : Stmt) : (s == s) = true := by simp
-
-private theorem eq_of_stmt_beq {s t : Stmt} (h : (s == t) = true) : s = t := by simpa using h
-
 private theorem liveAftersIn_snoc (s t : Stmt) (xs : List Stmt) (live : List VReg) :
     liveAftersIn s (xs ++ [t]) live = liveAftersIn s xs live ++
       (if t == s then [xs.foldl (fun l x => liveBeforeStmt x l) live] else []) := by
@@ -76,7 +77,7 @@ private theorem liveAftersIn_ne_nil {s : Stmt} {xs : List Stmt} (h : s ∈ xs) (
   | cons x xs ih =>
     unfold liveAftersIn
     rcases List.mem_cons.mp h with rfl | h
-    · simp only [beq_self, ↓reduceIte, List.cons_append, ne_eq, reduceCtorEq, not_false_eq_true]
+    · simp only [BEq.rfl, ↓reduceIte, List.cons_append, ne_eq, reduceCtorEq, not_false_eq_true]
     · exact fun e => ih h _ (List.append_eq_nil_iff.mp e).2
 
 /-- The walk over a block checks each call at every place of the block where it stands. -/
@@ -96,14 +97,15 @@ private theorem own_places {p : Program} {f : Func} {total : Nat} {ls : LocTable
     · rw [List.reverse_cons, List.foldl_append, ← hlive]
       rfl
     · rw [List.reverse_cons, liveAftersIn_snoc, ← hlive] at hla
-      rcases List.mem_append.mp hla with hla | hla
-      · exact hplaces s hs la hla
-      · split at hla
-        · rename_i hxs
-          obtain rfl := eq_of_stmt_beq hxs
-          obtain rfl := List.mem_singleton.mp hla
+      rcases List.mem_append.mp hla with before | here
+      · exact hplaces s hs la before
+      · by_cases hxs : (x == s) = true
+        · rw [ite_eq_left hxs] at here
+          rw [List.mem_singleton.mp here]
+          rw [eq_of_beq hxs] at hx
           simpa only [checkOwnStatementL, hs, ↓reduceIte] using hx
-        · exact (nomatch hla)
+        · rw [ite_eq_right hxs] at here
+          exact (nomatch here)
 
 /-- When every block passes with its calls checked at their places, every block passes with its calls checked at
     all places of the function. -/

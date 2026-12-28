@@ -278,6 +278,23 @@ theorem generate_eq (f : Func) (blocks : Array Block) (ls : LocTable) :
     generateFuncCodeL f blocks ls = (blocksL f ls (findIn blocks.toList) blocks.toList (#[], 0)).1 :=
   rfl
 
+/-- `findIn`, from the blocks by their numbers. -/
+def findInL (l : List Block) : BlockId → Option Block := findBlockL l.reverse
+
+theorem findInL_eq (l : List Block) : findInL l = findIn l := by
+  funext t
+  rw [findInL, findBlockL_eq, findIn, ← List.map_reverse]
+  generalize l.reverse = r
+  unfold findBlock?
+  induction r with
+  | nil => rfl
+  | cons b bs ih =>
+    rw [List.find?_cons, List.map_cons, List.lookup_cons, ih]
+    by_cases h : t = b.id
+    · subst h
+      simp
+    · simp only [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+
 /-! ### The terminator position -/
 
 /-- No label of `code` occurs twice (what `checkLabels` gives). -/
@@ -475,7 +492,7 @@ theorem View.fast_eq (code : Array Insn) : View.fast code = View.ofArray code :=
   simp only [View.fast, View.ofArray, hget, hfind]
 
 /-- The checks of one block, given its compare counter and terminator position. -/
-def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+def blockOk (prog : Program) (whole code : View) (f : Func) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
   let L := blockCodeL f ls b c
@@ -489,7 +506,7 @@ def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (
   checkOwnBlockL prog f total outCert ls b &&
   checkDataRefinementLWith f code.find total inCert outCert ls b &&
   bEquiv && noDup &&
-  (findBlock? f.blocks.toList b.id == some b) &&
+  (findBlockL f.blocks.toList b.id == some b) &&
   checkPathWith code.get code.find (code.size + 1) tpc opCode dpc &&
   (termArms b.term).all (checkArmAtLWith code.get code.find code.size f ls b dpc) &&
   (match b.term with
@@ -503,7 +520,7 @@ def walk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (tot
   | [], _ => true
   | b :: rest, st =>
     let h := headL f ls b st
-    blockOk prog whole code f ob total inCert outCert ls bEquiv noDup offset b st.2 h.1.size &&
+    blockOk prog whole code f total inCert outCert ls bEquiv noDup offset b st.2 h.1.size &&
     walk prog whole code f ob total inCert outCert ls bEquiv noDup offset after rest
       (termL f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) h)
 
@@ -765,20 +782,18 @@ theorem blocksL_of_codeOfBlocks {f : Func} {ls : LocTable} {find : BlockId → O
     split at h
     · exact (nomatch h)
     · rename_i code' hcode
-      have hhead := headL_append f ls b pre #[] c
-      rw [Array.append_empty] at hhead
-      rw [blocksL_cons, hhead, termL_append, ih _ _ h, append_of_after? hcode, Array.toList_append,
+      rw [blocksL_cons, headL_append, termL_append, ih _ _ h, append_of_after? hcode, Array.toList_append,
         List.append_assoc]
 
 /-- The function's code, read from the whole program, is the code generated for it. -/
 def checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) : Bool :=
-  codeOfBlocks s.func s.locTable (findIn s.orderedBlocks.toList) s.orderedBlocks.toList 0
+  codeOfBlocks s.func s.locTable (findInL s.orderedBlocks.toList) s.orderedBlocks.toList 0
     (codeAt whole offset size).toList
 
 theorem code_of_checkFrameCode {s : FuncCertSpec} {whole : Array Insn} {offset size : Nat}
     (h : checkFrameCode s whole offset size = true) :
     generateFuncCodeL s.func s.orderedBlocks s.locTable = codeAt whole offset size := by
-  rw [generate_eq]
+  rw [generate_eq, ← findInL_eq]
   exact Array.toList_inj.mp ((blocksL_of_codeOfBlocks _ _ _ h #[]).trans (List.nil_append _))
 
 /-- The size of a function's code follows from the comparison with the program, so it is not generated again to
@@ -789,10 +804,78 @@ theorem size_of_checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset s
   rw [s.code_eq_codeL]
   exact (congrArg Array.size (code_of_checkFrameCode h)).trans hs
 
-/-- The function refines into its ordered blocks. -/
-def checkFrameRefine (s : FuncCertSpec) (prog : Program) (func : Func) : Bool :=
-  validateFuncRefinementFullL prog.helpers.toList func s.orderedBlocks s.totalStackBytes
-    s.locTable s.inCert s.outCert
+/-- Each block of `a` is the block with its number in `b`. A certificate leaves the comparison to the kernel's own
+    equality: a decision walks both blocks to their last register, and takes memory for each step. -/
+structure BlocksIn (a b : List Block) : Prop where
+  same : a.map (fun x => findBlockL b x.id) = a.map some
+
+theorem BlocksIn.find {a b : List Block} (h : BlocksIn a b) :
+    ∀ x ∈ a, (findBlockL b x.id == some x) = true := by
+  intro x hx
+  rw [List.map_inj_left.mp h.same x hx]
+  exact BEq.rfl
+
+theorem BlocksIn.equiv {a b : List Block} (h : BlocksIn a b) (h' : BlocksIn b a) (hl : a.length = b.length) :
+    blocksLookupEquiv a b = true := by
+  unfold blocksLookupEquiv
+  rw [← findBlockL_eq]
+  simp only [Bool.and_eq_true, List.all_eq_true]
+  exact ⟨⟨beq_iff_eq.mpr hl, h.find⟩, h'.find⟩
+
+theorem BlocksIn.refl_of {a b : List Block} (h : BlocksIn a b) : BlocksIn a a := by
+  refine ⟨List.map_inj_left.mpr fun x hx => ?_⟩
+  have hx' := List.map_inj_left.mp h.same x hx
+  rw [findBlockL_eq] at hx' ⊢
+  unfold findBlock? at hx' ⊢
+  cases hc : a.find? fun c => c.id == x.id with
+  | none => exact absurd (List.find?_eq_none.mp hc x hx) (by simp)
+  | some c =>
+    have hid : c.id = x.id := by simpa using List.find?_some hc
+    have hc' := List.map_inj_left.mp h.same c (List.mem_of_find?_eq_some hc)
+    rw [findBlockL_eq, hid] at hc'
+    exact hc'.symm.trans hx'
+
+theorem BlocksIn.any {a b : List Block} (h : BlocksIn a b) :
+    a.all (fun x => b.any (fun y => decide (x = y))) = true := by
+  refine List.all_eq_true.mpr fun x hx => List.any_eq_true.mpr ⟨x, ?_, decide_eq_true rfl⟩
+  have hx' := List.map_inj_left.mp h.same x hx
+  rw [findBlockL_eq] at hx'
+  exact List.mem_of_find?_eq_some hx'
+
+/-- What `validateFuncRefinementFullL` asks of the function as a whole, without the comparison of the blocks. -/
+def checkFrameHead (s : FuncCertSpec) : Bool :=
+  (s.func.params.size ≤ 7) &&
+  allocHeadL s.func s.orderedBlocks s.totalStackBytes s.locTable &&
+  (s.orderedBlocks[0]?.map (·.id) == some 0) &&
+  (match findBlockL s.orderedBlocks.toList 0 with
+   | some b0 => b0.params.isEmpty && (lookupLiveL s.inCert 0).all (fun v => s.func.params.contains v)
+   | none => false)
+
+/-- What `validateFuncRefinementFullL` asks of one block. -/
+def refineOk (s : FuncCertSpec) (prog : Program) (b : Block) : Bool :=
+  allocBlockL s.func s.orderedBlocks.toList s.totalStackBytes s.locTable s.inCert s.outCert b &&
+  refineBlockL prog.helpers.toList s.func s.totalStackBytes s.locTable s.inCert s.outCert b
+
+/-- The `count` blocks from number `first` on pass `refineOk`. -/
+def checkFrameBlocks (s : FuncCertSpec) (prog : Program) (first count : Nat) : Bool :=
+  ((s.orderedBlocks.toList.drop first).take count).all (refineOk s prog)
+
+/-- The blocks from number `first` on pass `refineOk`. -/
+def BlocksRefine (s : FuncCertSpec) (prog : Program) (first : Nat) : Prop :=
+  (s.orderedBlocks.toList.drop first).all (refineOk s prog) = true
+
+theorem blocksRefine_piece {s : FuncCertSpec} {prog : Program} {first count : Nat}
+    (h : checkFrameBlocks s prog first count = true) (hrest : BlocksRefine s prog (first + count)) :
+    BlocksRefine s prog first := by
+  unfold BlocksRefine at hrest ⊢
+  rw [← List.take_append_drop count (s.orderedBlocks.toList.drop first), List.all_append, List.drop_drop]
+  exact Bool.and_eq_true_iff.mpr ⟨h, hrest⟩
+
+theorem blocksRefine_end {s : FuncCertSpec} {prog : Program} {first : Nat} (h : s.orderedBlocks.size ≤ first) :
+    BlocksRefine s prog first := by
+  unfold BlocksRefine
+  rw [List.drop_of_length_le (Array.length_toList ▸ h)]
+  rfl
 
 /-- The function's code and labels are where the whole program has them. -/
 def checkFramePlaced (whole : Array Insn) (offset size : Nat) : Bool :=
@@ -801,20 +884,15 @@ def checkFramePlaced (whole : Array Insn) (offset size : Nat) : Bool :=
   checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset
 
 /-- The rest of what `checkFunctionWalk` checks apart from the blocks. -/
-def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offset size : Nat) :
-    Bool :=
+def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) : Bool :=
   let code := codeAt whole offset size
-  let ob := s.orderedBlocks
   let ls := s.locTable
   let total := s.totalStackBytes
-  blocksLookupEquiv s.func.blocks.toList ob.toList &&
-  decide (s.func = func) &&
-  blocksLookupEquiv s.func.blocks.toList func.blocks.toList &&
-  (if func.isEntry then checkEntryPrologueL s.func code ls
+  Nat.beq s.func.blocks.toList.length s.orderedBlocks.toList.length &&
+  (if s.func.isEntry then checkEntryPrologueL s.func code ls
    else checkHelperPrologueL s.func total code ls) &&
   checkParametersL s.func total ls &&
-  s.func.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
-  listNoDup (ob.toList.map (·.id))
+  listNoDupBits (s.orderedBlocks.toList.map (·.id))
 
 /-- The blocks from number `first` on, walked from `st`. -/
 def blocksFrom (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (offset size first : Nat)
@@ -859,9 +937,9 @@ proves its pieces with `pieceOk2`, which implies `pieceOk`. -/
 def LabelsFound (find : String → Option Nat) (get : Nat → Option Insn) : Prop :=
   ∀ i name, get i = some (.label name) → find name = some i
 
-/-- `blockOk` without a search for a label. The walk knows where the block's code must be; the block's
+/-- `blockOk` without a search for a label or for the block itself. The walk knows where the block's code must be; the block's
 label is read just before that place, and the labels of the block are where the block's code is. -/
-def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+def blockOkAt (prog : Program) (whole code : View) (f : Func) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
     (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
   let L := blockCodeL f ls b c
@@ -878,7 +956,6 @@ def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
   checkOwnBlockL prog f total outCert ls b &&
   checkDataRefinementLWith f code.find total inCert outCert ls b &&
   bEquiv && noDup &&
-  (findBlock? f.blocks.toList b.id == some b) &&
   checkPathWith code.get code.find (code.size + 1) tpc opCode dpc &&
   (termArms b.term).all (checkArmAtLWith code.get code.find code.size f ls b dpc) &&
   (match b.term with
@@ -886,16 +963,17 @@ def blockOkAt (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
    | .unreach => false
    | _ => true)
 
-theorem blockOk_of_blockOkAt {prog : Program} {whole code : View} {f : Func} {ob : Array Block}
-    {total : Nat} {inCert outCert : List (BlockId × List VReg)} {ls : LocTable}
+theorem blockOk_of_blockOkAt {prog : Program} {whole code : View} {f : Func} {total : Nat}
+    {inCert outCert : List (BlockId × List VReg)} {ls : LocTable}
     {bEquiv noDup : Bool} {offset : Nat} {b : Block} {c tpc : Nat}
     (found : LabelsFound whole.find whole.get)
-    (h : blockOkAt prog whole code f ob total inCert outCert ls bEquiv noDup offset b c tpc = true) :
-    blockOk prog whole code f ob total inCert outCert ls bEquiv noDup offset b c tpc = true := by
+    (hfind : (findBlockL f.blocks.toList b.id == some b) = true)
+    (h : blockOkAt prog whole code f total inCert outCert ls bEquiv noDup offset b c tpc = true) :
+    blockOk prog whole code f total inCert outCert ls bEquiv noDup offset b c tpc = true := by
   unfold blockOkAt at h
   unfold blockOk
   simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hc, hlen⟩, hat⟩, hplaced⟩, hcalls⟩, hdata⟩, hb⟩, hn⟩, hfind⟩, hpath⟩, harms⟩, hterm⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hc, hlen⟩, hat⟩, hplaced⟩, hcalls⟩, hdata⟩, hb⟩, hn⟩, hpath⟩, harms⟩, hterm⟩ := h
   have hlen := of_decide_eq_true hlen
   have ha : bodyPcLWith whole.find whole.size f ls offset b
       = Nat.sub (offset + tpc) (blockCodeL f ls b c).length := by
@@ -931,9 +1009,9 @@ def walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (to
   | [], st => Nat.beq st.1 last.1 && Nat.beq st.2 last.2
   | b :: rest, st =>
     let h := headL f ls b (#[], st.2)
-    blockOkAt prog whole code f ob total inCert outCert ls bEquiv noDup offset b st.2
+    blockOkAt prog whole code f total inCert outCert ls bEquiv noDup offset b st.2
       (Nat.add st.1 h.1.size) &&
-    (let t := termL f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) h
+    (let t := termL f ls (findInL ob.toList) b.term ((rest.head?.map (·.id)).or after) h
      walk2 prog whole code f ob total inCert outCert ls bEquiv noDup offset after last rest
        (Nat.add st.1 t.1.size, t.2))
 
@@ -942,6 +1020,7 @@ theorem walk_of_walk2 (prog : Program) (whole code : View) (f : Func) (ob : Arra
     (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) (last : Nat × Nat)
     (l : List Block) (st : Nat × Nat)
     (found : LabelsFound whole.find whole.get)
+    (hfind : ∀ b ∈ l, (findBlockL f.blocks.toList b.id == some b) = true)
     (h : walk2 prog whole code f ob total inCert outCert ls bEquiv noDup offset after last l st = true)
     (pre : Array Insn) (hpre : pre.size = st.1) :
     walk prog whole code f ob total inCert outCert ls bEquiv noDup offset after l (pre, st.2) = true ∧
@@ -953,11 +1032,11 @@ theorem walk_of_walk2 (prog : Program) (whole code : View) (f : Func) (ob : Arra
     refine ⟨rfl, pre, hpre.trans (Nat.eq_of_beq_eq_true h.1), ?_⟩
     rw [walkTo, Nat.eq_of_beq_eq_true h.2]
   | cons b rest ih =>
-    simp only [walk2, Bool.and_eq_true] at h
+    simp only [walk2, Bool.and_eq_true, findInL_eq] at h
     have hhead := headL_append f ls b pre st.2
     have hterm := termL_append f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) pre
       (headL f ls b (#[], st.2)).1 (headL f ls b (#[], st.2)).2
-    have hrest := ih _ h.2 (pre ++ (termL f ls (findIn ob.toList) b.term
+    have hrest := ih _ (fun x hx => hfind x (List.mem_cons_of_mem _ hx)) h.2 (pre ++ (termL f ls (findIn ob.toList) b.term
       ((rest.head?.map (·.id)).or after) (headL f ls b (#[], st.2))).1)
       (by rw [Array.size_append, hpre]; rfl)
     refine ⟨?_, ?_⟩
@@ -965,7 +1044,7 @@ theorem walk_of_walk2 (prog : Program) (whole code : View) (f : Func) (ob : Arra
       rw [hhead]
       refine ⟨?_, ?_⟩
       · rw [Array.size_append, hpre]
-        exact blockOk_of_blockOkAt found h.1
+        exact blockOk_of_blockOkAt found (hfind b (List.mem_cons_self ..)) h.1
       · rw [hterm]
         exact hrest.1
     · rw [walkTo, hhead, hterm]
@@ -982,12 +1061,14 @@ def pieceOk2 (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
 theorem pieceOk_of_pieceOk2 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
     {offset size first count : Nat} {st st' : Nat × Nat}
     (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
+    (hfind : ∀ b ∈ s.orderedBlocks.toList, (findBlockL s.func.blocks.toList b.id == some b) = true)
     (h : pieceOk2 s prog whole offset size first count st st' = true)
     (pre : Array Insn) (hpre : pre.size = st.1) :
     ∃ code' : Array Insn, code'.size = st'.1 ∧
       pieceOk s prog whole offset size first count (pre, st.2) (code', st'.2) = true := by
   obtain ⟨hwalk, code', hsize, hto⟩ := walk_of_walk2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-    (by rw [View.fast_eq]; exact found) h pre hpre
+    (by rw [View.fast_eq]; exact found)
+    (fun b hb => hfind b (List.mem_of_mem_drop (List.mem_of_mem_take hb))) h pre hpre
   refine ⟨code', hsize, ?_⟩
   unfold pieceOk
   simp only [Bool.and_eq_true, decide_eq_true_eq]
@@ -996,12 +1077,13 @@ theorem pieceOk_of_pieceOk2 {s : FuncCertSpec} {prog : Program} {whole : Array I
 theorem blocksFrom_piece2 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
     {offset size first count : Nat} {st st' : Nat × Nat}
     (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
+    (hfind : ∀ b ∈ s.orderedBlocks.toList, (findBlockL s.func.blocks.toList b.id == some b) = true)
     (h : pieceOk2 s prog whole offset size first count st st' = true)
     (hrest : ∀ code : Array Insn, code.size = st'.1 →
       blocksFrom s prog whole offset size (first + count) (code, st'.2) = true)
     (pre : Array Insn) (hpre : pre.size = st.1) :
     blocksFrom s prog whole offset size first (pre, st.2) = true := by
-  obtain ⟨code', hsize, hpiece⟩ := pieceOk_of_pieceOk2 found h pre hpre
+  obtain ⟨code', hsize, hpiece⟩ := pieceOk_of_pieceOk2 found hfind h pre hpre
   exact blocksFrom_piece hpiece (hrest code' hsize)
 
 /-! ### The whole program written out as a tree
@@ -1098,7 +1180,7 @@ theorem View.part_eq {whole : Array Insn} {tree : CodeTree.Tree Insn} {table : E
         have hat := findLabelList_fetch _ _ _ hw
         rw [Array.getElem?_toList] at hat
         cases hin : Nat.ble offset pc && Nat.blt pc (offset + size) with
-        | false => rfl
+        | false => simp only [hin, Bool.cond_false]
         | true =>
           have hin := Bool.and_eq_true_iff.mp hin
           have h1 := Nat.ble_eq.mp hin.1
@@ -1125,6 +1207,7 @@ theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Ins
     (w : Written whole tree table)
     (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
     (hs : (codeAt whole offset size).size = size)
+    (back : BlocksIn s.orderedBlocks.toList s.func.blocks.toList)
     (h : pieceOk3 s prog whole tree table offset size first count st st' = true)
     (hrest : ∀ code : Array Insn, code.size = st'.1 →
       blocksFrom s prog whole offset size (first + count) (code, st'.2) = true)
@@ -1132,7 +1215,7 @@ theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Ins
     blocksFrom s prog whole offset size first (pre, st.2) = true := by
   unfold pieceOk3 at h
   rw [View.ofTree_eq w, View.part_eq w found hs] at h
-  exact blocksFrom_piece2 found h hrest pre hpre
+  exact blocksFrom_piece2 found back.find h hrest pre hpre
 
 theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (offset size first : Nat) (st : St) (h : s.orderedBlocks.size ≤ first) :
@@ -1144,22 +1227,37 @@ theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
 theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (func : Func) (offset size : Nat)
     (hcode : checkFrameCode s whole offset size = true)
-    (hrefine : checkFrameRefine s prog func = true)
+    (hfunc : s.func = func)
+    (there : BlocksIn s.func.blocks.toList s.orderedBlocks.toList)
+    (back : BlocksIn s.orderedBlocks.toList s.func.blocks.toList)
+    (hhead : checkFrameHead s = true)
+    (hrefine : BlocksRefine s prog 0)
     (hplace : checkFramePlaced whole offset size = true)
-    (hshape : checkFrameShape s whole func offset size = true)
+    (hshape : checkFrameShape s whole offset size = true)
     (hblocks : blocksFrom s prog whole offset size 0 (#[], 0) = true) :
     s.checkFast prog whole func offset = true := by
+  subst hfunc
   apply checkFast_of_walk
   unfold blocksFrom at hblocks
   unfold checkFramePlaced at hplace
   unfold checkFrameShape at hshape
-  simp only [Bool.and_eq_true] at hplace hshape
+  unfold checkFrameHead at hhead
+  simp only [Bool.and_eq_true] at hplace hshape hhead
   obtain ⟨hplaced, hlabels⟩ := hplace
-  obtain ⟨⟨⟨⟨⟨⟨hequiv, hfunc⟩, hsame⟩, hpro⟩, hparams⟩, hall⟩, hnodup⟩ := hshape
+  obtain ⟨⟨⟨hlength, hpro⟩, hparams⟩, hnodup⟩ := hshape
+  obtain ⟨⟨⟨hsize, halloc⟩, hzero⟩, hfirst⟩ := hhead
   have hcode' := code_of_checkFrameCode hcode
-  have hfunc' := of_decide_eq_true hfunc
-  subst hfunc'
-  unfold checkFrameRefine at hrefine
+  have hequiv := there.equiv back (Nat.eq_of_beq_eq_true hlength)
+  have hsame := there.refl_of.equiv there.refl_of rfl
+  have hall := there.any
+  rw [listNoDupBits_eq] at hnodup
+  have hboth : ∀ b ∈ s.orderedBlocks.toList, refineOk s prog b = true := List.all_eq_true.mp hrefine
+  have hvalid : validateFuncRefinementFullL prog.helpers.toList s.func s.orderedBlocks s.totalStackBytes
+      s.locTable s.inCert s.outCert = true := by
+    unfold validateFuncRefinementFullL checkAllocCertL
+    simp only [Bool.and_eq_true]
+    exact ⟨⟨⟨⟨⟨hsize, halloc, List.all_eq_true.mpr fun b hb => (Bool.and_eq_true_iff.mp (hboth b hb)).1⟩, hzero⟩,
+      hequiv⟩, hfirst⟩, List.all_eq_true.mpr fun b hb => (Bool.and_eq_true_iff.mp (hboth b hb)).2⟩
   unfold checkFunctionWalk
   simp only [hcode', hequiv, hnodup, decide_true, Bool.and_eq_true]
   repeat' apply And.intro

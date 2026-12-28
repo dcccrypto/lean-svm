@@ -1347,25 +1347,33 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"theorem {name}Piece_{k} : {w}pieceOk3 {tableArgs}\n" ++
     s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
   let last := pieces.length
+  let refines := indexed.map fun ((first, count), k) =>
+    s!"theorem {name}Refine_{k} : {w}checkFrameBlocks {spec} optProg {first} {count} = true := by decide +kernel"
+  let refine := indexed.foldr (init := s!"({w}blocksRefine_end (by decide +kernel))") fun (_, k) rest =>
+    s!"({w}blocksRefine_piece {name}Refine_{k}\n    {rest})"
   let join :=
     s!"theorem {name}Length : ({w}codeAt wholeInsns {offset} {size}).size = {size} := by decide +kernel\n" ++
     s!"theorem {name}From_{last} : {fromStmt ob.length states[last]!} :=\n" ++
     s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
       s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
-      s!"  {w}blocksFrom_piece3 wholeWritten ({w}labelsFound_of_unique _ asmLabels) {name}Length\n" ++
+      s!"  {w}blocksFrom_piece3 wholeWritten ({w}labelsFound_of_unique _ asmLabels) {name}Length {name}Back\n" ++
       s!"    {name}Piece_{k} {name}From_{k + 1}\n") ++
+    s!"theorem {name}Refine : {w}BlocksRefine {spec} optProg 0 :=\n  {refine}\n" ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
-    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
-    s!"({name}From_0 #[] _root_.rfl)\n"
+    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Func {name}There {name}Back {name}Head {name}Refine\n" ++
+    s!"    {name}Placed {name}Shape ({name}From_0 #[] _root_.rfl)\n"
   let part (suffix stmt : String) :=
     s!"theorem {name}{suffix} : {w}{stmt} = true := by decide +kernel"
   let parts := [part "Code" s!"checkFrameCode {spec} wholeInsns {offset} {size}",
-    part "Refine" s!"checkFrameRefine {spec} optProg {func}",
+    part "Head" s!"checkFrameHead {spec}",
     s!"theorem {name}Placed : {w}checkFramePlaced wholeInsns {offset} {size} = true :=\n" ++
       s!"  {w}checkFramePlaced_of_unique _ _ _ asmLabels",
-    part "Shape" s!"checkFrameShape {spec} wholeInsns {func} {offset} {size}"]
-  (thms ++ parts, join)
+    part "Shape" s!"checkFrameShape {spec} wholeInsns {offset} {size}",
+    s!"theorem {name}Func : {spec}.func = {func} := by kernel_rfl",
+    s!"theorem {name}There : {w}BlocksIn {spec}.func.blocks.toList {spec}.orderedBlocks.toList := ⟨by kernel_rfl⟩",
+    s!"theorem {name}Back : {w}BlocksIn {spec}.orderedBlocks.toList {spec}.func.blocks.toList := ⟨by kernel_rfl⟩"]
+  (thms ++ refines ++ parts, join)
 
 /-- The optimizer replay of one function, a step at a time: the theorems about the steps, which may
     be compiled apart, and the text that joins them into `name : FunctionOptReplay`. -/

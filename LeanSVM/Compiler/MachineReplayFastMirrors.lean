@@ -143,6 +143,37 @@ theorem buildLocMap_get? (ls : List (VReg × Loc)) (v : VReg) :
     (buildLocMap ls).get? v = (LocTable.ofList ls).lookup v :=
   (foldl_insert_empty_get? ls v).trans (LocTable.lookup_ofList ls v).symm
 
+/-! Blocks, and the registers live at their ends, are looked up the same way. -/
+
+/-- `findBlock?`, from the blocks by their numbers. -/
+def findBlockL (blocks : List Block) (bid : BlockId) : Option Block := (blockTable blocks).get bid
+
+theorem findBlockL_eq : findBlockL = findBlock? := funext fun blocks => funext (blockTable_get blocks)
+
+/-- The live registers of a certificate by the number of the block. -/
+def liveTable (cert : List (BlockId × List VReg)) : OptimizeProofs.NatTrie (List VReg) :=
+  cert.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
+
+/-- `lookupLive`, from the table. -/
+def lookupLiveL (cert : List (BlockId × List VReg)) (bid : BlockId) : List VReg :=
+  ((liveTable cert).get bid).getD []
+
+theorem lookupLiveL_eq : lookupLiveL = lookupLive := by
+  funext cert bid
+  have h : (liveTable cert).get bid = (cert.find? fun p => p.1 == bid).map (·.2) := by
+    induction cert with
+    | nil => rfl
+    | cons p ps ih =>
+      unfold liveTable at *
+      rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
+      by_cases h : bid = p.1
+      · simp [h]
+      · simp [h, beq_false_of_ne (Ne.symm h), ih]
+  unfold lookupLiveL lookupLive
+  rw [h]
+  cases cert.find? fun p => p.1 == bid
+  all_goals rfl
+
 /-- Block-map `foldl insert` lookup lemma matching `CodeGen.generateFuncCodeWithAlloc`'s `blkMap`. -/
 theorem foldl_insert_blkMap_get? (bs : List Block) (bid : BlockId) :
     (bs.foldl (fun (m : Std.HashMap BlockId Block) b => m.insert b.id b) {}).get? bid =
@@ -449,8 +480,8 @@ theorem checkStmtsBackward_eq_L (base total : Nat) (alloc : AllocResult) (ls : L
     simp only [stmtDstValid_eq_L base total alloc ls h, vregLocValid_fn_eq_L base total alloc ls h,
       stmtRegSafety_eq_L alloc ls h, getLoc_eq_L alloc ls h, ih]
 
-def checkAllocCertL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat)
-    (ls : LocTable) (inCert outCert : List (BlockId × List VReg)) : Bool :=
+/-- What `checkAllocCertL` asks of the function as a whole. -/
+def allocHeadL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat) (ls : LocTable) : Bool :=
   let blocks := orderedBlocks.toList
   let baseAligned := alignedBaseStack f.stackAllocBytes
   (baseAligned ≤ totalStack) &&
@@ -461,93 +492,108 @@ def checkAllocCertL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat)
   (f.params.toList.all fun p =>
     vregLocValidL baseAligned totalStack ls p &&
     match getLocL ls p with | .imm _ => false | _ => true) &&
-  pairwiseDisjointLocsL ls f.params.toList &&
-  blocks.all fun blk =>
-    let bIn := lookupLive inCert blk.id
-    let bOut := lookupLive outCert blk.id
-    let paramsOk :=
-      blk.params.toList.all (fun bp =>
-        vregLocValidL baseAligned totalStack ls bp &&
-        (match getLocL ls bp with | .imm _ => false | _ => true) &&
-        bIn.all (fun v => blk.params.contains v || !locsConflict (getLocL ls bp) (getLocL ls v))) &&
-      pairwiseDisjointLocsL ls blk.params.toList
-    let edgesOk :=
-      blk.term.edges.all fun (tgtId, args) =>
-        match findBlock? blocks tgtId with
-        | none => false
-        | some tb =>
-          let tIn := lookupLive inCert tgtId
-          let passthroughOk := tIn.all (fun v => tb.params.contains v || bOut.contains v)
-          let argsOk := args.toList.all (fun a => bOut.contains a && vregLocValidL baseAligned totalStack ls a)
-          let edgeMemTmpOk :=
-            let pairs := List.zip tb.params.toList args.toList
-            if pairs.any (fun (p, a) => moveUsesMemTmpR5 (getLocL ls p) (getLocL ls a)) then
-              bOut.all (fun v => getLocL ls v != .reg Reg.r5) &&
-              tb.params.toList.all (fun p => getLocL ls p != .reg Reg.r5)
-            else true
-          passthroughOk && argsOk && edgeMemTmpOk
-    let termUsesOk := blk.term.directUses.all (vregLocValidL baseAligned totalStack ls)
-    let termR5Ok :=
-      match blk.term with
-      | .brCmp _ l r _ _ _ _ =>
-        if isNonRegLocL ls r then
-          getLocL ls l != .reg Reg.r5 &&
-          bOut.all (fun u => getLocL ls u != .reg Reg.r5)
-        else true
-      | _ => true
-    let liveAtTerm := bOut ++ blk.term.directUses.filter (fun u => !bOut.contains u)
-    let stmtsOk :=
-      match checkStmtsBackwardL baseAligned totalStack ls blk.stmts.toList.reverse liveAtTerm with
+  pairwiseDisjointLocsL ls f.params.toList
+
+/-- What `checkAllocCertL` asks of a block. -/
+def allocBlockL (f : Func) (blocks : List Block) (totalStack : Nat) (ls : LocTable)
+    (inCert outCert : List (BlockId × List VReg)) (blk : Block) : Bool :=
+  let baseAligned := alignedBaseStack f.stackAllocBytes
+  let bIn := lookupLiveL inCert blk.id
+  let bOut := lookupLiveL outCert blk.id
+  let paramsOk :=
+    blk.params.toList.all (fun bp =>
+      vregLocValidL baseAligned totalStack ls bp &&
+      (match getLocL ls bp with | .imm _ => false | _ => true) &&
+      bIn.all (fun v => blk.params.contains v || !locsConflict (getLocL ls bp) (getLocL ls v))) &&
+    pairwiseDisjointLocsL ls blk.params.toList
+  let edgesOk :=
+    blk.term.edges.all fun (tgtId, args) =>
+      match findBlockL blocks tgtId with
       | none => false
-      | some liveBefore =>
-        liveBefore.all fun v =>
-          blk.params.contains v || (blk.id == 0 && f.params.contains v) || bIn.contains v
-    paramsOk && edgesOk && termUsesOk && termR5Ok && stmtsOk
+      | some tb =>
+        let tIn := lookupLiveL inCert tgtId
+        let passthroughOk := tIn.all (fun v => tb.params.contains v || bOut.contains v)
+        let argsOk := args.toList.all (fun a => bOut.contains a && vregLocValidL baseAligned totalStack ls a)
+        let edgeMemTmpOk :=
+          let pairs := List.zip tb.params.toList args.toList
+          if pairs.any (fun (p, a) => moveUsesMemTmpR5 (getLocL ls p) (getLocL ls a)) then
+            bOut.all (fun v => getLocL ls v != .reg Reg.r5) &&
+            tb.params.toList.all (fun p => getLocL ls p != .reg Reg.r5)
+          else true
+        passthroughOk && argsOk && edgeMemTmpOk
+  let termUsesOk := blk.term.directUses.all (vregLocValidL baseAligned totalStack ls)
+  let termR5Ok :=
+    match blk.term with
+    | .brCmp _ l r _ _ _ _ =>
+      if isNonRegLocL ls r then
+        getLocL ls l != .reg Reg.r5 &&
+        bOut.all (fun u => getLocL ls u != .reg Reg.r5)
+      else true
+    | _ => true
+  let liveAtTerm := bOut ++ blk.term.directUses.filter (fun u => !bOut.contains u)
+  let stmtsOk :=
+    match checkStmtsBackwardL baseAligned totalStack ls blk.stmts.toList.reverse liveAtTerm with
+    | none => false
+    | some liveBefore =>
+      liveBefore.all fun v =>
+        blk.params.contains v || (blk.id == 0 && f.params.contains v) || bIn.contains v
+  paramsOk && edgesOk && termUsesOk && termR5Ok && stmtsOk
+
+def checkAllocCertL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat)
+    (ls : LocTable) (inCert outCert : List (BlockId × List VReg)) : Bool :=
+  allocHeadL f orderedBlocks totalStack ls &&
+  orderedBlocks.toList.all (allocBlockL f orderedBlocks.toList totalStack ls inCert outCert)
 
 theorem checkAllocCert_eq_L (f : Func) (alloc : AllocResult) (ls : LocTable)
     (inCert outCert : List (BlockId × List VReg))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) :
     checkAllocCert f alloc inCert outCert =
       checkAllocCertL f alloc.orderedBlocks alloc.totalStackBytes ls inCert outCert := by
-  unfold checkAllocCert checkAllocCertWith checkAllocCertL
+  unfold checkAllocCert checkAllocCertWith checkAllocCertL allocHeadL allocBlockL
+  rw [lookupLiveL_eq, findBlockL_eq]
   simp only [vregLocValid_eq_L _ _ alloc ls h, vregLocValid_fn_eq_L _ _ alloc ls h,
     getLoc_eq_L alloc ls h, pairwiseDisjointLocs_eq_L alloc ls h, isNonRegLoc_eq_L alloc ls h,
     checkStmtsBackward_eq_L _ _ alloc ls h]
   rfl
 
+/-- What `validateFuncRefinementFullL` asks of a block besides `allocBlockL`. -/
+def refineBlockL (helpers : List Func) (f : Func) (totalStack : Nat) (ls : LocTable)
+    (inCert outCert : List (BlockId × List VReg)) (blk : Block) : Bool :=
+  let baseAligned := alignedBaseStack f.stackAllocBytes
+  let bIn := lookupLiveL inCert blk.id
+  let bOut := lookupLiveL outCert blk.id
+  bIn.all (vregLocValidL baseAligned totalStack ls) &&
+  bOut.all (vregLocValidL baseAligned totalStack ls) &&
+  blk.term.edges.all (fun (tgt, _) => tgt != 0) &&
+  blk.stmts.toList.all fun s =>
+    match s with
+    | .syscall _ _ args => args.size ≤ 5
+    | .call _ lbl args =>
+      args.size ≤ 7 &&
+      match findHelper? helpers lbl with
+      | some hf => args.size == hf.params.size
+      | none => false
+    | _ => true
+
 def validateFuncRefinementFullL (helpers : List Func) (f : Func)
     (orderedBlocks : Array Block) (totalStack : Nat) (ls : LocTable)
     (inCert outCert : List (BlockId × List VReg)) : Bool :=
-  let baseAligned := alignedBaseStack f.stackAllocBytes
   (f.params.size ≤ 7) &&
   checkAllocCertL f orderedBlocks totalStack ls inCert outCert &&
   (orderedBlocks[0]?.map (·.id) == some 0) &&
   blocksLookupEquiv f.blocks.toList orderedBlocks.toList &&
-  (match findBlock? orderedBlocks.toList 0 with
-   | some b0 => b0.params.isEmpty && (lookupLive inCert 0).all (fun v => f.params.contains v)
+  (match findBlockL orderedBlocks.toList 0 with
+   | some b0 => b0.params.isEmpty && (lookupLiveL inCert 0).all (fun v => f.params.contains v)
    | none => false) &&
-  orderedBlocks.toList.all fun blk =>
-    let bIn := lookupLive inCert blk.id
-    let bOut := lookupLive outCert blk.id
-    bIn.all (vregLocValidL baseAligned totalStack ls) &&
-    bOut.all (vregLocValidL baseAligned totalStack ls) &&
-    blk.term.edges.all (fun (tgt, _) => tgt != 0) &&
-    blk.stmts.toList.all fun s =>
-      match s with
-      | .syscall _ _ args => args.size ≤ 5
-      | .call _ lbl args =>
-        args.size ≤ 7 &&
-        match findHelper? helpers lbl with
-        | some hf => args.size == hf.params.size
-        | none => false
-      | _ => true
+  orderedBlocks.toList.all (refineBlockL helpers f totalStack ls inCert outCert)
 
 theorem validateFuncRefinementFull_eq_L (helpers : List Func) (f : Func) (alloc : AllocResult)
     (ls : LocTable) (inCert outCert : List (BlockId × List VReg))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) :
     validateFuncRefinementFull helpers f alloc inCert outCert =
       validateFuncRefinementFullL helpers f alloc.orderedBlocks alloc.totalStackBytes ls inCert outCert := by
-  unfold validateFuncRefinementFull validateFuncRefinementFullWith validateFuncRefinementFullL
+  unfold validateFuncRefinementFull validateFuncRefinementFullWith validateFuncRefinementFullL refineBlockL
+  rw [lookupLiveL_eq, findBlockL_eq]
   simp only [checkAllocCert_eq_L f alloc ls inCert outCert h, vregLocValid_fn_eq_L _ _ alloc ls h]
   rfl
 
@@ -701,7 +747,7 @@ theorem checkCallRefinementAt_eq_L (p : Program) (fc : FuncCert) (ls : LocTable)
 def callLiveAftersL (orderedBlocks : Array Block) (outCert : List (BlockId × List VReg))
     (s : Stmt) : List (List VReg) :=
   orderedBlocks.toList.flatMap fun blk =>
-    let bOut := lookupLive outCert blk.id
+    let bOut := lookupLiveL outCert blk.id
     liveAftersIn s blk.stmts.toList.reverse
       (bOut ++ blk.term.directUses.filter (fun u => !bOut.contains u))
 
@@ -715,6 +761,7 @@ theorem checkCallRefinement_eq_L (p : Program) (fc : FuncCert) (ls : LocTable)
     checkCallRefinement p fc s =
       checkCallRefinementL p (callBase fc) (callTotal fc) fc.alloc.orderedBlocks fc.outCert ls s := by
   unfold checkCallRefinement checkCallRefinementL callLiveAfters callLiveAftersL
+  rw [lookupLiveL_eq]
   simp only [checkCallRefinementAt_eq_L p fc ls h]
 
 def checkStatementL (p : Program) (f : Func) (orderedBlocks : Array Block) (total : Nat)
@@ -760,8 +807,8 @@ theorem checkBodyWithCalls_eq_L (p : Program) (fc : FuncCert) (ls : LocTable)
 
 def checkBlockWithCallsL (p : Program) (f : Func) (orderedBlocks : Array Block) (total : Nat)
     (outCert : List (BlockId × List VReg)) (ls : LocTable) (b : Block) : Bool :=
-  let bOut := lookupLive outCert b.id ++
-    b.term.directUses.filter (fun u => !(lookupLive outCert b.id).contains u)
+  let bOut := lookupLiveL outCert b.id ++
+    b.term.directUses.filter (fun u => !(lookupLiveL outCert b.id).contains u)
   bOut.all (vregLocValidL (alignedBaseStack f.stackAllocBytes) total ls) &&
   (checkBodyWithCallsL p f orderedBlocks total outCert ls b.stmts.toList bOut).isSome
 
@@ -770,6 +817,7 @@ theorem checkBlockWithCalls_eq_L (p : Program) (fc : FuncCert) (ls : LocTable)
     checkBlockWithCalls p fc b =
       checkBlockWithCallsL p fc.func fc.alloc.orderedBlocks fc.alloc.totalStackBytes fc.outCert ls b := by
   unfold checkBlockWithCalls checkBlockWithCallsL blockLiveOut
+  rw [lookupLiveL_eq]
   simp only [vregLocValid_fn_eq_L _ _ fc.alloc ls h, checkBodyWithCalls_eq_L p fc ls h, fcBase, fcTotal]
 
 
