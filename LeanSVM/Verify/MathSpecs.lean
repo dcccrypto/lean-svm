@@ -278,27 +278,8 @@ theorem mulDiv64_preservesMeta (a b denom : UInt64) :
 theorem mulDiv64Ceil_preservesMeta (a b denom : UInt64) :
     PreservesMeta (Math.mulDiv64Ceil a b denom) := by
   intro s q s' h
-  unfold Math.mulDiv64Ceil at h
-  by_cases hd : (denom != 0) = true
-  · simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hd, ↓reduceIte, SolanaM.pure] at h
-    by_cases hz : (a == 0 || b == 0) = true
-    · simp only [hz, ↓reduceIte] at h; cases h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    · simp only [hz, Bool.false_eq_true, ↓reduceIte] at h
-      unfold SolanaM.bind at h
-      cases hmd : Math.mulDiv64 a b denom s with
-      | err c st => rw [hmd] at h; cases h
-      | ok q0 s1 =>
-        rw [hmd] at h; dsimp only at h
-        have hMeta1 := mulDiv64_preservesMeta a b denom s q0 s1 hmd
-        split at h
-        · split at h
-          · cases h; exact hMeta1
-          · have hs' := PureM.checkedAdd64 q0 1 s1 q s' h; subst hs'; exact hMeta1
-        · split at h
-          · cases h; exact hMeta1
-          · have hs' := PureM.checkedAdd64 q0 1 s1 q s' h; subst hs'; exact hMeta1
-  · simp only [Bind.bind, SolanaM.bind, SolanaM.require, hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at h
-    cases h
+  rw [((Math.mulDiv64Ceil_ok_iff ..).mp h).2.2]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Non-Interference: `Math.mulDiv64` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
@@ -313,13 +294,12 @@ theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
 /-- Non-Interference: `Math.mulDiv64Ceil` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64Ceil_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64Ceil a b denom) := by
-  unfold Math.mulDiv64Ceil
-  refine ReadsWithin.bind (ReadsWithin.require _ _ _) fun _ =>
-    ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ =>
-    ReadsWithin.bind (mulDiv64_readsWithin_empty a b denom) fun q =>
-    ReadsWithin.ite _
-      (fun _ => ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ => ReadsWithin.checkedAdd64 q 1)
-      (fun _ => ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ => ReadsWithin.checkedAdd64 q 1)
+  intro s t hag
+  rw [Math.mulDiv64Ceil_eval, Math.mulDiv64Ceil_eval]
+  by_cases h : denom ≠ 0 ∧ (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat < 2 ^ 64
+  · rw [ite_eq_left h, ite_eq_left h]
+    exact ⟨rfl, hag, fun _ hx => hx⟩
+  · rw [ite_eq_right h, ite_eq_right h]
 
 /-! ### 3. Compiled `LeanSVM.Math.mulDiv64` & `mulDiv64Ceil` Master Specs -/
 

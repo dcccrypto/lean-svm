@@ -15,42 +15,74 @@ theorem up {n i : UInt64} (h : ¬ i ≥ n) : (n - (i + 1)).toNat < (n - i).toNat
       UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hadd]
   omega
 
-/-! A certified loop takes at most five numbers, so a table layout is packed into one:
-the size of a record, the used byte and the id word, 16 bits each. -/
-@[inline, dsl_unroll] def layout (size used idOff : UInt64) : UInt64 := size ||| (used <<< 16) ||| (idOff <<< 32)
+theorem down {left : UInt64} (h : ¬ 0 ≥ left) : (left - 1).toNat < left.toNat := by
+  have pos : 0 < left.toNat := Nat.lt_of_not_ge fun le => h (UInt64.le_iff_toNat_le.mpr le)
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have le : (1 : UInt64) ≤ left := UInt64.le_iff_toNat_le.mpr pos
+  rw [UInt64.toNat_sub_of_le _ _ le, h1]
+  omega
 
-def countUsed (first count lay i acc : UInt64) : SolanaM UInt64 := do
-  if h : i ≥ count then return acc
+/-! Each loop moves a pointer from record to record and counts down what is left, so a turn computes no address.
+A certified loop takes at most five numbers. -/
+
+/-- How many of `left` records have a used byte, `used` pointing at the first one. -/
+def countUsed (used size left acc : UInt64) : SolanaM UInt64 := do
+  if h : 0 ≥ left then return acc
   else
-    let b ← loadU8 (first + i * (lay &&& 0xFFFF)) ((lay >>> 16) &&& 0xFFFF)
-    countUsed first count lay (i + 1) (if b != 0 then acc + 1 else acc)
-termination_by (count - i).toNat
-decreasing_by exact up h
+    let b ← loadU8 used
+    countUsed (used + size) size (left - 1) (if b != 0 then acc + 1 else acc)
+termination_by left.toNat
+decreasing_by exact down h
+
+/-- How many records are left at the first used one with this id, itself included, or 0. The id word is `gap` after
+the used byte. -/
+def findFrom (used size left gap id : UInt64) : SolanaM UInt64 := do
+  if h : 0 ≥ left then return 0
+  else
+    if (← loadU8 used) == 0 then findFrom (used + size) size (left - 1) gap id
+    else if (← loadU64 used gap) != id then findFrom (used + size) size (left - 1) gap id
+    else return left
+termination_by left.toNat
+decreasing_by all_goals exact down h
 
 /-- The first used record with this id, or `count`. -/
-def findId (first count lay id i : UInt64) : SolanaM UInt64 := do
-  if h : i ≥ count then return count
+@[inline, dsl_unroll] def findId {n : Nat} (t : Table n) (first id : UInt64) : SolanaM UInt64 := do
+  return t.count - (← findFrom (first + t.used) t.size t.count (t.id - t.used) id)
+
+def sumWords (word size left acc : UInt64) : SolanaM UInt64 := do
+  if h : 0 ≥ left then return acc
+  else sumWords (word + size) size (left - 1) (← checkedAdd64 acc (← loadU64 word))
+termination_by left.toNat
+decreasing_by exact down h
+
+/-- 64 bytes a turn. The pointer comes from `i`, so that the compiler can bound it in a stack buffer. -/
+def zeroBlocks (p i blocks : UInt64) : SolanaM Unit := do
+  if h : i ≥ blocks then return ()
   else
-    let p := first + i * (lay &&& 0xFFFF)
-    if (← loadU8 p ((lay >>> 16) &&& 0xFFFF)) != 0 then
-      if (← loadU64 p (lay >>> 32)) == id then return i
-    findId first count lay id (i + 1)
-termination_by (count - i).toNat
+    let block := p + i * 64
+    storeU64 block 0 0
+    storeU64 block 8 0
+    storeU64 block 16 0
+    storeU64 block 24 0
+    storeU64 block 32 0
+    storeU64 block 40 0
+    storeU64 block 48 0
+    storeU64 block 56 0
+    zeroBlocks p (i + 1) blocks
+termination_by (blocks - i).toNat
 decreasing_by exact up h
 
-def sumWords (word size count i acc : UInt64) : SolanaM UInt64 := do
-  if h : i ≥ count then return acc
-  else sumWords word size count (i + 1) (← checkedAdd64 acc (← loadU64 (word + i * size) 0))
-termination_by (count - i).toNat
-decreasing_by exact up h
-
-def zeroWords (p i words : UInt64) : SolanaM Unit := do
+def zeroRest (p i words : UInt64) : SolanaM Unit := do
   if h : i ≥ words then return ()
   else
     storeU64 p (i * 8) 0
-    zeroWords p (i + 1) words
+    zeroRest p (i + 1) words
 termination_by (words - i).toNat
 decreasing_by exact up h
+
+@[inline, dsl_unroll] def zeroWords (p words : UInt64) : SolanaM Unit := do
+  zeroBlocks p 0 (words / 8)
+  zeroRest p (words / 8 * 8) words
 
 /-! ### What the steps hand on, on the stack: state, last id, program id, the keys of `backRefs` -/
 
@@ -95,7 +127,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
     checkRefs rest (at_ + 8) data run
 
 @[inline, dsl_unroll] def findRecord (w : Walk n len la lr α γ δ ρ) (acc first : Ptr) (id : UInt64) : SolanaM Ptr := do
-  let j ← findId first w.table.count (layout w.table.size w.table.used w.table.id) id 0
+  let j ← findId w.table first id
   SolanaM.require (j < w.table.count) w.errRecord
   let rec_ := first + j * w.table.size
   SolanaM.require (← pubkeyEq (rec_ + w.table.key) (AccountView.keyPtr acc)) w.errKey
@@ -130,7 +162,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
   let v ← hide (w.step.compute (← loadState run) g r).run
   (w.step.accWords v).emit data (pure ())
   (w.step.recWords v).emit rec_ (pure ())
-  if w.step.clear v then zeroWords rec_ 0 (w.table.size >>> 3)
+  if w.step.clear v then zeroWords rec_ (w.table.size >>> 3)
   saveState run (w.step.next v)
 
 /-! ### The whole call -/
@@ -146,7 +178,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
     List UInt64 → (List UInt64 → SolanaM Unit) → SolanaM Unit
   | [], k => k []
   | off :: rest, k => do
-    let v ← sumWords (first + off) size count 0 0
+    let v ← sumWords (first + off) size count 0
     sumAll first size count rest fun l => k (v :: l)
 
 /-- Everything but the two loops, which an instance passes in: `loop acc table run count i`. -/
@@ -161,7 +193,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
     SolanaM.require (count <= w.max) w.errCount
     let head := AccountView.dataPtr (cur.slot w.table.acc)
     let first := head + w.table.first
-    let used ← countUsed first w.table.count (layout w.table.size w.table.used w.table.id) 0 0
+    let used ← countUsed (first + w.table.used) w.table.size w.table.count 0
     SolanaM.require (used == count) w.errCount
     let run ← stackAlloc 120
     saveState run (w.start a slot)

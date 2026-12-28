@@ -33,36 +33,8 @@ theorem sumWords_runs {s : SvmState} {word size count : UInt64} (value : Nat →
     (read : ∀ i : UInt64, i.toNat < count.toNat → loadU64 (word + i * size) 0 s =
       .ok (UInt64.ofNat (value i.toNat)) s ∧ value i.toNat < 2 ^ 64)
     (total : ((List.range count.toNat).map value).sum < 2 ^ 64) :
-    ∃ out, sumWords word size count 0 0 s = .ok out s := by
-  have all : ∀ (k : Nat) (i acc : UInt64), count.toNat - i.toNat = k →
-      acc.toNat + (((List.range count.toNat).drop i.toNat).map value).sum < 2 ^ 64 →
-      ∃ out, sumWords word size count i acc s = .ok out s := by
-    intro k
-    induction k with
-    | zero =>
-      intro i acc hk _
-      have done : i ≥ count := UInt64.le_iff_toNat_le.mpr (by omega)
-      exact ⟨acc, by rw [sumWords, dite_eq_left done]; rfl⟩
-    | succ k ih =>
-      intro i acc hk room
-      have more : ¬ i ≥ count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
-      have lt : i.toNat < count.toNat := by omega
-      have step : (i + 1).toNat = i.toNat + 1 := by
-        have := count.toNat_lt
-        rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
-      obtain ⟨load, small⟩ := read i lt
-      rw [List.drop_eq_getElem_cons (by simpa using lt), List.map_cons, List.sum_cons, List.getElem_range] at room
-      have val : (UInt64.ofNat (value i.toNat)).toNat = value i.toNat := UInt64.toNat_ofNat_of_lt' small
-      have sum : (acc + UInt64.ofNat (value i.toNat)).toNat = acc.toNat + value i.toNat := by
-        rw [UInt64.toNat_add, val, Nat.mod_eq_of_lt (by omega)]
-      obtain ⟨out, rest⟩ := ih (i + 1) (acc + UInt64.ofNat (value i.toNat)) (by omega)
-        (by rw [sum, step]; omega)
-      refine ⟨out, ?_⟩
-      rw [sumWords, dite_eq_right more]
-      refine then_runs load (then_runs (s' := s) (a := acc + UInt64.ofNat (value i.toNat)) ?_ rest)
-      unfold checkedAdd64
-      exact require_runs (decide_eq_true (UInt64.le_iff_toNat_le.mpr (by omega))) rfl
-  exact all _ 0 0 rfl (by simpa using total)
+    ∃ out, sumWords word size count 0 s = .ok out s :=
+  ⟨_, by rw [sumWords_eq value read, ite_eq_left total]⟩
 
 theorem sumAll_runs {s : SvmState} {head : Ptr} {T : ByteArray} (held : Records w s head T) :
     ∀ (offs sums : List UInt64), (∀ off ∈ offs, off.toNat + 8 ≤ w.table.size.toNat) →
