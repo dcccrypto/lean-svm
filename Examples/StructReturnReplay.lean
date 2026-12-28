@@ -27,7 +27,7 @@ namespace Examples.StructReturnReplay
     SolanaM.require (count <= w.max) w.errCount
     let head := AccountView.dataPtr (cur.slot w.table.acc)
     let first := head + w.table.first
-    let used ← countUsed first w.table.count (layout w.table.size w.table.used w.table.id) 0 0
+    let used ← countUsed (first + w.table.used) w.table.size w.table.count 0
     SolanaM.require (used == count) w.errCount
     let run ← stackAlloc 120
     saveState run (w.start a slot)

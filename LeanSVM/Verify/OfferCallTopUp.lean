@@ -204,7 +204,7 @@ theorem topOne_run (u : TopUp lr σ π τ) (maker : Bool) {t : Table n} {s : Svm
             rw [UInt64.toNat_shiftRight]
             exact Nat.shiftRight_eq_div_pow _ 3
           have model := put_zero (put d (recAt t j) (u.words v)) (recAt t j) t.size.toNat (by omega) words (by omega)
-          have clear := zeroWords_run (head + UInt64.ofNat (recAt t j)) (t.size >>> 3) s2
+          have clear := zeroWords_run (t.size >>> 3) (head + UInt64.ofNat (recAt t j)) s2
           rw [eighth] at clear
           rw [model] at w3
           simp only [empty, ite_true, clear]
