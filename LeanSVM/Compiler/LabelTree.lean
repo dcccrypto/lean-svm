@@ -13,7 +13,8 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.ElfReplay
 
 open LeanSVM LeanSVM.SBPF
-open LeanSVM.SBPF.AssembleBridge (nameCode nameCode_injective collectLabelsFrom callOffsetOk callOffsetsFitInt32)
+open LeanSVM.SBPF.AssembleBridge (nameCode nameCode_injective collectLabelsFrom callOffsetOk callOffsetsFitInt32
+  byteName byteName_injective uniqueLabels uniqueLabels_of_nodup)
 
 /-- A search tree on `h`, with a label's name as the number `key` and its place `pc`. -/
 inductive LabelTree where
@@ -155,6 +156,41 @@ theorem findLabelPc_of_tree (table : List (String × Nat)) (names : List (List C
   cases (names.map fun p => (String.ofList p.1, p.2)).find? fun p => p.1 == name with
   | none => intro h; cases h
   | some p => exact id
+
+/-- No number of the list is in the tree or occurs twice in the list. -/
+def allNew : List Nat → LabelTree → Bool
+  | [], _ => true
+  | k :: ks, t =>
+    match t.get (mix k) k with
+    | some _ => false
+    | none => insertThen (mix k) k 0 t (allNew ks)
+
+private theorem nodup_of_allNew : ∀ (ks : List Nat) (t : LabelTree), allNew ks t = true →
+    ks.Nodup ∧ ∀ k ∈ ks, t.get (mix k) k = none
+  | [], _, _ => ⟨List.nodup_nil, fun _ h => nomatch h⟩
+  | k :: ks, t, h => by
+    simp only [allNew] at h
+    split at h
+    · cases h
+    · rename_i missing
+      rw [insertThen_eq] at h
+      obtain ⟨distinct, new⟩ := nodup_of_allNew ks _ h
+      have apart : ∀ other ∈ ks, ¬ other = k ∧ t.get (mix other) other = none := by
+        intro other hmem
+        have hnew := new other hmem
+        rw [get_insert _ _ _ _ _ (fun e => by rw [e]), Option.or_eq_none_iff] at hnew
+        refine ⟨fun e => ?_, hnew.1⟩
+        rw [if_pos e] at hnew
+        cases hnew.2
+      refine ⟨List.nodup_cons.mpr ⟨fun hmem => (apart k hmem).1 rfl, distinct⟩, fun other hmem => ?_⟩
+      rcases List.mem_cons.mp hmem with rfl | hmem
+      · exact missing
+      · exact (apart other hmem).2
+
+theorem uniqueLabels_of_allNew (names : List String) (h : allNew (names.map byteName) .leaf = true) :
+    AssembleBridge.uniqueLabels names = true := by
+  apply AssembleBridge.uniqueLabels_of_nodup
+  exact (nodup_of_allNew _ _ h).1.of_map _ fun a b hab he => hab (by rw [he])
 
 end LabelTree
 

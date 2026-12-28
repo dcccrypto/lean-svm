@@ -1977,7 +1977,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- memory that grow with the square of their count.\n" ++
     "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
     "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
-    "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
+    "  _root_.LeanSVM.Compiler.ElfReplay.LabelTree.uniqueLabels_of_allNew _ (by decide +kernel)\n\n"
   let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ regText.whole ++ narrowText.whole ++
     lowerPre
   let numbered (stem : String) (needs : List String) (texts : List String) :=

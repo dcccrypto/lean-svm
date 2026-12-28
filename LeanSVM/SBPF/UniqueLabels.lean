@@ -17,6 +17,30 @@ def nameCode : List Char → Nat
   | [] => 0
   | c :: rest => c.toNat + 1 + 0x200000 * nameCode rest
 
+/-- A number for a list of bytes, different for different lists. -/
+def byteCode : List UInt8 → Nat
+  | [] => 0
+  | b :: rest => Nat.add (Nat.add b.toNat 1) (Nat.mul 257 (byteCode rest))
+
+/-- A number for a name, different for different names. It is made from the bytes: `String.toList` finds each
+    character by its position, which takes the kernel time that grows with the square of the name's length. -/
+def byteName (name : String) : Nat := byteCode name.toByteArray.data.toList
+
+private theorem byteCode_injective : ∀ a b : List UInt8, byteCode a = byteCode b → a = b
+  | [], [], _ => rfl
+  | [], c :: _, h => by simp only [byteCode, Nat.add_eq, Nat.mul_eq] at h; omega
+  | c :: _, [], h => by simp only [byteCode, Nat.add_eq, Nat.mul_eq] at h; omega
+  | c :: a, d :: b, h => by
+    simp only [byteCode, Nat.add_eq, Nat.mul_eq] at h
+    have hc := c.toNat_lt
+    have hd := d.toNat_lt
+    have h1 : c.toNat = d.toNat := by omega
+    have h2 : byteCode a = byteCode b := by omega
+    rw [UInt8.toNat_inj.mp h1, byteCode_injective a b h2]
+
+theorem byteName_injective {a b : String} (h : byteName a = byteName b) : a = b :=
+  String.toByteArray_inj.mp (ByteArray.ext (Array.toList_inj.mp (byteCode_injective _ _ h)))
+
 /-- No number of the list is in `seen` or occurs twice in the list. -/
 def allFresh : List Nat → Std.TreeSet Nat → Bool
   | [], _ => true
@@ -56,7 +80,7 @@ private theorem nodup_of_allFresh :
     · exact hx'
     · exact fun hs => hf y hy (Std.TreeSet.mem_insert.mpr (Or.inr hs))
 
-private theorem uniqueLabels_of_nodup : ∀ l : List String, l.Nodup → uniqueLabels l = true
+theorem uniqueLabels_of_nodup : ∀ l : List String, l.Nodup → uniqueLabels l = true
   | [], _ => rfl
   | x :: rest, h => by
     have ⟨hx, hn⟩ := List.nodup_cons.mp h
