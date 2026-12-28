@@ -449,6 +449,32 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     | none => pure res.elfBytes
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   IO.println s!".so SHA-256 : {sha} ({so.size} bytes)"
+  -- Measuring only: the modules beside the final one were compiled elsewhere; compile that one and check its theorem.
+  if let some d ← IO.getEnv "LSVM_CERT_FINISH" then
+    let dir : System.FilePath := d
+    let lines := ((← IO.FS.readFile (dir / "modules.tsv")).splitOn "\n").filter (· != "")
+    let modName := ((lines.getLast?.getD "").splitOn "\t").head!
+    let out ← IO.Process.output
+      { cmd := "lake", args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{modName}.olean").toString,
+          (dir / s!"{modName}.lean").toString], env := #[("LEAN_PATH", some dir.toString)] }
+    IO.println (out.stdout ++ out.stderr)
+    unless out.exitCode == 0 do
+      IO.eprintln s!"kernel-proof FAIL ({entry}): Lean rejected {modName}"
+      return 1
+    searchPathRef.modify (dir :: ·)
+    let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
+    let thm := Name.str (Name.mkSimple modName) (targetName (statesCertifiedElf res))
+    match checkStatement certEnv thm so entry, axiomsOf certEnv (Name.str (Name.mkSimple modName) "so_sha256") with
+    | .ok axs, .ok shaAxs =>
+      unless shaAxs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+        IO.eprintln s!"kernel-proof FAIL ({entry}): unexpected axioms: {shaAxs}"
+        return 1
+      IO.println s!"axioms: {axs}"
+      IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
+      return 0
+    | .error e, _ | _, .error e =>
+      IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
+      return 1
   -- Unpredictable, so that no source module can declare names in this namespace in advance.
   let nonce ← IO.getRandomBytes 8
   let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
