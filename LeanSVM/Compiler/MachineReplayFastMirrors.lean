@@ -84,59 +84,20 @@ abbrev LocTable := OptimizeProofs.NatTrie Loc
 /-- The place of a register. -/
 abbrev LocTable.lookup (t : LocTable) (v : VReg) : Option Loc := t.get v
 
-/-- `NatTrie.insert`, then `next`. The new tree is a constructor when `next` gets it, so the kernel piles up no
-    unevaluated insertions. -/
-def insertThen {α : Type} (x : Loc) : Nat → Nat → LocTable → (LocTable → α) → α
-  | 0, _, t, next => next t
-  | fuel + 1, k, .leaf, next =>
-    if k == 0 then next (.node (some x) .leaf .leaf)
-    else if k % 2 == 0 then insertThen x fuel (k / 2) .leaf (fun e => next (.node none e .leaf))
-    else insertThen x fuel (k / 2) .leaf (fun o => next (.node none .leaf o))
-  | fuel + 1, k, .node h e o, next =>
-    if k == 0 then next (.node (some x) e o)
-    else if k % 2 == 0 then insertThen x fuel (k / 2) e (fun e => next (.node h e o))
-    else insertThen x fuel (k / 2) o (fun o => next (.node h e o))
-
-private theorem insertThen_eq {α : Type} (x : Loc) (fuel k : Nat) (t : LocTable) (next : LocTable → α) :
-    insertThen x fuel k t next = next (t.insert x fuel k) := by
-  induction fuel generalizing k t next with
-  | zero => rfl
-  | succ n ih =>
-    cases t
-    all_goals
-      simp only [insertThen, OptimizeProofs.NatTrie.insert]
-      split
-      · rfl
-      · split
-        all_goals rw [ih]
-
-/-- The table with the entries of `ls` added in order: the last entry of a register stays. -/
-def LocTable.add : List (VReg × Loc) → LocTable → LocTable
-  | [], t => t
-  | p :: ps, t => insertThen p.2 (p.1 + 1) p.1 t (LocTable.add ps)
-
-/-- The table of an association list. -/
-def LocTable.ofList (ls : List (VReg × Loc)) : LocTable := LocTable.add ls .leaf
-
-private theorem lookup_add (ls : List (VReg × Loc)) (t : LocTable) (v : VReg) :
-    (LocTable.add ls t).lookup v = (ls.reverse.lookup v).or (t.lookup v) := by
-  induction ls generalizing t with
-  | nil => rfl
-  | cons p ps ih =>
-    rw [LocTable.add, insertThen_eq, ih, List.reverse_cons, lookup_append, Option.or_assoc]
-    congr 1
-    show OptimizeProofs.NatTrie.get _ v = _
-    rw [get_insert _ _ _ _ _ (Nat.lt_succ_self _)]
-    by_cases h : v = p.1
-    · subst h
-      simp [List.lookup]
-    · have hb : (v == p.1) = false := beq_false_of_ne h
-      simp [List.lookup, h, hb]
+/-- The table of an association list. The last entry of a register stays, as in `buildLocMap`. -/
+def LocTable.ofList (ls : List (VReg × Loc)) : LocTable :=
+  OptimizeProofs.NatTrie.ofList (·.1) (·.2) ls.reverse
 
 theorem LocTable.lookup_ofList (ls : List (VReg × Loc)) (v : VReg) :
     (LocTable.ofList ls).lookup v = ls.reverse.lookup v := by
-  rw [LocTable.ofList, lookup_add]
-  exact Option.or_none
+  rw [LocTable.lookup, LocTable.ofList, OptimizeProofs.NatTrie.get_ofList]
+  generalize ls.reverse = l
+  induction l with
+  | nil => rfl
+  | cons p ps ih =>
+    rw [List.find?_cons, List.lookup_cons, ← ih, BEq.comm]
+    cases v == p.1
+    all_goals rfl
 
 /-- Exact lookup equation for `buildLocMap`. -/
 theorem buildLocMap_get? (ls : List (VReg × Loc)) (v : VReg) :
@@ -150,27 +111,13 @@ def findBlockL (blocks : List Block) (bid : BlockId) : Option Block := (blockTab
 
 theorem findBlockL_eq : findBlockL = findBlock? := funext fun blocks => funext (blockTable_get blocks)
 
-/-- The live registers of a certificate by the number of the block. -/
-def liveTable (cert : List (BlockId × List VReg)) : OptimizeProofs.NatTrie (List VReg) :=
-  cert.foldr (fun p t => t.insert p.2 (p.1 + 1) p.1) .leaf
-
-/-- `lookupLive`, from the table. -/
+/-- `lookupLive`, from the live registers by the numbers of their blocks. -/
 def lookupLiveL (cert : List (BlockId × List VReg)) (bid : BlockId) : List VReg :=
-  ((liveTable cert).get bid).getD []
+  ((OptimizeProofs.NatTrie.ofList (·.1) (·.2) cert).get bid).getD []
 
 theorem lookupLiveL_eq : lookupLiveL = lookupLive := by
   funext cert bid
-  have h : (liveTable cert).get bid = (cert.find? fun p => p.1 == bid).map (·.2) := by
-    induction cert with
-    | nil => rfl
-    | cons p ps ih =>
-      unfold liveTable at *
-      rw [List.foldr_cons, get_insert _ _ _ _ _ (Nat.lt_succ_self _), List.find?_cons]
-      by_cases h : bid = p.1
-      · simp [h]
-      · simp [h, beq_false_of_ne (Ne.symm h), ih]
-  unfold lookupLiveL lookupLive
-  rw [h]
+  rw [lookupLiveL, OptimizeProofs.NatTrie.get_ofList, lookupLive]
   cases cert.find? fun p => p.1 == bid
   all_goals rfl
 
