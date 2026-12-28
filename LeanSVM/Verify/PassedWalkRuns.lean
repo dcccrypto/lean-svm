@@ -319,10 +319,10 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
       (do
         (w.step.accWords v).emit (AccountView.dataPtr (b.slotPtr j)) (pure ())
         (w.step.recWords v).emit (b.dataPtr h + UInt64.ofNat (w.recAt k)) (pure ())
-        if w.step.clear v then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3)
+        if w.step.clear v then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) (w.table.size >>> 3)
         saveState run (w.step.next v)) s = .ok () post ∧ post.cpiCalls = s.cpiCalls := by
     have rest : ∀ u : SvmState, ∃ post,
-        (if w.step.clear v = true then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3) >>=
+        (if w.step.clear v = true then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) (w.table.size >>> 3) >>=
           fun _ => saveState run (w.step.next v) else saveState run (w.step.next v)) u = .ok () post ∧
         post.cpiCalls = u.cpiCalls := by
       intro u
