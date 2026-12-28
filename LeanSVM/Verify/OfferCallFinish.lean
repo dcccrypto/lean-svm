@@ -56,7 +56,7 @@ theorem sumAll_table {n : Nat} {t : Table n} {s : SvmState} {head : Ptr} {T : By
       · rw [List.mapM_cons, one] at h
         cases h
       · rw [split, sumAll]
-        cases run : sumWords (head + t.first + UInt64.ofNat off) t.size t.count 0 0 s with
+        cases run : sumWords (head + t.first + UInt64.ofNat off) t.size t.count 0 s with
         | err code s' => exact ⟨code, s', by simp only [Bind.bind, SolanaM.bind, run]⟩
         | ok v s' =>
           obtain ⟨-, total⟩ := sumWords_run (fun j => (byteArrayReadU64 T (recAt t j + off)).toNat) read run

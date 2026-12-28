@@ -39,90 +39,6 @@ private theorem ite_except_err_iff {p : Prop} [Decidable p] {α : Type} {a : α}
   · simp [hp]
   · simp [hp, eq_comm]
 
-private theorem mulDiv64Ceil_pure (a b d : UInt64) :
-    ∃ r : Except UInt64 UInt64,
-      (∀ e, r = .error e → e = Err.arithmeticOverflow) ∧
-      ∀ s, Math.mulDiv64Ceil a b d s = result s r := by
-  have hOkErr (q : UInt64) : ∀ e, Except.ok (ε := UInt64) q = .error e → e = Err.arithmeticOverflow := by
-    intro _ h
-    cases h
-  have hErrEq : ∀ e, Except.error (α := UInt64) Err.arithmeticOverflow = .error e → e = Err.arithmeticOverflow :=
-    fun _ h => (Except.error.inj h).symm
-  have hAdd (q : UInt64) :
-      ∃ r : Except UInt64 UInt64,
-        (∀ e, r = .error e → e = Err.arithmeticOverflow) ∧
-        ∀ s, checkedAdd64 q 1 s = result s r := by
-    by_cases h : decide (q + 1 ≥ q) = true
-    · exact ⟨.ok (q + 1), hOkErr _, fun _ => by
-        simp [checkedAdd64, SolanaM.require, h, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, result]⟩
-    · exact ⟨.error Err.arithmeticOverflow, hErrEq, fun _ => by
-        simp [checkedAdd64, SolanaM.require, h, Bind.bind, SolanaM.bind, SolanaM.fail, result]⟩
-  by_cases hd : (d != 0) = true
-  · by_cases hz : (a == 0 || b == 0) = true
-    · exact ⟨.ok 0, hOkErr 0, fun _ => by
-        simp [Math.mulDiv64Ceil, SolanaM.require, hd, hz, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, result]⟩
-    · by_cases hmd : d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64
-      · let q : UInt64 := UInt64.ofNat (a.toNat * b.toNat / d.toNat)
-        have hstep (s : SvmState) :
-            Math.mulDiv64Ceil a b d s =
-              (if (a ||| b) ≤ 0xFFFFFFFF then
-                  if (a * b) % d == 0 then Pure.pure q else checkedAdd64 q 1
-                else
-                  if q * d == a * b then Pure.pure q else checkedAdd64 q 1) s := by
-          simp [Math.mulDiv64Ceil, SolanaM.require, hd, hz, Bind.bind, SolanaM.bind,
-            Pure.pure, SolanaM.pure, Math.mulDiv64_eval, hmd, q]
-        by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
-        · by_cases hr : ((a * b) % d == 0) = true
-          · exact ⟨.ok q, hOkErr q, fun s => by simp [hstep s, hsm, hr, Pure.pure, SolanaM.pure, result]⟩
-          · obtain ⟨r, herr, hrun⟩ := hAdd q
-            exact ⟨r, herr, fun s => by simp [hstep s, hsm, hr, hrun s]⟩
-        · by_cases hr : (q * d == a * b) = true
-          · exact ⟨.ok q, hOkErr q, fun s => by simp [hstep s, hsm, hr, Pure.pure, SolanaM.pure, result]⟩
-          · obtain ⟨r, herr, hrun⟩ := hAdd q
-            exact ⟨r, herr, fun s => by simp [hstep s, hsm, hr, hrun s]⟩
-      · exact ⟨.error Err.arithmeticOverflow, hErrEq, fun s => by
-          simp [Math.mulDiv64Ceil, SolanaM.require, hd, hz, Bind.bind, SolanaM.bind,
-            SolanaM.pure, Math.mulDiv64_eval, hmd, result]⟩
-  · exact ⟨.error Err.arithmeticOverflow, hErrEq, fun _ => by
-      simp [Math.mulDiv64Ceil, SolanaM.require, hd, Bind.bind, SolanaM.bind, SolanaM.fail, result]⟩
-
-/-- Exact state-preserving evaluation of `Math.mulDiv64Ceil` for every `SvmState` (zero stack
-    allocation, covering both success and error paths). -/
-theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
-    Math.mulDiv64Ceil a b d s =
-      if d ≠ 0 ∧ (a.toNat * b.toNat + d.toNat - 1) / d.toNat < 2 ^ 64 then
-        .ok (UInt64.ofNat ((a.toNat * b.toNat + d.toNat - 1) / d.toNat)) s
-      else
-        .err Err.arithmeticOverflow s := by
-  let s8 : SvmState := { s with stackSp := 8 }
-  have hsp : 8 ≤ s8.stackSp.toNat := Nat.le_refl 8
-  obtain ⟨r, herr, hrun⟩ := mulDiv64Ceil_pure a b d
-  rw [hrun s]
-  split
-  · rename_i hcond
-    obtain ⟨q, s', hok, hqNat, _, _⟩ := Math.mulDiv64Ceil_succeeds a b d s8 hcond.1 hcond.2 hsp
-    rw [hrun s8] at hok
-    cases r with
-    | error e => cases hok
-    | ok q' =>
-      cases hok
-      dsimp only [result]
-      congr 1
-      apply UInt64.toNat_inj.mp
-      rw [hqNat, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hcond.2]
-  · rename_i hcond
-    cases hr : r with
-    | ok q =>
-      have hm : Math.mulDiv64Ceil a b d s8 = .ok q s8 := by
-        rw [hrun s8, hr]
-        rfl
-      have ⟨hdPos, hqNat, _, _⟩ := Math.mulDiv64Ceil_ok_spec a b d q s8 s8 hsp hm
-      exact False.elim (hcond ⟨(u64_ne_zero_iff_pos d).mpr hdPos, hqNat ▸ q.toNat_lt⟩)
-    | error e =>
-      have he : e = Err.arithmeticOverflow := herr e hr
-      subst he
-      rfl
-
 /-! ### 1. Checked Arithmetic `Query.Scalar` Combinators -/
 
 /-- Checked `UInt64` addition backed directly by `TypedMath.checkedAdd64Err`. -/
@@ -206,7 +122,7 @@ theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
       .ok (UInt64.ofNat ((a.toNat * b.toNat + d.toNat - 1) / d.toNat))
     else
       .error Err.arithmeticOverflow, fun _ => by
-      rw [mulDiv64Ceil_eval]
+      rw [Math.mulDiv64Ceil_eval]
       split
       all_goals rfl⟩
 

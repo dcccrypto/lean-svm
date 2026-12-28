@@ -390,12 +390,9 @@ theorem mulDiv64 (a b denom : UInt64) : SwapCpiFree (Math.mulDiv64 a b denom) :=
   · rw [ite_eq_right h, ite_eq_right h]
 
 theorem mulDiv64Ceil (a b denom : UInt64) : SwapCpiFree (Math.mulDiv64Ceil a b denom) := by
-  unfold Math.mulDiv64Ceil
-  refine bind (require _ _) fun _ =>
-    cond _ (fun _ => pure _) fun _ =>
-    bind (mulDiv64 a b denom) fun q =>
-    ite _ (fun _ => cond _ (fun _ => pure q) (fun _ => checkedAdd64 q 1))
-      (fun _ => cond _ (fun _ => pure q) (fun _ => checkedAdd64 q 1))
+  intro hCpi linked s
+  rw [Math.mulDiv64Ceil_eval, Math.mulDiv64Ceil_eval]
+  split <;> rfl
 
 theorem pubkeyEq (p1 p2 : Ptr) : SwapCpiFree (LeanSVM.pubkeyEq p1 p2) := by
   unfold LeanSVM.pubkeyEq

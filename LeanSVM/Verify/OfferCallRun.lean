@@ -18,7 +18,7 @@ body that writes a passed account checks `requireNonDup` on it first.
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.PassedWalk (View Table up layout countUsed findId sumAll zeroWords checkPassed checkRefs saveKeys)
+open LeanSVM.Verify.PassedWalk (View Table up countUsed findId sumAll zeroWords checkPassed checkRefs saveKeys)
 
 /-- Nothing, kept in no words. -/
 @[inline] instance : InMemory Unit where
@@ -42,7 +42,7 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 /-- The position record with this id that holds the key, or `count`. -/
 @[inline] def findAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (t : Table n) (first id : UInt64)
     (acc : AccountView) : SolanaM UInt64 := do
-  let j ← findId first t.count (layout t.size t.used t.id) id 0
+  let j ← findId t first id
   if j < t.count then
     SolanaM.require (← pubkeyEq (first + j * t.size + t.key) (AccountView.keyPtr acc)) h.reads.err
   return j
@@ -192,7 +192,7 @@ the step: it writes the market, both records and the new state at `run + 192`. I
     (u.words v).emit r (pure ())
     let gone := u.empty v
     InMemory.store (run + 192) (u.next v)
-    if gone then zeroWords r 0 (t.size >>> 3)
+    if gone then zeroWords r (t.size >>> 3)
 
 @[inline, dsl_unroll] def topBody (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
@@ -252,7 +252,7 @@ and all that follows are the same. -/
     let firstT := taker + h.reads.taker.first
     let firstM := maker + h.reads.maker.first
     let run ← stackAlloc (UInt64.ofNat (stackSize h + room))
-    zeroWords run 0 (UInt64.ofNat (stackSize h / 8))
+    zeroWords run (UInt64.ofNat (stackSize h / 8))
     storeU64 run 0 cur.pid
     storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))
     storeU64 run 16 k
@@ -262,12 +262,10 @@ and all that follows are the same. -/
     InMemory.store (run + 192) (h.asks.start a slot)
     ask cur.rest.start firstT firstM run 0
     if h.reads.takerAll then
-      let used ← countUsed firstT h.reads.taker.count
-        (layout h.reads.taker.size h.reads.taker.used h.reads.taker.id) 0 0
+      let used ← countUsed (firstT + h.reads.taker.used) h.reads.taker.size h.reads.taker.count 0
       SolanaM.require (used == (← loadU64 run 48)) h.reads.err
     if h.reads.makerAll then
-      let used ← countUsed firstM h.reads.maker.count
-        (layout h.reads.maker.size h.reads.maker.used h.reads.maker.id) 0 0
+      let used ← countUsed (firstM + h.reads.maker.used) h.reads.maker.size h.reads.maker.count 0
       SolanaM.require (used == (← loadU64 run 56)) h.reads.err
     reply a cur slot run
     storeU64 run 32 0
