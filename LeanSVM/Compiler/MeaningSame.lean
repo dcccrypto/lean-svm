@@ -2657,7 +2657,14 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
         | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
-  out.mkEqTrans (← byCommon kept out.expr)
+  out ← out.mkEqTrans (← byCommon kept out.expr)
+  -- A number put for a word can decide a test, such as `0 ≤ x`. Another jump can have decided it before.
+  let decided ← (← openConditions out.expr).filterMapM fun c => do
+    unless c.isAppOfArity ``LE.le 4 && (c.getArg! 2).isAppOf ``OfNat.ofNat do return none
+    let r ← normal c
+    if r.expr.isTrue then return some (⟨c, true, ← r.getProof⟩ : Fact) else return none
+  if decided.isEmpty then return out
+  out.mkEqTrans (← takeBranches decided out.expr)
 
 /-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
 def withoutZeros (e : Expr) : MetaM Simp.Result := do

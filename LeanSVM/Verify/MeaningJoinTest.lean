@@ -508,4 +508,38 @@ theorem linkOnce : flagPaths = fun a b p => (do
 
 run_meta oneStatement ``linkOnce ``keepFlag
 
+/-- One path of the source tests `a ≤ b` behind a load, where it knows `a` to be 0. The test is then `0 ≤ b`, and with
+that decided the two paths differ only in where they store. -/
+def storeAgain (e f g y : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  let s ← loadU64 p 32
+  if (if e = 0 then 0 else f) ≤ (if e = 0 then 0 else g) then storeU64 p 8 s else storeU64 p 40 s
+
+def againPaths (c d a e f g : UInt64) (p : Ptr) : SolanaM Unit :=
+  if c ≤ d then
+    if a = 0 then loadU64 p 16 >>= fun y => storeAgain e f g y p else SolanaM.fail 1
+  else loadU64 p 24 >>= fun y => storeAgain e f g y p
+
+def againStart (a e f g : UInt64) (p : Ptr) : SolanaM Unit :=
+  againPaths (if e = 0 then 0 else f) (if e = 0 then 0 else g) a e f g p
+
+def againSource (a b e f g : UInt64) (p : Ptr) : SolanaM Unit := do
+  if (if e = 0 then 0 else f) ≤ (if e = 0 then 0 else g) then
+    if a = 0 then pure () else SolanaM.fail 1
+    let y ← loadU64 p 16
+    storeU64 p 0 y
+    let s ← loadU64 p 32
+    if a ≤ b then storeU64 p 8 s else SolanaM.fail 1
+  else
+    let y ← loadU64 p 24
+    storeU64 p 0 y
+    let s ← loadU64 p 32
+    storeU64 p 40 s
+
+theorem againOnce : (fun a (_ : UInt64) => againStart a) = againSource := by
+  funext a b e f g p
+  svm_same [againStart, againPaths, storeAgain] [] []
+
+run_meta oneStatement ``againOnce ``storeAgain
+
 end LeanSVM.Verify.MeaningJoinTest
