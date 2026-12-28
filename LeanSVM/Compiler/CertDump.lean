@@ -317,7 +317,7 @@ private def maskPieceFacts : Nat := 20000
 
 /-- The block ranges of a step, or `none` when one theorem is enough for it. -/
 private def maskRanges (f : Func) (c : OptimizeProofs.ForwardMaskCert) : Option (List (Nat × Nat)) := Id.run do
-  let sizes := f.blocks.toList.map fun b => ((c.blocks.get b.id).map (·.ids.length)).getD 0
+  let sizes := f.blocks.toList.map fun b => ((c.blocks.get b.id).map fun e => e.used.length + (e.edges.map List.length).sum).getD 0
   if sizes.sum ≤ maskPieceFacts then return none
   let mut ranges : Array (Nat × Nat) := #[]
   let mut first := 0
