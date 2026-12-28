@@ -13,7 +13,7 @@ words written into one record change that record only.
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Verify.DslLifecycle
-open LeanSVM.Verify.PassedWalk (Table Window findId layout)
+open LeanSVM.Verify.PassedWalk (Table Window findId)
 open LeanSVM.Verify.OfferCall.OfferCall (recAt record inUse put)
 open LeanSVM.Verify.TypedRecord (store store_size read8_in read8_out read64_out)
 
@@ -233,7 +233,7 @@ theorem findAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z :
       | .ok (some j) => .ok (UInt64.ofNat j) s
       | .ok none => .ok t.count s
       | .error e => .err e s := by
-  have found := PassedWalk.findId_table t w holds z.size z.used z.id id
+  have found := PassedWalk.findId_table t w holds z.used z.id id
   unfold findAt OfferCall.find inUse recAt
   rw [CheckedDispatch.bind_ok found]
   cases search : (List.range t.count.toNat).find? (fun j =>
