@@ -48,6 +48,61 @@ theorem get_build (depth : Nat) (xs : List α) (i : Nat) : (build depth xs).get 
         exact this
       rw [Bool.cond_false, List.getElem?_drop, Nat.add_sub_cancel' hi]
 
+/-- The values of a tree in order, then `rest`. -/
+def Tree.flat : Tree α → List α → List α
+  | .leaf xs, rest => xs ++ rest
+  | .node _ left right, rest => left.flat (right.flat rest)
+
+/-- The number of values, by the numbers in the nodes. -/
+def Tree.size : Tree α → Nat
+  | .leaf xs => xs.length
+  | .node n _ right => n + right.size
+
+/-- Every node has the number of values of its left side. -/
+def Tree.sized : Tree α → Bool
+  | .leaf _ => true
+  | .node n left right => Nat.beq left.size n && left.sized && right.sized
+
+/-- The list of a node from the lists of its sides, for a certificate that proves them apart. -/
+theorem Tree.flat_node {n : Nat} {left right : Tree α} {rest mid all : List α}
+    (hr : right.flat rest = mid) (hl : left.flat mid = all) : (Tree.node n left right).flat rest = all := by
+  rw [Tree.flat, hr, hl]
+
+theorem Tree.flat_append (t : Tree α) (rest : List α) : t.flat rest = t.flat [] ++ rest := by
+  induction t generalizing rest with
+  | leaf xs => simp only [Tree.flat, List.append_nil]
+  | node n left right ihl ihr =>
+    simp only [Tree.flat]
+    rw [ihl, ihr, ihl (right.flat []), List.append_assoc]
+
+theorem Tree.size_eq (t : Tree α) (h : t.sized = true) : t.size = (t.flat []).length := by
+  induction t with
+  | leaf xs => simp only [Tree.size, Tree.flat, List.append_nil]
+  | node n left right ihl ihr =>
+    simp only [Tree.sized, Bool.and_eq_true] at h
+    simp only [Tree.size, Tree.flat]
+    rw [Tree.flat_append, List.length_append, ← ihl h.1.2, ← ihr h.2, Nat.eq_of_beq_eq_true h.1.1]
+
+/-- A tree with the right numbers reads what its list reads. -/
+theorem Tree.get_flat (t : Tree α) (h : t.sized = true) (i : Nat) : t.get i = (t.flat [])[i]? := by
+  induction t generalizing i with
+  | leaf xs => simp only [Tree.get, Tree.flat, List.append_nil]
+  | node n left right ihl ihr =>
+    simp only [Tree.sized, Bool.and_eq_true] at h
+    have hn : (left.flat []).length = n := (left.size_eq h.1.2).symm.trans (Nat.eq_of_beq_eq_true h.1.1)
+    simp only [Tree.get, Tree.flat]
+    rw [Tree.flat_append, ihl h.1.2, ihr h.2]
+    cases hb : Nat.blt i n with
+    | true =>
+      have hi : i < n := by simpa [Nat.blt_eq] using hb
+      rw [Bool.cond_true, List.getElem?_append_left (hn ▸ hi)]
+    | false =>
+      have hi : n ≤ i := by
+        have := hb
+        simp only [← Bool.not_eq_true, Nat.blt_eq, Nat.not_lt] at this
+        exact this
+      rw [Bool.cond_false, List.getElem?_append_right (hn ▸ hi), hn]
+
 /-- The labels of the code from position `i` on, with their positions. -/
 def labelsFrom : Nat → List Insn → List (String × Nat)
   | _, [] => []

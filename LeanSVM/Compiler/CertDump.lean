@@ -423,6 +423,43 @@ private def renderWholeInsns (insns : Array SBPF.Insn) : String :=
   "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn := _root_.List.toArray " ++
     (if count == 0 then "[]" else "wholeInsnsFrom_0") ++ "\n\n"
 
+/-- `insns` as a tree, halved `depth` times. -/
+private def renderCodeTree : Nat → List SBPF.Insn → String
+  | 0, xs => "(.leaf [" ++ ", ".intercalate (xs.map fun i => fmtCompact 4 (reprStr i)) ++ "])"
+  | depth + 1, xs =>
+    let n := xs.length / 2
+    s!"(.node {n}\n  {renderCodeTree depth (xs.take n)}\n  {renderCodeTree depth (xs.drop n)})"
+
+/-- `wholeTree` over the pieces from `first` on, `count` of them, and the proof that its list is
+    `wholeInsnsFrom_first`. `fuel` is at least the depth. -/
+private def joinCodeTree : Nat → Nat → Nat → String × String
+  | fuel + 1, first, count =>
+    if count ≤ 1 then (s!"wholeTree_{first}", s!"wholeTree_{first}_flat")
+    else
+      let left := count / 2
+      let (l, hl) := joinCodeTree fuel first left
+      let (r, hr) := joinCodeTree fuel (first + left) (count - left)
+      (s!"(.node {left * insnPiece} {l} {r})",
+        s!"(_root_.LeanSVM.Compiler.CodeTree.Tree.flat_node {hr} {hl})")
+  | 0, first, _ => (s!"wholeTree_{first}", s!"wholeTree_{first}_flat")
+
+/-- The program as a tree, in the pieces of `renderWholeInsns`, and the theorems that say so. -/
+private def renderWholeTree (insns : Array SBPF.Insn) : String × String :=
+  let all := insns.toList
+  let count := (all.length + insnPiece - 1) / insnPiece
+  let ty := "_root_.LeanSVM.Compiler.CodeTree.Tree _root_.LeanSVM.SBPF.Insn"
+  let (tree, flat) :=
+    if count == 0 then (".leaf []", "_root_.rfl") else joinCodeTree count 0 count
+  ("".intercalate ((List.range count).map fun k =>
+      s!"def wholeTree_{k} : {ty} := data_term%\n  " ++
+        renderCodeTree 5 ((all.drop (k * insnPiece)).take insnPiece) ++ "\n\n") ++
+    s!"/-- `wholeInsns` as a tree. -/\ndef wholeTree : {ty} :=\n  {tree}\n\n",
+   "".intercalate ((List.range count).map fun k =>
+      let next := if k + 1 == count then "[]" else s!"wholeInsnsFrom_{k + 1}"
+      s!"theorem wholeTree_{k}_flat : wholeTree_{k}.flat {next} = wholeInsnsFrom_{k} := by kernel_rfl\n") ++
+    "theorem wholeWritten : _root_.LeanSVM.Compiler.MachineReplayWalk.Written wholeInsns wholeTree wholeLabels :=\n" ++
+    s!"  ⟨by decide +kernel, {flat}, wholeLabels_eq⟩\n")
+
 /-- Block entries that one definition of a spill certificate holds. -/
 private def spillGroupBlocks : Nat := 16
 
@@ -1300,7 +1337,7 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     state first count acc.head! :: acc
   let states := states.reverse.toArray
   let args := s!"{spec} optProg wholeInsns {offset} {size}"
-  let tableArgs := s!"{spec} optProg wholeInsns wholeLabels {offset} {size}"
+  let tableArgs := s!"{spec} optProg wholeInsns wholeTree wholeLabels {offset} {size}"
   -- the blocks from `first` on pass from any code of the length reached before them
   let fromStmt (first : Nat) (st : MachineReplayWalk.St) :=
     s!"∀ code : _root_.Array _root_.LeanSVM.SBPF.Insn, code.size = {st.1.size} →\n" ++
@@ -1311,11 +1348,12 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
   let last := pieces.length
   let join :=
+    s!"theorem {name}Length : ({w}codeAt wholeInsns {offset} {size}).size = {size} := by decide +kernel\n" ++
     s!"theorem {name}From_{last} : {fromStmt ob.length states[last]!} :=\n" ++
     s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
       s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
-      s!"  {w}blocksFrom_piece3 wholeLabels_eq ({w}labelsFound_of_unique _ asmLabels)\n" ++
+      s!"  {w}blocksFrom_piece3 wholeWritten ({w}labelsFound_of_unique _ asmLabels) {name}Length\n" ++
       s!"    {name}Piece_{k} {name}From_{k + 1}\n") ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
     s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
@@ -1531,7 +1569,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     let gen := "_root_.LeanSVM.Compiler.generateFuncCodeWithAlloc"
     s!"theorem {name} :\n    ({gen} {replay}.fc.func {replay}.fc.alloc).size = {size} :=\n" ++
     s!"  _root_.LeanSVM.Compiler.MachineReplayWalk.size_of_checkFrameCode {spec} wholeInsns {offset} {size}\n" ++
-    s!"    {check}Code (by decide +kernel)\n\n"
+    s!"    {check}Code {check}Length\n\n"
   let chainThm (i : Nat) : String :=
     let rest := List.range' i (helperSpecs.length - i)
     let replays := ", ".intercalate (rest.map (s!"machHelper_{·}"))
@@ -1688,6 +1726,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
     optFnText
+  let wholeTree := renderWholeTree res.insns
   -- The rest of the data, which names the programs and the nodes.
   let ownDefs :=
     lowerText.mono ++ "\n\n" ++ lowerText.cert ++ "\n\n" ++
@@ -1702,7 +1741,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "/-- The labels by their index in `wholeInsns`. -/\n" ++
     "def wholeLabels : _root_.LeanSVM.Compiler.ElfReplay.LabelTree :=\n  data_term% " ++
     wrapLines 4 116 (renderLabelTree (ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 res.insns.toList))) ++
-    "\n\n" ++
+    "\n\n" ++ wholeTree.1 ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
   let spillData := renderSpillCert "spillCert" spillCert
@@ -2000,7 +2039,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     lowerPre
   let tableUnit :=
     "theorem wholeLabels_eq : _root_.LeanSVM.Compiler.ElfReplay.LabelTree.ofLabels\n" ++
-    "    (_root_.LeanSVM.Compiler.CodeTree.labelsFrom 0 wholeInsns.toList) = wholeLabels := by kernel_rfl\n"
+    "    (_root_.LeanSVM.Compiler.CodeTree.labelsFrom 0 wholeInsns.toList) = wholeLabels := by kernel_rfl\n" ++
+    wholeTree.2
   let numbered (stem : String) (needs : List String) (texts : List String) :=
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
   let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)

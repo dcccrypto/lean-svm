@@ -474,17 +474,6 @@ theorem View.fast_eq (code : Array Insn) : View.fast code = View.ofArray code :=
     exact (ElfReplay.LabelTree.lookup_ofLabels _ name).trans (CodeTree.findIn_labelsOf code name)
   simp only [View.fast, View.ofArray, hget, hfind]
 
-/-- `View.fast` with the label table written out: a certificate evaluates the table of the program once. -/
-def View.withTable (code : Array Insn) (table : ElfReplay.LabelTree) : View :=
-  let tree := CodeTree.build 10 code.toList
-  ⟨fun i => tree.get i, table.lookup, code.size⟩
-
-theorem View.withTable_eq {code : Array Insn} {table : ElfReplay.LabelTree}
-    (h : ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 code.toList) = table) :
-    View.withTable code table = View.fast code := by
-  subst h
-  rfl
-
 /-- The checks of one block, given its compare counter and terminator position. -/
 def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : LocTable)
@@ -1015,25 +1004,134 @@ theorem blocksFrom_piece2 {s : FuncCertSpec} {prog : Program} {whole : Array Ins
   obtain ⟨code', hsize, hpiece⟩ := pieceOk_of_pieceOk2 found h pre hpre
   exact blocksFrom_piece hpiece (hrest code' hsize)
 
-/-- `pieceOk2` with the label table of the program written out. -/
-def pieceOk3 (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (table : ElfReplay.LabelTree)
-    (offset size first count : Nat) (st st' : Nat × Nat) : Bool :=
+/-! ### The whole program written out as a tree
+
+A certificate has the code of the program as a tree and its labels as a table, each proved once. A piece reads
+its function's code from them too: the kernel then builds neither for each piece. -/
+
+/-- The program, from its tree and its label table. -/
+def View.ofTree (whole : Array Insn) (tree : CodeTree.Tree Insn) (table : ElfReplay.LabelTree) : View :=
+  ⟨fun i => tree.get i, table.lookup, whole.size⟩
+
+/-- The `size` instructions from `offset` on, from the tree and the label table of the whole program. -/
+def View.part (tree : CodeTree.Tree Insn) (table : ElfReplay.LabelTree) (offset size : Nat) : View :=
+  ⟨fun i => bif Nat.blt i size then tree.get (offset + i) else none,
+   fun name =>
+    match table.lookup name with
+    | some pc => bif Nat.ble offset pc && Nat.blt pc (offset + size) then some (pc - offset) else none
+    | none => none,
+   size⟩
+
+/-- What a certificate proves of the tree and the table. -/
+structure Written (whole : Array Insn) (tree : CodeTree.Tree Insn) (table : ElfReplay.LabelTree) : Prop where
+  sized : tree.sized = true
+  code : tree.flat [] = whole.toList
+  labels : ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 whole.toList) = table
+
+theorem Written.get {whole : Array Insn} {tree : CodeTree.Tree Insn} {table : ElfReplay.LabelTree}
+    (w : Written whole tree table) (i : Nat) : tree.get i = whole[i]? := by
+  rw [tree.get_flat w.sized, w.code, Array.getElem?_toList]
+
+theorem Written.lookup {whole : Array Insn} {tree : CodeTree.Tree Insn} {table : ElfReplay.LabelTree}
+    (w : Written whole tree table) (name : String) : table.lookup name = findLabelIdx whole name := by
+  rw [← w.labels]
+  exact (ElfReplay.LabelTree.lookup_ofLabels _ name).trans (CodeTree.findIn_labelsOf whole name)
+
+theorem View.ofTree_eq {whole : Array Insn} {tree : CodeTree.Tree Insn} {table : ElfReplay.LabelTree}
+    (w : Written whole tree table) : View.ofTree whole tree table = View.fast whole := by
+  rw [View.fast_eq]
+  simp only [View.ofTree, View.ofArray, funext w.get, funext w.lookup]
+
+private theorem findLabelList_of_mem {name : String} {code : List Insn} (h : Insn.label name ∈ code) :
+    findLabelList name code ≠ none := by
+  induction code with
+  | nil => exact (nomatch h)
+  | cons insn rest ih =>
+    rcases List.mem_cons.mp h with rfl | h
+    · simp [findLabelList]
+    · have := ih h
+      cases insn
+      case label other =>
+        simp only [findLabelList]
+        split
+        · exact Option.some_ne_none _
+        · simpa using this
+      all_goals simpa [findLabelList] using this
+
+private theorem codeAt_get (whole : Array Insn) (offset size i : Nat) :
+    (codeAt whole offset size)[i]? = if i < size then whole[offset + i]? else none := by
+  unfold codeAt
+  rw [List.getElem?_toArray, List.getElem?_take, List.getElem?_drop, Array.getElem?_toList]
+
+theorem View.part_eq {whole : Array Insn} {tree : CodeTree.Tree Insn} {table : ElfReplay.LabelTree}
+    (w : Written whole tree table) (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
+    {offset size : Nat} (hs : (codeAt whole offset size).size = size) :
+    View.part tree table offset size = View.fast (codeAt whole offset size) := by
+  have hget : (fun i => bif Nat.blt i size then tree.get (offset + i) else none)
+      = fun i => (codeAt whole offset size)[i]? := by
+    funext i
+    rw [codeAt_get, w.get]
+    by_cases hi : i < size
+    · rw [ite_eq_left hi, (Nat.blt_eq).mpr hi, Bool.cond_true]
+    · rw [ite_eq_right hi, Bool.eq_false_iff.mpr (fun h => hi ((Nat.blt_eq).mp h)), Bool.cond_false]
+  have hfind : (fun name => match table.lookup name with
+      | some pc => bif Nat.ble offset pc && Nat.blt pc (offset + size) then some (pc - offset) else none
+      | none => none) = findLabelIdx (codeAt whole offset size) := by
+    funext name
+    rw [w.lookup]
+    cases hc : findLabelIdx (codeAt whole offset size) name with
+    | some i =>
+      have hat := findLabelList_fetch _ _ _ hc
+      rw [Array.getElem?_toList, codeAt_get] at hat
+      by_cases hi : i < size
+      · rw [ite_eq_left hi] at hat
+        rw [found _ _ hat]
+        have h1 : Nat.ble offset (offset + i) = true := Nat.ble_eq.mpr (Nat.le_add_right ..)
+        have h2 : Nat.blt (offset + i) (offset + size) = true := (Nat.blt_eq).mpr (by omega)
+        simp only [h1, h2, Bool.and_self, Bool.cond_true, Nat.add_sub_cancel_left]
+      · rw [ite_eq_right hi] at hat
+        exact (nomatch hat)
+    | none =>
+      cases hw : findLabelIdx whole name with
+      | none => rfl
+      | some pc =>
+        have hat := findLabelList_fetch _ _ _ hw
+        rw [Array.getElem?_toList] at hat
+        cases hin : Nat.ble offset pc && Nat.blt pc (offset + size) with
+        | false => rfl
+        | true =>
+          have hin := Bool.and_eq_true_iff.mp hin
+          have h1 := Nat.ble_eq.mp hin.1
+          have h2 := (Nat.blt_eq).mp hin.2
+          have hcode : (codeAt whole offset size).toList[pc - offset]? = some (.label name) := by
+            rw [Array.getElem?_toList, codeAt_get, ite_eq_left (by omega), Nat.add_sub_cancel' h1]
+            exact hat
+          exact absurd hc (findLabelList_of_mem (List.mem_of_getElem? hcode))
+  rw [View.fast_eq]
+  simp only [View.part, View.ofArray, hs]
+  rw [hget, hfind]
+
+/-- `pieceOk2` with the program's code and labels written out. -/
+def pieceOk3 (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (tree : CodeTree.Tree Insn)
+    (table : ElfReplay.LabelTree) (offset size first count : Nat) (st st' : Nat × Nat) : Bool :=
   let blocks := (s.orderedBlocks.toList.drop first).take count
   let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
-  walk2 prog (.withTable whole table) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
+  walk2 prog (.ofTree whole tree table) (.part tree table offset size) s.func s.orderedBlocks
     s.totalStackBytes s.inCert s.outCert s.locTable true true offset after st' blocks st
 
-theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Insn} {table : ElfReplay.LabelTree}
+theorem blocksFrom_piece3 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
+    {tree : CodeTree.Tree Insn} {table : ElfReplay.LabelTree}
     {offset size first count : Nat} {st st' : Nat × Nat}
-    (htable : ElfReplay.LabelTree.ofLabels (CodeTree.labelsFrom 0 whole.toList) = table)
+    (w : Written whole tree table)
     (found : LabelsFound (findLabelIdx whole) (fun i => whole[i]?))
-    (h : pieceOk3 s prog whole table offset size first count st st' = true)
+    (hs : (codeAt whole offset size).size = size)
+    (h : pieceOk3 s prog whole tree table offset size first count st st' = true)
     (hrest : ∀ code : Array Insn, code.size = st'.1 →
       blocksFrom s prog whole offset size (first + count) (code, st'.2) = true)
     (pre : Array Insn) (hpre : pre.size = st.1) :
     blocksFrom s prog whole offset size first (pre, st.2) = true := by
   unfold pieceOk3 at h
-  rw [View.withTable_eq htable] at h
+  rw [View.ofTree_eq w, View.part_eq w found hs] at h
   exact blocksFrom_piece2 found h hrest pre hpre
 
 theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
