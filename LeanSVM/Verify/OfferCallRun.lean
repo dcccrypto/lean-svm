@@ -98,8 +98,8 @@ adds what its calculation gives to the state. -/
     storeU64 dst a (← checkedAdd64 (← loadU64 dst a) (← loadU64 src b))
     addWords dst src rest
 
-/-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
-@[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
+/-- `x` if `j < count`, else `y`. -/
+@[inline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
 /-- First pass over one market: check it and find its records. `work room run leg data taker maker at` looks at it: it
 writes the new state to `run + 192` and, for a traded market, the offer to `at`. `leg` is the market's leg in the
