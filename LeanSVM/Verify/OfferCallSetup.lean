@@ -11,7 +11,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall.Rep
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.DslLifecycle
-open LeanSVM.Verify.PassedWalk (Window Table View countUsed layout zeroWords saveKeys)
+open LeanSVM.Verify.PassedWalk (Window Table View countUsed zeroWords saveKeys)
 open LeanSVM.Verify.OfferCall.OfferCall
 open ConstructiveChainAuto
 
@@ -25,12 +25,10 @@ def afterSetup (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt6
     (taker maker firstT firstM run : UInt64) : SolanaM Unit := do
   ask cur.rest.start firstT firstM run 0
   if h.reads.takerAll then
-    let used ← countUsed firstT h.reads.taker.count
-      (layout h.reads.taker.size h.reads.taker.used h.reads.taker.id) 0 0
+    let used ← countUsed (firstT + h.reads.taker.used) h.reads.taker.size h.reads.taker.count 0
     SolanaM.require (used == (← loadU64 run 48)) h.reads.err
   if h.reads.makerAll then
-    let used ← countUsed firstM h.reads.maker.count
-      (layout h.reads.maker.size h.reads.maker.used h.reads.maker.id) 0 0
+    let used ← countUsed (firstM + h.reads.maker.used) h.reads.maker.size h.reads.maker.count 0
     SolanaM.require (used == (← loadU64 run 56)) h.reads.err
   reply a cur slot run
   storeU64 run 32 0
@@ -183,7 +181,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         SolanaM.require (cur.ix.len >= UInt64.ofNat h.reads.legFirst + cur.rest.count * UInt64.ofNat ll)
           Err.invalidInstructionData
         let run ← stackAlloc (UInt64.ofNat (stackSize h + room))
-        zeroWords run 0 (UInt64.ofNat (stackSize h / 8))
+        zeroWords run (UInt64.ofNat (stackSize h / 8))
         storeU64 run 0 cur.pid
         storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))
         storeU64 run 16 cur.rest.count
@@ -276,7 +274,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     have alloc : stackAlloc (UInt64.ofNat (stackSize h + room)) w0 = .ok run { w0 with stackSp := run } := by
       refine (stackAlloc_ok_iff ..).mpr ⟨?_, rfl⟩
       rw [show w0.stackSp = STACK_MEM_HI - 40 from by rw [shape]]
-    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok (PassedWalk.zeroWords_run run _ _)]
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok (PassedWalk.zeroWords_run _ run _)]
     refine (CheckedDispatch.bind_ok (m := storeU64 run 0 cur.pid) rfl).trans ?_
     refine (CheckedDispatch.bind_ok (m := storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))) rfl).trans ?_
     refine (CheckedDispatch.bind_ok (m := storeU64 run 16 cur.rest.count) rfl).trans ?_
