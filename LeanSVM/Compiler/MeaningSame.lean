@@ -399,6 +399,17 @@ namespace Same
 /-- An application whose arguments fit up to unfolding: a step that only unfolds has no proof of its own. -/
 private def app (n : Name) (args : Array (Option Expr)) : MetaM Expr := withDefault <| mkAppOptM n args
 
+/-- The function `e` with its value at `x` rewritten by `r`. `mkFunExt` infers the type of the proof and unifies it,
+which goes over all that follows several times at every bind. The terms are at hand. -/
+def underBinder (e x : Expr) (r : Simp.Result) : MetaM Simp.Result := do
+  let e' ← mkLambdaFVars #[x] r.expr
+  let some h := r.proof? | return { expr := e' }
+  let α ← inferType x
+  let β ← inferType r.expr
+  let proof := mkApp5 (mkConst ``funext [← getLevel α, ← getLevel β]) α (← mkLambdaFVars #[x] β) e e'
+    (← mkLambdaFVars #[x] h)
+  return { expr := e', proof? := proof }
+
 structure Env where
   /-- The generated blocks. -/
   blocks : NameSet
@@ -943,7 +954,9 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       e.isAppOf ``Decidable.decide && e.getAppNumArgs ≥ 1 && !(e.getArg! 0).hasLooseBVars ||
       lefts.contains e).isSome
   let pre (e : Expr) : SimpM Simp.Step := do
-    if e.isLambda && !concerned e then return .done { expr := e }
+    if let .lam x α b info := e then
+      unless concerned e do return .done { expr := e }
+      return ← withLocalDecl x info α fun y => do return .done (← underBinder e y (← Simp.simp (b.instantiate1 y)))
     let a := e.getAppArgs
     if e.isAppOfArity ``ite 5 then
       let some (holds, h) ← known? a[1]! | return .continue
