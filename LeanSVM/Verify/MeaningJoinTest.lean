@@ -690,6 +690,60 @@ theorem numberOnce : eighthsPaths = fun k m p => (do
 -- Two statements: the first attempt of `svm_same` compares the plain form only, and with it both are proved. The second
 -- attempt, which writes by what each jump knows, would make one of them. Core's `Takeover` is what checks that rule.
 
+/-! A flag: the jumps pass 0 or 1, and the block goes on with 1 where it is not 0. The sources have the flag there, so
+the statement keeps that the flag is one of the two. -/
+
+def storeFlag (x : UInt64) (p : Ptr) : SolanaM Unit := if x = 0 then storeU64 p 0 0 else storeU64 p 0 1
+
+def flagOf (both : Prop) [Decidable both] (p : Ptr) : SolanaM Unit := if both then storeFlag 1 p else storeFlag 0 p
+
+def bothPaths (b c : UInt64) (p : Ptr) : SolanaM Unit :=
+  if b = 0 then flagOf False p else if c = 0 then flagOf False p else flagOf True p
+
+theorem flagKept : bothPaths = fun b c p => storeU64 p 0 (if b = 0 then 0 else if c = 0 then 0 else 1) := by
+  funext b c p
+  svm_same [bothPaths, flagOf, storeFlag] [] []
+
+run_meta oneStatement ``flagKept ``storeFlag
+
+/-- One jump passes on the flag of an earlier join, the other a third number. -/
+def storeKind (x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x = 0 then storeU64 p 0 0 else if x = 1 then storeU64 p 0 1 else storeU64 p 0 5
+
+def flagOrFive (a x : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 8 x
+  if a = 0 then storeKind 5 p else storeKind x p
+
+def flagOrFiveOf (both : Prop) [Decidable both] (a : UInt64) (p : Ptr) : SolanaM Unit :=
+  if both then flagOrFive a 1 p else flagOrFive a 0 p
+
+def kindPaths (a b c : UInt64) (p : Ptr) : SolanaM Unit :=
+  if b = 0 then flagOrFiveOf False a p else if c = 0 then flagOrFiveOf False a p else flagOrFiveOf True a p
+
+theorem kindKept : kindPaths = fun a b c p => (do
+    let x := if b = 0 then 0 else if c = 0 then 0 else 1
+    storeU64 p 8 x
+    storeU64 p 0 (if a = 0 then 5 else x)) := by
+  funext a b c p
+  svm_same [kindPaths, flagOrFiveOf, flagOrFive, storeKind] [] []
+
+run_meta oneStatement ``kindKept ``flagOrFive
+run_meta oneStatement ``kindKept ``storeKind
+
+/-- Where the block goes on with another number than the one that is passed, the two differ. -/
+def storeOther (x : UInt64) (p : Ptr) : SolanaM Unit := if x = 0 then storeU64 p 0 0 else storeU64 p 0 2
+
+def otherOf (both : Prop) [Decidable both] (p : Ptr) : SolanaM Unit := if both then storeOther 1 p else storeOther 0 p
+
+def otherPaths (b c : UInt64) (p : Ptr) : SolanaM Unit :=
+  if b = 0 then otherOf False p else if c = 0 then otherOf False p else otherOf True p
+
+/-- Tactic `svm_same` failed: values differ -/
+#guard_msgs (substring := true) in
+example : otherPaths = fun b c p => storeU64 p 0 (if b = 0 then 0 else if c = 0 then 0 else 1) := by
+  funext b c p
+  svm_same [otherPaths, otherOf, storeOther] [] []
+
 /-! One side goes on and the other has refused, and no input gets there. The compiled code passed the check as
 `a ≠ x → s ≤ h - x`, the source refused it with 40 for `x`: only `u ≤ v → x = 40` brings the two together. -/
 
