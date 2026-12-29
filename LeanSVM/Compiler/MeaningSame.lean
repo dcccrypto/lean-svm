@@ -343,6 +343,10 @@ theorem ite_arms {α : Type} {c : Prop} [Decidable c] {x x' y y' : α} (hx : x =
     (if c then x else y) = if c then x' else y' := by
   rw [hx, hy]
 
+/-- What holds of both branches holds of the `if`. -/
+theorem ite_one_of {α : Type} {p : α → Prop} {c : Prop} [Decidable c] {a b : α} (ha : p a) (hb : p b) :
+    p (if c then a else b) := by split <;> assumption
+
 theorem flag_known_true {α : Type} (F : (p : Prop) → [Decidable p] → α) (c : Prop) [i : Decidable c]
     (h : c = True) : F c = F True := by
   subst h
@@ -3152,6 +3156,70 @@ def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := d
 def addChecked (p : Expr) : Bool :=
   p.isAppOfArity ``LE.le 4 && p.appArg!.isAppOfArity ``HAdd.hAdd 6 && p.appArg!.appFn!.appArg! == p.appFn!.appArg!
 
+/-- So many numbers are kept of a word that the jumps pass as numbers. -/
+def mostNumbers : Nat := 4
+
+/-- The number that `e` is written as. -/
+def number? (e : Expr) : Option Nat := do
+  guard (e.isAppOfArity ``OfNat.ofNat 3)
+  (e.getArg! 1).rawNatLit?
+
+/-- The numbers of all of `sets`, each once and in order. -/
+def allNumbers (sets : Array (Array Expr)) : Array Expr :=
+  sets.flatten.toList.eraseDups.toArray.qsort fun a b => (number? a).getD 0 < (number? b).getD 0
+
+/-- `x` is one of `numbers`: `¬x = 0 → x = 1` for `0` and `1`. So `implied?` finds the last one where the others are
+excluded. -/
+def oneOf (numbers : Array Expr) (x : Expr) : MetaM Expr := do
+  numbers.pop.foldrM (init := ← mkEq x numbers.back!) fun n p => do mkArrow (mkNot (← mkEq x n)) p
+
+/-- The proof that `e` is one of `all`, from `h`, that it is one of `few` among them. Both are in order, so all of `few`
+but the last are excluded before that one is reached. -/
+def oneOfMore (e : Expr) (few : Array Expr) (h : Expr) (all : Array Expr) : MetaM Expr :=
+  let rec go (left : List Expr) (excluded : Array (Expr × Expr)) : MetaM Expr := do
+    if let n :: rest@(_ :: _) := left then
+      return ← withLocalDeclD `h (mkNot (← mkEq e n)) fun no => do
+        mkLambdaFVars #[no] (← go rest (excluded.push (n, no)))
+    let without (n : Expr) : Option Expr := (excluded.find? (·.1 == n)).map (·.2)
+    let h := mkAppN h (few.pop.filterMap without)
+    let some no := without few.back! | return h
+    mkFalseElim (← mkEq e all.back!) (.app no h)
+  go all.toList #[]
+
+/-- The numbers that a jump can pass by `e`, in order, and from more numbers in order the proof of `oneOf`: `e` itself,
+those of both branches of an `if`, those of the value that `e` is the name of, or those that an earlier join kept. -/
+partial def fewNumbers? (e : Expr) (depth := 6) : MetaM (Option (Array Expr × (Array Expr → MetaM Expr))) := do
+  if (number? e).isSome then return some (#[e], oneOfMore e #[e] (← mkEqRefl e))
+  let depth + 1 := depth | return none
+  if e.isAppOfArity ``ite 5 then
+    let some (ns, yes) ← fewNumbers? (e.getArg! 3) depth | return none
+    let some (ms, no) ← fewNumbers? (e.getArg! 4) depth | return none
+    let both := allNumbers #[ns, ms]
+    if mostNumbers < both.size then return none
+    return some (both, fun all => do
+      let p ← withLocalDeclD `x (← inferType e) fun x => do mkLambdaFVars #[x] (← oneOf all x)
+      let a := e.getAppArgs
+      return mkAppN (mkConst ``ite_one_of) #[a[0]!, p, a[1]!, a[2]!, a[3]!, a[4]!, ← yes all, ← no all])
+  unless e.isFVar do return none
+  let is? (t : Expr) : Option Expr := do
+    let (_, x, n) ← t.eq?
+    guard (x == e && (number? n).isSome)
+    return n
+  let rec kept? (t : Expr) (out : Array Expr) : Option (Array Expr) := do
+    if let .forallE _ a b _ := t then kept? b (out.push (← is? (← a.not?))) else return out.push (← is? t)
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    if let some ns := kept? t #[] then
+      if ns == allNumbers #[ns] then return some (ns, oneOfMore e ns d.toExpr)
+    let some (_, v, x) := t.eq? | continue
+    unless d.userName.eraseMacroScopes == valueName && x == e do continue
+    let some (ns, proof) ← fewNumbers? v depth | continue
+    return some (ns, fun all => do
+      let p ← withLocalDeclD `x (← inferType e) fun x => do mkLambdaFVars #[x] (← oneOf all x)
+      mkAppOptM ``Eq.subst #[none, p, v, e, d.toExpr, ← proof all])
+  return none
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -3380,6 +3448,18 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
       unless v.isAppOf ``OfNat.ofNat && vars.any (fun (es, x) => testedArgs.contains x && es[i]! == w &&
           mentions (!common ·) w) do return false
       return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
+    -- A word that the block tests is one of the few numbers that the jumps pass: `0` or `1` for a flag. Without that
+    -- the statement is about any word, and after `x ≠ 0` the source has `x` where the block goes on with `1`.
+    for (es, x) in vars do
+      unless testedArgs.contains x && (← isWord x) do continue
+      let found := (← (goals.zip es).mapM fun (g, e) => g.withContext (fewNumbers? e)).filterMap id
+      unless found.size == goals.size do continue
+      let numbers := allNumbers (found.map (·.1))
+      unless 1 < numbers.size && numbers.size ≤ mostNumbers do continue
+      let p ← oneOf numbers x
+      if assumed.any (·.1 == p) then continue
+      let proofs ← (goals.zip found).mapM fun (g, _, proof) => g.withContext do proof numbers
+      assumed := assumed.push (p, proofs, impliedName)
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
     let testedInSource := Id.run do
       let some (_, _, r) := body.eq? | return #[]
