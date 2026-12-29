@@ -2587,8 +2587,15 @@ partial def testsOf (env : Environment) (blocks : NameSet) (n : Name) (flags : A
     | _ => constant? e
   let rec go (e : Expr) (d : Nat) (out : Array Nat) :
       StateM (Std.HashMap (Name × Array (Option Bool)) (Array Nat)) (Array Nat) := do
-    let reads (c : Expr) (out : Array Nat) : Array Nat := (List.range arity).foldl (init := out) fun out i =>
-      if c.hasLooseBVar (d + arity - 1 - i) && !out.contains i then out.push i else out
+    let reads (c : Expr) (out : Array Nat) : Array Nat := Id.run do
+      if c.looseBVarRange ≤ d then return out
+      if let .bvar k := c then
+        let i := d + arity - 1 - k
+        return if out.contains i then out else out.push i
+      return (List.range arity).foldl (init := out) fun out i =>
+        if c.hasLooseBVar (d + arity - 1 - i) && !out.contains i then out.push i else out
+    -- Without a parameter in it there is nothing to find: that is so for types, instances and numbers, most of a block.
+    if e.looseBVarRange ≤ d then return out
     match e with
     | .lam _ _ b _ => go b (d + 1) out
     | .letE _ _ v b _ => go b (d + 1) (← go v d out)
