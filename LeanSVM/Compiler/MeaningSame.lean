@@ -2777,6 +2777,16 @@ partial def fewNumbers? (e : Expr) (depth := 6) : MetaM (Option (Array Expr × (
       mkAppOptM ``Eq.subst #[none, p, v, e, d.toExpr, ← proof all])
   return none
 
+/-- The proof that what is known contradicts itself, where one fact is that a condition holds and another that it does
+not. -/
+def opposite? : MetaM (Option Expr) := do
+  let facts ← conditions
+  for f in facts do
+    unless f.holds do continue
+    if let some no := facts.find? fun g => !g.holds && g.cond == f.cond then
+      return some (.app (← mkOfEqFalse no.proof) (← mkOfEqTrue f.proof))
+  return none
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -3096,6 +3106,30 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
               return (i, ← mkLambdaFVars #[h'] (← mkFalseElim (← mkEq es[i]! e) wrong))
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
           assumed := assumed.push (← mkArrow a (← mkEq x e), ordered, impliedName)
+    -- One jump passes a number where several conditions of the source hold together, and the others know only that
+    -- these do not: `a = 0 → b = 0 → x = 0` where another jump has `x` and knows that `a = 0 → ¬b = 0`.
+    let asked (c : Expr) : Bool := body.eq?.any fun (_, _, r) =>
+      (r.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+    for i in [0:goals.size] do
+      let numbers ← vars.filterM fun (es, x) =>
+        return es[i]!.isAppOf ``OfNat.ofNat && es.any (· != es[i]!) && (← isWord x)
+      if numbers.isEmpty then continue
+      let premises := known[i]!.filterMap fun (t, _, n) =>
+        if n == valueName || n == impliedName || mentions (!common ·) t || !asked (t.not?.getD t) then none else some t
+      if premises.size < 2 then continue
+      let excluded ← goals.mapIdxM fun j g => do
+        if j == i then return none
+        g.withContext do withLocalDeclsDND (premises.map (`h, ·)) fun hs => do
+          (← opposite?).mapM (mkLambdaFVars hs ·)
+      for (es, x) in numbers do
+        let e := es[i]!
+        let statement ← premises.foldrM (init := ← mkEq x e) fun a b => mkArrow a b
+        if assumed.any (·.1 == statement) then continue
+        let proofs ← (goals.zip (es.zip excluded)).mapM fun (g, e', no) => g.withContext do
+          withLocalDeclsDND (premises.map (`h, ·)) fun hs => do
+            if e' == e then return some (← mkLambdaFVars hs (← mkEqRefl e))
+            no.mapM fun no => do mkLambdaFVars hs (← mkFalseElim (← mkEq e' e) (mkAppN no hs))
+        if proofs.all (·.isSome) then assumed := assumed.push (statement, proofs.filterMap id, impliedName)
     let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs whole)
     -- A condition can stand beside the instance of another one. The kernel would refuse that only at the end.
