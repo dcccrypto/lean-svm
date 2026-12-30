@@ -221,7 +221,8 @@ private theorem writeInstruction_slot {ix pk mp nm dp dl : UInt64} {s s' : SvmSt
   unfold CPI.writeInstruction storeU64 rawStoreU64 at h; cases h; rfl
 
 /-- State-level specification and exact `MemStackOr` frame for `CPI.systemTransfer`. About the CPI handler it
-    assumes only that a System `Transfer` behaves as in `defaultCpiHandler`. -/
+    assumes only that a System `Transfer` behaves as in `defaultCpiHandler`. The source is owned by the System program
+    only if lamports leave it: Solana runs a transfer of 0 from an account of any program. -/
 theorem systemTransfer_ok_of_model
     {hCpi : VerifyCpiHandler}
     (hModel : ∀ mem inv, isSystemProgInv mem inv → memReadU32 mem inv.dataPtr = 2 →
@@ -248,7 +249,7 @@ theorem systemTransfer_ok_of_model
     s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
     MemStackOr s s' (fun x =>
       inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
-    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s fromAcc = systemProgId := by
+    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 ∧ (lamports ≠ 0 → accOwner s fromAcc = systemProgId) := by
   unfold CPI.systemTransfer at hOk
   rcases (bind_ok_iff ..).mp hOk with ⟨b, sA, hAlloc, hOk⟩
   have ⟨hB, hBHi, hsA⟩ := stackAlloc_ok' (n := 200) (by decide) hSpLo hAlloc
@@ -525,7 +526,7 @@ theorem systemTransfer_ok_of_model
         hProgSys (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp2) hInvRes
         hDisj hFLamNW hTLamNW hDefOk with
       ⟨hCS0, hCW0, hCW1, hDL, hOwn0, hBalLe, hNoOv, hFromPost, hToPost, hFr⟩
-    rw [hInvDP, hAmt] at hBalLe hNoOv hFromPost hToPost
+    rw [hInvDP, hAmt] at hOwn0 hBalLe hNoOv hFromPost hToPost
     have hFLamPre : memReadU64 sPrep.mem (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) := by
       rw [memReadU64_eq_readU64]
       exact readU64_eq_of_memEqRange hFLamNW fun x hx =>
@@ -592,11 +593,6 @@ theorem systemTransfer_ok_of_model
             CpiWriteWindow.contains, hIn, hComEq]
       rw [hAW]
       rfl
-    have hFromOwn : memEq32 sPrep.mem (AccountView.ownerPtr fromAcc) inv.progKeyPtr = true := by
-      rw [memEq32_iff_readPubkey sPrep]
-      have hFO := (memIsZero32_iff_readPubkey sPrep (AccountView.ownerPtr fromAcc)).mp hOwn0
-      have hIP := (isSystemProgInv_iff_readPubkey sPrep inv).mp hProgSys
-      exact hFO.trans hIP.symm
     have hToLe : s.readU64 (toAcc + ABI.accLamportsOffset) ≤ s.readU64 (toAcc + ABI.accLamportsOffset) + lamports :=
       UInt64.le_iff_toNat_le.mpr (by rw [u64_add_toNat_noWrap hNoOv]; omega)
     have hInfo0' : inv.infos = [SplTokenSpecs.tcInfo s (b + 72) fromAcc,
@@ -643,12 +639,12 @@ theorem systemTransfer_ok_of_model
       rw [hMem' x]; split
       · rw [hFr x (fun hor => hx (Or.inr hor))]; exact hAbvSt x hSt
       · exact hAbvSt x hSt
-    have hOwnSys : accOwner s fromAcc = systemProgId := by
+    have hOwnSys : lamports ≠ 0 → accOwner s fromAcc = systemProgId := fun hNZ => by
       have hFOk := ownerPtr_toNat_of_lt (a := fromAcc) (by omega)
       have h32 : (32 : UInt64).toNat = 32 := rfl
       exact (readPubkey_eq_of_memEqRange (s1 := s) (s2 := sPrep) (by omega)
         (fun x hx => (hAbv x (by unfold inSpan at hx; omega)).symm)).trans
-        ((memIsZero32_iff_readPubkey sPrep (AccountView.ownerPtr fromAcc)).mp hOwn0)
+        ((memIsZero32_iff_readPubkey sPrep (AccountView.ownerPtr fromAcc)).mp (hOwn0 hNZ))
     exact ⟨hSp'.trans (hPrepSp.trans hB), hH'.trans (hPrepHand.trans hHand.symm), hC'.trans hPrepCaller,
       hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL, hOwnSys⟩
   · simp [hRc, SolanaM.fail] at hReq

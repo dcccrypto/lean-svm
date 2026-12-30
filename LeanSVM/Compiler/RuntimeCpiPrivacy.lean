@@ -336,7 +336,7 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
       obtain ⟨_, hW1', _, _, hDL, _⟩ := hI 1 dst (by simp [hInf])
       have hAmt := eqU64 hm (vshD 4 4 8 hD)
       have hSLv := eqU64 hm hSL
-      refine ite_err (by simp only [hS0, hW0', hW1', eqZ32 hm hSO]) hm fun _ => ?_
+      refine ite_err (by simp only [hS0, hW0', hW1', hAmt, eqZ32 hm hSO]) hm fun _ => ?_
       refine ite_errP (by rw [hAmt, hSLv]) hm fun _ => ?_
       rw [← hAmt, ← hSLv]
       have hm1 := wrU64 src.lamportsPtr (memReadU64 m₁ src.lamportsPtr - memReadU64 m₁ (inv.dataPtr + 4)) hm

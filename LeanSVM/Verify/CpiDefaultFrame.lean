@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.RuntimeCpiPrivacy
 import LeanSVM.Verify.Cpi
 import LeanSVM.Verify.CpiPolicyNested
+import LeanSVM.Verify.MemBytes
 
 /-!
 # What `defaultCpiHandler` writes (`lean-svm#185`)
@@ -317,6 +318,19 @@ private theorem word_moved {mem m : UInt64 → UInt8} {p src dst v w : UInt64} (
     rw [word_kept fits fun k hk => memWriteU64_outside _ _ _ _ dstFits (away k hk), debited]
     exact UInt64.le_refl _
 
+/-- A debit and a credit of 0 lower no word. -/
+private theorem moved_zero {mem : UInt64 → UInt8} {p src dst amt : UInt64} (zero : amt = 0) :
+    memReadU64 mem p ≤ memReadU64 (memWriteU64 (memWriteU64 mem src (memReadU64 mem src - amt)) dst
+      (memReadU64 (memWriteU64 mem src (memReadU64 mem src - amt)) dst + amt)) p := by
+  have self (m : UInt64 → UInt8) (a : UInt64) : memWriteU64 m a (memReadU64 m a) = m := by
+    let s : SvmState := { SvmState.empty with mem := m }
+    have eq : memWriteU64 m a (memReadU64 m a) = (s.writeU64 a (s.readU64 a)).mem :=
+      funext fun x => memWriteU64_eq_writeU64_mem s a (memReadU64 m a) x
+    rw [eq, MemBytes.writeU64_readU64_self]
+  subst zero
+  rw [UInt64.sub_zero, UInt64.add_zero, self, self]
+  exact UInt64.le_refl _
+
 /-- A credit that does not overflow, to a word that is still as it was. -/
 private theorem credit_le {mem m : UInt64 → UInt8} {p dst amt : UInt64} (fits : p.toNat + 8 ≤ 2 ^ 64)
     (at_ : dst = p) (same : ∀ k : Nat, k < 8 → m (p + UInt64.ofNat k) = mem (p + UInt64.ofNat k))
@@ -490,16 +504,22 @@ theorem defaultCpiHandler_keeps_lamports {mem mem' : UInt64 → UInt8} {inv : Cp
            CpiClearOf.data8, CpiClearOf.copy, CpiClearOf.copyHead, CpiClearOf.zero, CpiClearOf.zeroAt,
            CpiClearOf.infoLength, CpiClearOf.owner, CpiClearOf.slotLength]
        done)
+  -- System `Transfer` of 0, the one instruction here that takes the source of any owner
+  all_goals
+    try
+      (have given := ‹¬(_ || (memReadU64 mem (inv.dataPtr + 4) != 0 && !memIsZero32 mem a.ownerPtr)) = true›
+       by_cases none_ : memReadU64 mem (inv.dataPtr + 4) = 0
+       · exact moved_zero none_
+       have zero : memIsZero32 mem a.ownerPtr = true := by
+         cases h : memIsZero32 mem a.ownerPtr
+         · exact absurd (by simp [h, none_]) given
+         · rfl)
   -- the rest move lamports: the debited account, the first one, is one that the callee owns
   all_goals
     have owned : memEq32 mem a.ownerPtr inv.progKeyPtr = true := by
       first
         -- System `Transfer`: the program and the account are both zero
-        | (have zero : memIsZero32 mem a.ownerPtr = true := by
-             cases h : memIsZero32 mem a.ownerPtr
-             · exact absurd (by simp [h]) ‹¬(_ || !memIsZero32 mem a.ownerPtr) = true›
-             · rfl
-           exact zero_keys zero (by assumption))
+        | exact zero_keys (b := inv.progKeyPtr) ‹memIsZero32 mem a.ownerPtr = true› (by assumption)
         -- SPL transfers
         | (have given := ‹¬(!(_ && memEq32 mem a.dataPtr _)) = true›
            simp only [Bool.not_eq_true, Bool.not_eq_false', Bool.and_eq_true] at given
