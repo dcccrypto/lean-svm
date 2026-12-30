@@ -46,8 +46,9 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
 
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
-features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
-`virtual_address_space_adjustments`, `account_data_direct_mapping` and `raise_cpi_nesting_limit_to_8` off.
+features active on mainnet as `litesvm` 0.18.5 lists them on 2026-12-13: `syscall_parameter_address_restrictions` on;
+`virtual_address_space_adjustments` and `account_data_direct_mapping` on since slots 473,472,000 and 473,904,000 (24 and
+25 November 2026); `raise_cpi_nesting_limit_to_8` off.
 
 A program's own theorems may assume more, and name it:
 
@@ -66,6 +67,9 @@ Where the model differs from the chain:
 - Its memory is total, while on chain a load or store outside the mapped regions faults, a read past an account's
   `data_len` among them (SIMD-0460). A promise that something succeeds holds only for a program that reads inside the
   data (`dsl_bounded`, [`Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean)).
+- A store into the data of an account that the program may not change (read-only, or owned by another program) stops
+  the instruction at once, also if it stores the bytes that are there. The model goes on: it can end in success, or in
+  a later refusal with the program's own code ([`Examples/LiveRegions.lean`](Examples/LiveRegions.lean)).
 - After a successful call Solana clears the bytes behind `data_len` of an account that the program owns and passes
   writable. The model keeps them. It says something false about a hand-written program that stores there and reads
   after a call; nothing in the DSL does that (`lean-svm#237`).
