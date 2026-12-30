@@ -257,8 +257,12 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
 /-- A certificate with less data than this keeps it in one base module: each more module costs an import. -/
 private def splitDataAbove : Nat := 40000000
 
-/-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
-    lowering chunks, these go into `jobs` modules of their own (more for a large program,
+/-- A certificate with less data than this, in bytes, is one module. In parts it is 60 to 90, and importing the library
+    takes most of them longer than what they check. With eight free cores the parts are done sooner from about here. -/
+private def splitAbove : Nat := 150000
+
+/-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and `splitAbove`
+    bytes of data, the lowering chunks go into `jobs` modules of their own (more for a large program,
     `chunksPerModule`), and the other theorems that need the base only into
     up to `sideModules` more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
@@ -306,11 +310,11 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let tail (text : String) := rest ++
     dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
   let count := max (min jobs parts.chunks.length) ((parts.chunks.length + chunksPerModule - 1) / chunksPerModule)
-  if jobs < 2 || parts.chunks.length < 16 then
+  let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
+  if jobs < 2 || size < splitAbove then
     let whole := { parts with rest := tail meaning.whole }
     return { beside := [], final := imports ++ whole.whole }
   let baseName := s!"{modName}_base"
-  let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
   let split := splitDataAbove < size
   let dataName (name : String) := s!"{modName}_data_{name}"
   let present := parts.data.map (·.1)
