@@ -25,5 +25,6 @@ import Examples.SpillCallRegression
 import Examples.WalkSpillRegression
 import Examples.DslCertGate
 import Examples.ZeroFillRepro
+import Examples.LiveRegions
 import Examples.ModelGaps
 import Examples.TwoResultEscape
