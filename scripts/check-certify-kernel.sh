@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 # With `--native` every `--kernel-proof` below is given it.
+# `PARALLEL` (default 4) certificates are checked at a time; the output of each is printed when it is done.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
@@ -42,11 +43,25 @@ lake env lean "$work/join.lean"
 mod=LeanSVM.Svm.RealBytesChainProg
 entry=$mod.helperCertFixtureEntry
 lake env "$bin" build "$mod" "$entry" -o "$work/good.so" --certify >/dev/null
+# `passes` and `refused` check in the background. The script stops at the next one after a failure, and at the end.
+[[ $# -eq 0 ]] || lake build LeanSVM:shared
+finish() {
+  wait
+  [[ ! -e "$work/failed" ]] || { echo "FAILED:"; cat "$work/failed"; exit 1; }
+}
+background() {
+  while (( $(jobs -rp | wc -l) >= ${PARALLEL:-4} )); do wait -n || true; done
+  [[ ! -e "$work/failed" ]] || finish
+  { ( "$@" ) || echo "$*" >>"$work/failed"; } &
+}
+passes() { background passes_now "$@"; }
+refused() { background refused_now "$@"; }
 # The third argument is the theorem that must have been checked.
-passes() {
-  local log="$work/$2.log"
-  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" | tee "$log"
-  grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
+passes_now() {
+  local log="$work/$2.log" code=0
+  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" >"$log" 2>&1 || code=$?
+  cat "$log"
+  [[ $code -eq 0 ]] && grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
     echo "FAIL: $2 did not get $3 (see $log)"
     exit 1
   }
@@ -75,7 +90,7 @@ echo "flipped .so rejected by the kernel: OK"
 
 sys=LeanSVM.Svm.CertSyscallProg
 # Programs outside the supported class must fail, each for its own reason.
-refused() {
+refused_now() {
   local module=$1 decl=$2 reason=$3 log="$work/$2.log"
   if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof "${native[@]}" >"$log" 2>&1; then
     echo "FAIL: $decl was accepted"
@@ -209,6 +224,7 @@ EOF
 lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
+finish
 
 for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
