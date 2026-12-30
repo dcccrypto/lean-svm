@@ -1,0 +1,119 @@
+From 721b54e425b31480ad35e0cabc41bf55b66a00dd Mon Sep 17 00:00:00 2001
+From: perc-pool-oracle <dev@localhost>
+Date: Tue, 29 Dec 2026 20:02:18 +0000
+Subject: [PATCH] Lower: nextCursor stays a call in a program with a stack
+ buffer
+
+The stack cell check follows a step from a named account after the first
+through a call of `nextCursor` (`callSiteRetVal`), not through a copy of
+it. A timed handler with two accounts calls `nextCursor` three times, so
+it was copied and `certify --kernel-proof` refused the program ("a load
+or store of a buffer is not shown to stay off the stack cell").
+
+`shouldInlineSmallHelper` no longer copies `nextCursor` into a program
+that calls `stackAlloc`. Where a frame check then refuses the call, the
+inline retry copies it as before.
+
+Adds `WalkKeepTest.twoEntry` to `scripts/check-certify-kernel.sh`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ LeanSVM/Compiler/Lower.lean      | 21 ++++++++++++++++-----
+ LeanSVM/Verify/WalkKeepTest.lean | 14 ++++++++++++++
+ scripts/check-certify-kernel.sh  |  2 ++
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/LeanSVM/Compiler/Lower.lean b/LeanSVM/Compiler/Lower.lean
+index 14631a36..e17a1ae1 100644
+--- a/LeanSVM/Compiler/Lower.lean
++++ b/LeanSVM/Compiler/Lower.lean
+@@ -2069,7 +2069,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
+   | .return f => retMayForwardStep && !knownOk.contains f
+   | _ => false
+ 
+-private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
++private def isSmallHotHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
+   -- Small hot SDK helpers (`nextCursor`, `pubkeyEq`, `pubkeyCopy`) inline when used <= 4 times
+   -- for fewer CUs in tight programs, and outline when used more than 4 times for a smaller `.so`.
+   let isSmallHot :=
+@@ -2078,6 +2078,15 @@ private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Nam
+     n == `LeanSVM.pubkeyCopy
+   isSmallHot && callCounts.getD n 0 <= 4
+ 
++private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
++  -- In a program with a stack buffer `nextCursor` stays a function: the stack cell check follows a step from a
++  -- named account after the first one through the call, and not through a copy of the call. Where a frame check
++  -- refuses the call, `lowerEntrypoint` copies it as before.
++  let allocates := callCounts.toList.any fun (m, _) =>
++    let base := (stripRedArg m).1
++    base == ``LeanSVM.stackAlloc || base == ``LeanSVM.rawStackAlloc
++  isSmallHotHelper callCounts n && !(n == `LeanSVM.AccountView.nextCursor && allocates)
++
+ private partial def countCodeCalls (env : Environment) (c : Code .pure)
+     (counts : Std.HashMap Name Nat) (visited : Std.HashSet Name) (depth : Nat) :
+     Std.HashMap Name Nat × Std.HashSet Name :=
+@@ -7025,8 +7034,9 @@ partial def lowerCode
+                             -- by this helper's guard): ask `lowerEntrypoint` to retry with it inlined.
+                             let retry : String := match culprit? with
+                               | some c =>
+-                                if Lean.Compiler.hasNoInlineAttribute env c ||
+-                                    Lean.Compiler.hasNoInlineAttribute env (stripRedArg c).1 then ""
++                                if (Lean.Compiler.hasNoInlineAttribute env c ||
++                                    Lean.Compiler.hasNoInlineAttribute env (stripRedArg c).1) &&
++                                    !isSmallHotHelper hSt.callCounts c then ""
+                                 else s!"\n{inlineRetryTag}{c}]"
+                               | none => ""
+                             if isLayout then
+@@ -7668,8 +7678,9 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
+         "stackAlloc buffer)"
+       match culprit? with
+       | some c =>
+-        if Lean.Compiler.hasNoInlineAttribute env c ||
+-            Lean.Compiler.hasNoInlineAttribute env (stripRedArg c).1 then
++        -- A small helper kept as a function only for its stack buffer is copied as it would be without one.
++        if (Lean.Compiler.hasNoInlineAttribute env c ||
++            Lean.Compiler.hasNoInlineAttribute env (stripRedArg c).1) && !isSmallHotHelper st.callCounts c then
+           throw msg
+         else
+           throw s!"{msg}\n{inlineRetryTag}{c}]"
+diff --git a/LeanSVM/Verify/WalkKeepTest.lean b/LeanSVM/Verify/WalkKeepTest.lean
+index 36984f51..e7a72db7 100644
+--- a/LeanSVM/Verify/WalkKeepTest.lean
++++ b/LeanSVM/Verify/WalkKeepTest.lean
+@@ -28,6 +28,20 @@ open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
+ def keptEntry (input : Ptr) : SolanaM Unit := do
+   dsl_entry kept getClockSlot 1 input
+ 
++/-- Two accounts and the clock in a buffer: three calls of `nextCursor`, few enough to be copied in a program without
++    a buffer. `scripts/check-certify-kernel.sh` certifies `twoEntry`. -/
++@[inline] def two (now : Handler.ClockNow) : Handler 1 (Fin 2) 8 UInt64 Unit where
++  targets := fun _ => 0
++  specs := [(0, { writable := true, owner := .program, minSize := 8 })]
++  errAlias := Err.invalidAccountData
++  read := Query.arg 0
++  compute := fun _ _ => Pure.pure ()
++  fields := fun _ _ _ _ => Writes.put 0 now.slot Writes.nil
++  event := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩
++
++def twoEntry (input : Ptr) : SolanaM Unit := do
++  dsl_entry two Handler.getClockNow Err.invalidAccountData input
++
+ #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.WalkKeepTest"
+ 
+ end LeanSVM.Verify.WalkKeepTest
+diff --git a/scripts/check-certify-kernel.sh b/scripts/check-certify-kernel.sh
+index 9243ba02..222c3b29 100755
+--- a/scripts/check-certify-kernel.sh
++++ b/scripts/check-certify-kernel.sh
+@@ -141,6 +141,8 @@ for d in "$ret.tailEntry" "$ret.failEntry"; do
+ done
+ # Named accounts read after the walk over the remaining ones, with a stack buffer.
+ passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.keptEntry certifiedElf_so
++# Two named accounts and a stack buffer.
++passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.twoEntry certifiedElf_so
+ refused "$ret" "$ret.catchEntry" "unsupported recovery from a hardware syscall error"
+ refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certifier supports 32"
+ # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
+-- 
+2.53.0
+
