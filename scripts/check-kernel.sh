@@ -12,8 +12,26 @@ else
   MODS=("$@")
 fi
 
-for mod in "${MODS[@]}"; do
-  echo "=== leanchecker --fresh ${mod} ==="
-  lake env leanchecker --fresh "${mod}"
-done
+if [ "${#MODS[@]}" -eq 1 ]; then
+  echo "=== leanchecker --fresh ${MODS[0]} ==="
+  lake env leanchecker --fresh "${MODS[0]}"
+else
+  # `--fresh` takes one module, and each run replays everything under it again (Init, Std, Lean and
+  # the shared modules). One module that imports all the arguments replays their union once.
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  all="KernelReplayAll_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  IFS=: read -ra path <<<"$(lake env printenv LEAN_PATH):$(lake env lean --print-libdir)"
+  for dir in "${path[@]}"; do
+    if [ -e "$dir/$all" ] || [ -e "$dir/$all.olean" ]; then echo "$all exists in $dir" >&2; exit 1; fi
+  done
+  for mod in "${MODS[@]}"; do
+    [[ $mod =~ ^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$ ]] || { echo "not a module name: $mod" >&2; exit 1; }
+    echo "import $mod"
+  done > "$tmp/$all.lean"
+  lake env lean -R "$tmp" -o "$tmp/$all.olean" "$tmp/$all.lean"
+  echo "=== leanchecker --fresh of ${MODS[*]} ==="
+  # The replay takes one declaration per name: the second command checks the other proofs of a theorem name.
+  lake env sh -c 'export LEAN_PATH="$1:$LEAN_PATH"; leanchecker --fresh "$2" && lean --run "$3" "$2"' \
+    sh "$tmp" "$all" "$(dirname "$0")/check_copies.lean"
+fi
 echo "[KERNEL REPLAY PASSED] ${MODS[*]}"
