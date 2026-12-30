@@ -1373,13 +1373,15 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
         if inv.dataLen < 12 then (1, mem)
         else match resolved with
           | src :: dst :: _ =>
+            let amt := memReadU64 mem (inv.dataPtr + 4)
+            -- Solana asks for the owner only when lamports leave `src` (`set_lamports`, `solana-transaction-context`,
+            -- `src/instruction_accounts.rs`): a transfer of 0 runs from an account of any program.
             if !cpiCalleeIsSigner mem inv 0 src ||
                !cpiCalleeIsWritable mem inv 0 src ||
                !cpiCalleeIsWritable mem inv 1 dst ||
                src.dataLen != 0 ||
-               !memIsZero32 mem src.ownerPtr then (1, mem)
+               (amt != 0 && !memIsZero32 mem src.ownerPtr) then (1, mem)
             else
-              let amt := memReadU64 mem (inv.dataPtr + 4)
               let srcLam := memReadU64 mem src.lamportsPtr
               if srcLam < amt then (1, mem)
               else

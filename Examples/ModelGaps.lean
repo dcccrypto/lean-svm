@@ -1,6 +1,6 @@
 /-
   Examples.ModelGaps
-  Programs on which the runtime model and Solana disagreed (lean-svm#181, #182, #194, #234),
+  Programs on which the runtime model and Solana disagreed (lean-svm#181, #182, #194, #234, #281),
   and the clock that a callee reads (#256).
   `svm-runner/tests/model_gaps.rs` runs them on LiteSVM; the `#guard`s below run the same programs in
   the model.
@@ -442,6 +442,14 @@ refuses to produce `infoInData`, so `model_gaps.rs` runs a hand-written program 
 def infoOnStack (input : Ptr) : SolanaM Unit := callWithInfoAt false input
 def infoInData (input : Ptr) : SolanaM Unit := callWithInfoAt true input
 
+/-! ### #281: a System transfer of 0 -/
+
+/-- Pays what the instruction data says. Accounts: the source, which signs, the target, the System program. -/
+def payAmount (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, ix, _) ← Input.parse3 input
+  SolanaM.require (ix.len >= 8) Err.invalidInstructionData
+  CPI.systemTransfer system source target (← loadU64 ix.ptr 0)
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -697,5 +705,21 @@ private def refused : HarnessTx := { own with cpiHandler := fun mem _ => (7, mem
 
 #guard (ownTx (List.replicate 64 0)).succeeds infoOnStack
 #guard !(ownTx (List.replicate 64 0)).succeeds infoInData
+
+-- #281: Solana asks who owns the source only when lamports leave it. Data in the source is refused for 0 too.
+private def payTx (owner : Pubkey) (amount : UInt64) (size : Nat := 0) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := owner, lamports := 1000000000, data := bytesOfList (List.replicate size 0),
+          isSigner := true, isWritable := true },
+        { key := testPubkey 2, owner := systemProgId, lamports := 1000000000, isWritable := true },
+        { key := systemProgId, executable := true } ]
+    ixData := bytesOfList (u64LeBytes amount) }
+
+#guard (payTx program 0).succeeds payAmount
+#guard !(payTx program 1).succeeds payAmount
+#guard (payTx systemProgId 0).succeeds payAmount
+#guard (payTx systemProgId 1).succeeds payAmount
+#guard !(payTx program 0 1).succeeds payAmount
 
 end Examples.ModelGaps

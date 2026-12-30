@@ -1,5 +1,5 @@
 // What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #193, #194,
-// #220, #234, #256).
+// #220, #234, #256, #281).
 // The `#guard`s of that module state the same outcomes for the runtime model.
 use {
     litesvm::LiteSVM,
@@ -529,4 +529,38 @@ fn an_account_info_in_account_data_is_refused() {
     // Where the array starts is checked also when it has no entry: on the stack, the call gets as far as the account.
     assert_eq!(run("stack", "0"), Err(TransactionError::InstructionError(0, InstructionError::MissingAccount)));
     assert_eq!(run("data", "0"), invalid_pointer);
+}
+
+/// lean-svm#281: a System transfer of 0 runs from an account of any program, a transfer of 1 only from one of System.
+#[test]
+fn a_transfer_of_zero_does_not_ask_who_owns_the_source() {
+    let program = Address::new_from_array(PROGRAM);
+    let system = Address::new_from_array([0; 32]);
+    let target = Address::new_from_array([2; 32]);
+    let elf = compile("payAmount");
+    let run = |owner: Address, amount: u64, size: usize| {
+        let (mut svm, payer) = svm();
+        let source = Keypair::new();
+        svm.add_program(program, &elf).unwrap();
+        put(&mut svm, source.pubkey(), owner, 1_000_000_000, vec![0; size]);
+        put(&mut svm, target, system, 1_000_000_000, vec![]);
+        let ix = Instruction {
+            program_id: program,
+            data: amount.to_le_bytes().to_vec(),
+            accounts: vec![
+                AccountMeta::new(source.pubkey(), true),
+                AccountMeta::new(target, false),
+                AccountMeta::new_readonly(system, false),
+            ],
+        };
+        let message = Message::new(&[ix], Some(&payer.pubkey()));
+        let tx = Transaction::new(&[&payer, &source], message, svm.latest_blockhash());
+        svm.send_transaction(tx).map(|_| ()).map_err(|e| e.err)
+    };
+    let failed = |e| Err(TransactionError::InstructionError(0, e));
+    assert_eq!(run(program, 0, 0), Ok(()));
+    assert_eq!(run(program, 1, 0), failed(InstructionError::ExternalAccountLamportSpend));
+    assert_eq!(run(system, 0, 0), Ok(()));
+    assert_eq!(run(system, 1, 0), Ok(()));
+    assert_eq!(run(program, 0, 1), failed(InstructionError::InvalidArgument));
 }

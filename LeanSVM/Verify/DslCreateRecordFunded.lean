@@ -227,7 +227,7 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
     omega
   have answer := defaultCpiHandler_systemTransfer_succeeds u.mem inv _ _ [] sys (by
       rw [length]
-      decide) op resolved signer writable writable' wallet unowned (by
+      decide) op resolved signer writable writable' wallet (fun _ => unowned) (by
       change (b.slotPtr i.val + ABI.accLamportsOffset).toNat + 8 ≤ (b.slotPtr k.val + ABI.accLamportsOffset).toNat ∨
         (b.slotPtr k.val + ABI.accLamportsOffset).toNat + 8 ≤ (b.slotPtr i.val + ABI.accLamportsOffset).toNat
       omega) (by

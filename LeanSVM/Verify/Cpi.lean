@@ -1116,7 +1116,7 @@ theorem defaultCpiHandler_systemTransfer_ok
     cpiCalleeIsWritable mem inv 0 src = true ∧
     cpiCalleeIsWritable mem inv 1 dst = true ∧
     src.dataLen = 0 ∧
-    memIsZero32 mem src.ownerPtr = true ∧
+    (amt ≠ 0 → memIsZero32 mem src.ownerPtr = true) ∧
     amt.toNat ≤ (memReadU64 mem src.lamportsPtr).toNat ∧
     (spansDisjoint src.lamportsPtr 8 dst.lamportsPtr 8 →
       src.lamportsPtr.toNat + 8 ≤ 2 ^ 64 →
@@ -1138,7 +1138,7 @@ theorem defaultCpiHandler_systemTransfer_ok
   split at hOk
   · cases hOk
   · rename_i hPre
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, not_or] at hPre
+    simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne, not_or, not_and] at hPre
     rcases hPre with ⟨⟨⟨⟨hS0, hW0⟩, hW1⟩, hDlen⟩, hOwn⟩
     split at hOk
     · cases hOk
@@ -1149,7 +1149,7 @@ theorem defaultCpiHandler_systemTransfer_ok
         cases hOk
         have hBoolT : ∀ b : Bool, ¬ b = false → b = true := fun b hb => by cases b <;> simp_all
         refine ⟨hBoolT _ hS0, hBoolT _ hW0, hBoolT _ hW1, Classical.byContradiction hDlen,
-          hBoolT _ hOwn, UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hBalGe), ?_⟩
+          fun hAmt => hBoolT _ (hOwn hAmt), UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hBalGe), ?_⟩
         intro hDisj hSrcNW hDstNW
         have hDstEq : memReadU64 (memWriteU64 mem src.lamportsPtr
             (memReadU64 mem src.lamportsPtr - memReadU64 mem (inv.dataPtr + 4))) dst.lamportsPtr =
@@ -1178,7 +1178,7 @@ theorem defaultCpiHandler_systemTransfer_succeeds
     (hW0 : cpiCalleeIsWritable mem inv 0 src = true)
     (hW1 : cpiCalleeIsWritable mem inv 1 dst = true)
     (hDlen : src.dataLen = 0)
-    (hOwn : memIsZero32 mem src.ownerPtr = true)
+    (hOwn : memReadU64 mem (inv.dataPtr + 4) ≠ 0 → memIsZero32 mem src.ownerPtr = true)
     (hDisj : spansDisjoint src.lamportsPtr 8 dst.lamportsPtr 8)
     (hSrcNW : src.lamportsPtr.toNat + 8 ≤ 2 ^ 64)
     (hDstNW : dst.lamportsPtr.toNat + 8 ≤ 2 ^ 64)
@@ -1205,8 +1205,12 @@ theorem defaultCpiHandler_systemTransfer_succeeds
       memReadU64 mem dst.lamportsPtr) := by
     intro hlt
     exact UInt64.not_lt.mpr ((u64_add_ge_self_iff _ _).mpr hNoOv) hlt
+  have hOwner : (memReadU64 mem (inv.dataPtr + 4) != 0 && !memIsZero32 mem src.ownerPtr) = false := by
+    by_cases hZ : memReadU64 mem (inv.dataPtr + 4) = 0
+    · simp [hZ]
+    · simp [hOwn hZ]
   unfold defaultCpiHandler
-  simp only [hSys, hLen4, hLen12, hOp, hResolved, hS0, hW0, hW1, hDlen, hOwn, hNotLtBal, hDstEq, hNotOv,
+  simp only [hSys, hLen4, hLen12, hOp, hResolved, hS0, hW0, hW1, hDlen, hOwner, hNotLtBal, hDstEq, hNotOv,
     Bool.not_true, Bool.false_or, Bool.false_eq_true, bne_self_eq_false, beq_self_eq_true, ↓reduceIte]
 
 /-- **THEOREM (`defaultCpiHandler_systemAllocate_ok`, A1/C9)**:
