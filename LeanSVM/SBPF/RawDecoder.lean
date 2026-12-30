@@ -204,7 +204,8 @@ def decodeInsnAt (bytes : ByteArray) (slot : Nat) : Option (SBPF.Insn × Nat) :=
   let w ← decodeWordAt bytes slot
   if w.opc == 0x18 then
     let w2 ← decodeWordAt bytes (slot + 1)
-    if w2.opc == 0 && w2.dst == 0 && w2.src == 0 && w2.off == 0 then
+    -- `solana-sbpf` looks only at the opcode here (`check_load_dw`)
+    if w2.opc == 0 then
       some (.lddw ⟨w.dst⟩ (w.imm.toUInt64 ||| (w2.imm.toUInt64 <<< 32)), 2)
     else none
   else (decodeOneWord w).map (·, 1)
@@ -273,7 +274,7 @@ private theorem decode_lddw_bytes (pre suf : ByteArray) (slot : Nat) (hPre : pre
     decodeWordAt_rawWordBytes (pre ++ rawWordBytes 0x18 d.idx 0 0 v.toUInt32) suf (slot + 1) hPre1 0 0 0
       (by decide) (by decide)]
   dsimp only [bind, Option.bind]
-  simp only [BEq.beq, decide_true, ↓reduceIte, Bool.and_self]
+  simp only [BEq.beq, decide_true, ↓reduceIte]
   rw [u64_reconstruct_32]
 
 private theorem dec_one_of {lp : List (String × Nat)} {roBase : UInt64} {curPc : Nat}
