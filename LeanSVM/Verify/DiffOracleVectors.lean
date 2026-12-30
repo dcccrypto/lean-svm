@@ -116,6 +116,9 @@ def sbpfAluVectors : List Vec := [
   halts "s2_alu32_zext" (mov 1 neg1 ++ w (alu32ImmOpc .and) 1 0 0 neg1 ++ w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit)
     3 4 0xffffffff,
   halts "s3_lddw_imm64" (lddw 0 0x55667788 0x11223344 ++ sbpfExit) 2 2 0x1122334455667788,
+  -- the registers and the offset of the second slot are not looked at (lean-svm#280)
+  halts "s3b_lddw_second_slot_fields" (pushRawInsn (w 0x18 0 0 0 0x55667788) 0 11 12 (-3) 0x11223344 ++ sbpfExit)
+    2 2 0x1122334455667788,
   halts "s6_endian_be32_le16" (mov 1 0x12345678 ++ w beOpc 1 0 0 32 ++ w leOpc 1 0 0 16 ++
     w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit) 4 5 0x3412,
   halts "s7_neg32_zext" (lddw 1 9 1 ++ w neg32Opc 1 0 0 0 ++ w (alu64RegOpc .mov) 0 1 0 0 ++ sbpfExit)
