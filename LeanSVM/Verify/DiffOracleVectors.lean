@@ -460,7 +460,7 @@ theorem runtimeCpiDepthVectors_ok : runtimeCpiDepthVectors.all vecOk = true := b
 theorem runtimeRentVectors_ok : runtimeRentVectors.all vecOk = true := by decide +kernel
 theorem runtimeTxnVectors_ok : runtimeTxnVectors.all vecOk = true := by decide +kernel
 
-theorem oracle_self_test_count : selfTestVectors.length = 193 := by decide +kernel
+theorem oracle_self_test_count : selfTestVectors.length = 194 := by decide +kernel
 
 theorem oracle_self_test_decide : oracleSelfTestB = true := by
   unfold oracleSelfTestB selfTestVectors

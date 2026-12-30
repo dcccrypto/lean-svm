@@ -110,7 +110,7 @@ def decodeV3InsnAt (bytes : ByteArray) (slot : Nat) : Except VerifyError (V3Insn
       match decodeWordAt bytes (slot + 1) with
       | none => .error (.truncatedLddw slot)
       | some w2 =>
-        if w2.opc == 0 && w2.dst == 0 && w2.src == 0 && w2.off == 0 then
+        if w2.opc == 0 then
           .ok (.core (.lddw ⟨w.dst⟩ (w.imm.toUInt64 ||| (w2.imm.toUInt64 <<< 32))), 2)
         else
           .error (.invalidLddwSecondSlot slot)
@@ -135,7 +135,7 @@ theorem decodeV3InsnAt_extends_raw (bytes : ByteArray) (slot : Nat) (insn : SBPF
       | none => simp [hW2] at h
       | some w2 =>
         simp only [hW2] at h
-        by_cases hZero : (w2.opc == 0 && w2.dst == 0 && w2.src == 0 && w2.off == 0) = true
+        by_cases hZero : (w2.opc == 0) = true
         · simp only [hZero, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
           rcases h with ⟨rfl, rfl⟩
           simp [hZero]
