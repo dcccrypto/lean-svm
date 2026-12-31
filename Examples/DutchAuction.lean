@@ -424,6 +424,10 @@ theorem entrypoint_cancel_commit_wire
     have hPre := pre_u32_eq b nd4 (off := 109) (by dsimp only [escrowSlot]; omega)
     dsimp only [escrowSlot] at hPre
     rw [← hPre]; exact hNonNat (by omega)
+  have hRec2 := OwnRecord.of_bundle b nd2
+  have hRec4 := OwnRecord.of_bundle b nd4
+  have hRec5 := OwnRecord.of_bundle b nd5
+  dsimp only [pdaSlot, escrowSlot, sellerNftSlot] at hRec2 hRec4 hRec5
   have hCpiOk := tokenTransferCheckedSigned_ok hPol (progId := progId) (hHand := rfl)
     (hSpLo := by rw [hSpEq, hStackHiNat]; omega)
     (hSpHi := by rw [hSpEq]; exact Nat.le_refl _)
@@ -434,6 +438,7 @@ theorem entrypoint_cancel_commit_wire
     (hAuthLo := hInf2.1) (hAuthNW := by omega)
     (hSeedLo := by omega) (hSeedNW := by omega)
     (hDistinct := hDistinct) (hSlotsDisj := hSlotsDisj)
+    (hSrcRec := hRec4) (hDstRec := hRec5) (hAuthRec := hRec2)
     (hDel0 := hDel0Pre) (hNonNat := hNonNatPre) hCpi
   have hLen4 : (b.sPre.readU64 (b.slotPtr 4 + ABI.accDataLenOffset)).toNat =
       (b.acct ⟨4, by omega⟩).data.size := by
@@ -444,7 +449,7 @@ theorem entrypoint_cancel_commit_wire
   have hCpiGen := tokenTransferCheckedSigned_general_frame hPol (progId := progId) (hHand := rfl)
     (hSpLo := by rw [hSpEq, hStackHiNat]; omega) (hSpHi := by rw [hSpEq]; exact Nat.le_refl _)
     (hTokLo := hInf6.1) (hTokNW := by omega) (hTokId := hTokKey)
-    (hSrcOk := ⟨hInf4.1, by omega⟩) (hDstOk := ⟨hInf5.1, by omega⟩) hCpi
+    (hSrcOk := ⟨hInf4.1, by omega⟩) (hDstOk := ⟨hInf5.1, by omega⟩) (hSrcRec := hRec4) (hDstRec := hRec5) hCpi
   rcases hCpiOk with ⟨_, _, _, hDebit, _, hBalEsc, hBalSel, _, _, _, _, _, _, _, _, _, _,
     _, _, _, hWr4Mem, hWr5Mem, hPdaOk, hCpiMemAbove⟩
   have wr4 : metaIsWritable metas (b.key escrowSlot) = true :=

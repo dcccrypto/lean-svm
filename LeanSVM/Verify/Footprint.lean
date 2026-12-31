@@ -3,8 +3,6 @@
   Write-footprint algebra (`WritesWithin`, C1), read-footprint / non-interference
   (`ReadsWithin`, C2), and generic bounded-loop invariant rules (`forRange`, `forU64`,
   `natCountdown`, C6) for `SolanaM`.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.Specs
 
@@ -911,11 +909,10 @@ private theorem writeBytes_mem_eq_of_eq (s1 s2 : SvmState) (p x : UInt64) (bs : 
   | nil => exact h
   | cons b rest ih => exact ih (s1.writeU8 p b) (s2.writeU8 p b) (p + 1) (writeU8_mem_eq_of_eq s1 s2 p x b h)
 
-/-- **`ReadsWithin R m` (C2 — Non-Interference)**:
-    If `s1` and `s2` agree on region `R` (and runtime metadata), then `m s1` and `m s2`
+/-- If `s1` and `s2` agree on region `R` (and runtime metadata), then `m s1` and `m s2`
     produce the exact same outcome (both `.ok` with identical return value and agreeing post-states,
-    or both `.err` with identical error code), AND preserve pointwise memory agreement everywhere!
-    Upward-monotone in `R` with ZERO side conditions and closed under `bind`! -/
+    or both `.err` with identical error code), and preserve pointwise memory agreement everywhere.
+    Upward-monotone in `R` with no side conditions and closed under `bind`. -/
 def ReadsWithin {α : Type} (R : UInt64 → Prop) (m : SolanaM α) : Prop :=
   ∀ s1 s2, StateAgreeOn R s1 s2 →
     match m s1, m s2 with
@@ -1015,13 +1012,12 @@ theorem cond {α : Type} {R : UInt64 → Prop} (b : Bool) {t e : SolanaM α}
 
 /-! #### Cross-Market Non-Interference Master Corollary -/
 
-/-- **THEOREM (`cross_market_noninterference`, C2)**:
-    If program `m` reads only within `R` (`ReadsWithin R m`) and writes only within `W`
-    (`WritesWithin W m`), and `s2` differs from `s1` ONLY on bytes outside `R` (e.g., an
+/-- If program `m` reads only within `R` (`ReadsWithin R m`) and writes only within `W`
+    (`WritesWithin W m`), and `s2` differs from `s1` only on bytes outside `R` (e.g., an
     unrelated market's accounts), then:
     1. `m s1 = .ok a s1'` implies `∃ s2', m s2 = .ok a s2'` with exact same return value `a`,
     2. `s1'` and `s2'` agree on every byte in `R` and all runtime metadata,
-    3. `s2'` leaves every byte outside `W` untouched (`s2'.mem x = s2.mem x`)! -/
+    3. `s2'` leaves every byte outside `W` untouched (`s2'.mem x = s2.mem x`). -/
 theorem cross_market_noninterference {α : Type} {R W : UInt64 → Prop} {m : SolanaM α}
     (hr : ReadsWithin R m) (hw : WritesWithin W m)
     {s1 s2 s1' : SvmState} {a : α}
@@ -1424,8 +1420,7 @@ theorem forRangeAux_invariant {α : Type}
       (fun i a st a' st' hlo hhi => hStep i a st a' st' (by omega) (by omega)) hrec
     rwa [show idx + 1 + k = idx + (k + 1) by omega] at hFin
 
-/-- **THEOREM (`forRange_invariant`, C6)**:
-    One-line invariant induction for bounded loops `for i ∈ [0, n)`. -/
+/-- Invariant induction for bounded loops `for i ∈ [0, n)`. -/
 theorem forRange_invariant {α : Type}
     (n : Nat) (body : Nat → α → SolanaM α) (init : α)
     (Inv : Nat → α → SvmState → Prop) (s : SvmState)
@@ -1439,8 +1434,7 @@ theorem forRange_invariant {α : Type}
     (fun i a st a' st' _ hhi => hStep i a st a' st' (by omega)) hok
   simpa using h
 
-/-- **THEOREM (`forRange_triple`, C6 + `Std.Do`)**:
-    Hoare-triple loop invariant rule for `forRange`, usable directly with `Std.Do`. -/
+/-- Hoare-triple loop invariant rule for `forRange`, usable directly with `Std.Do`. -/
 theorem forRange_triple {α : Type}
     (n : Nat) (body : Nat → α → SolanaM α) (init : α)
     (Inv : Nat → α → SvmState → Prop) (E : UInt64 → SvmState → Prop) :
@@ -1555,9 +1549,8 @@ theorem forU64_readsWithin {α : Type} {R : UInt64 → Prop}
     ReadsWithin R (forU64 start count body init) :=
   forRange_readsWithin (fun i a => hb (start + UInt64.ofNat i) a)
 
-/-- **THEOREM (`natCountdown_invariant`, C6)**:
-    Generic strong-induction invariant rule for arbitrary `termination_by remaining`
-    or `WellFounded.fix` loops in `SolanaM` (eliminates boilerplate recursive-loop proofs!). -/
+/-- Generic strong-induction invariant rule for arbitrary `termination_by remaining`
+    or `WellFounded.fix` loops in `SolanaM` (so that recursive loops need no proof of their own). -/
 theorem natCountdown_invariant {α β : Type}
     (loop : Nat → α → SolanaM β)
     (Inv : Nat → α → SvmState → Prop)

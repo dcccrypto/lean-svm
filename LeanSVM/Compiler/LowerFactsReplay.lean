@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.LowerNarrowMask
+import LeanSVM.Compiler.AllInOrder
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -25,13 +26,35 @@ def checkRegBlock (cert : RegFactsCert) (f : Func) (b : Block) : Bool :=
     | some tb =>
       let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
         tb.params e.args
-      (entryFacts cert f e.target).all (factImplied out))
+      allInOrder (factImplied out) out (entryFacts cert f e.target))
+
+theorem factImplied_of_mem (fs : List RegFact) (x : RegFact) (h : x ∈ fs) : factImplied fs x = true := by
+  cases x with
+  | masked r m => exact List.any_eq_true.mpr ⟨_, h, by simp⟩
+  | _ => simpa [factImplied] using h
+
+/-- The check as `checkFunc` states it. -/
+theorem checkRegBlock_eq (cert : RegFactsCert) (f : Func) (b : Block) :
+    checkRegBlock cert f b = (edges b.term).all (fun e =>
+      match findBlock? f.blocks.toList e.target with
+      | none => true
+      | some tb =>
+        let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
+          tb.params e.args
+        (entryFacts cert f e.target).all (factImplied out)) := by
+  unfold checkRegBlock
+  congr 1
+  funext e
+  split
+  · rfl
+  · exact allInOrder_eq _ _ _ (factImplied_of_mem _)
 
 /-- Composing per-block register-fact checks discharges `checkFunc` without monolithic reduction. -/
 theorem checkFunc_of_blocks {cert : RegFactsCert} {f : Func}
     (h : ∀ b ∈ f.blocks.toList, checkRegBlock cert f b = true) :
     checkFunc cert f = true :=
-  List.all_eq_true.mpr fun b hb => Bool.or_eq_true_iff.mpr (Or.inr (h b hb))
+  List.all_eq_true.mpr fun b hb =>
+    Bool.or_eq_true_iff.mpr (Or.inr ((checkRegBlock_eq cert f b).symm.trans (h b hb)))
 
 /-- List-level bridge from `all (checkRegBlock cert f)` to `checkFunc cert f`. -/
 theorem checkFunc_of_listAll {cert : RegFactsCert} {f : Func}
@@ -45,6 +68,46 @@ theorem checkRegBlocks_cons {cert : RegFactsCert} {f : Func} {b : Block} {bs : L
     (hbs : bs.all (checkRegBlock cert f) = true) :
     (b :: bs).all (checkRegBlock cert f) = true := by
   simp only [List.all_cons, hb, hbs, Bool.and_self]
+
+/-! ### The reachable blocks as one number
+
+`useReach` computes the reachable blocks again and reads them, one list cell at a time, for every edge. The
+certificate checks it on the reachable blocks already stated (`reachEq`), with their bits in one number,
+whose tests the kernel computes natively. -/
+
+def reachBits : List Bool → Nat
+  | [] => 0
+  | b :: l => 2 * reachBits l + cond b 1 0
+
+theorem testBit_reachBits : ∀ (l : List Bool) (i : Nat), (reachBits l).testBit i = l[i]?.getD false
+  | [], i => by simp [reachBits]
+  | b :: l, 0 => by cases b <;> simp [reachBits, Nat.testBit_zero, Nat.add_mod, Nat.mul_mod_right]
+  | b :: l, i + 1 => by
+    have h : (2 * reachBits l + cond b 1 0) / 2 = reachBits l := by cases b <;> simp <;> omega
+    rw [reachBits, Nat.testBit_succ, h, testBit_reachBits l i]
+    simp
+
+/-- `useReachFor`, on the bits of the reachable blocks. A target's block is searched for only when the
+    target is not reached. -/
+def useReachBits (bits : Nat) (nonEmpty : Bool) (blocks : List Block) : Bool :=
+  nonEmpty && bits.testBit 0 &&
+    blocks.all fun b =>
+      !(bits.testBit b.id) ||
+      (edges b.term).all fun e => bits.testBit e.target || (findBlock? blocks e.target).isNone
+
+theorem useReachFor_of_reach {reach : Array Bool} {nonEmpty result : Bool} {f : Func}
+    (hr : reachableSet f = reach)
+    (h : useReachBits (reachBits reach.toList) nonEmpty f.blocks.toList = result) :
+    useReachFor nonEmpty f = result := by
+  have g : ∀ i : Nat, reach[i]?.getD false = (reachBits reach.toList).testBit i := fun i => by
+    rw [testBit_reachBits, Array.getElem?_toList]
+  rw [← h]
+  unfold useReachFor useReachBits
+  simp only [hr, g]
+  congr 1
+  refine congrArg _ (funext fun b => ?_)
+  refine congrArg _ (congrArg _ (funext fun e => ?_))
+  cases findBlock? f.blocks.toList e.target <;> simp
 
 /-! ### One function, and one group of its blocks, at a time
 
@@ -98,6 +161,7 @@ theorem checkFunc_of_parts {cert loc : RegFactsCert} {f : Func} {reach : Array B
     simp only [regBlockOk, checkRegBlock, hl]
   subst hr hu
   rw [hb] at h
+  simp only [checkRegBlock_eq] at h
   exact h
 
 /-- The call sites of one block, as `sites` lists them. -/
@@ -235,13 +299,41 @@ def checkNarrowBlock (cert : NarrowFactsCert)
     | none => true
     | some tb =>
       let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
-      (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact
+      allInOrder (entailsNarrowFact out) out (entryNarrowFacts cert f e.target)
+
+theorem entailsNarrowFact_of_mem (fs : List NarrowFact) (x : NarrowFact) (h : x ∈ fs) :
+    entailsNarrowFact fs x = true := by
+  cases x with
+  | reg rf =>
+    cases rf with
+    | masked r m => exact List.any_eq_true.mpr ⟨_, h, by simp⟩
+    | isBit r => exact List.any_eq_true.mpr ⟨_, h, by simp⟩
+    | _ => simpa [entailsNarrowFact] using h
+  | stackSlot off m => exact List.any_eq_true.mpr ⟨_, h, by simp⟩
+  | _ => simpa [entailsNarrowFact] using h
+
+theorem checkNarrowBlock_eq (cert : NarrowFactsCert) (f : Func) (b : Block) :
+    checkNarrowBlock cert f b =
+      (let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
+       (narrowEdges after b.term).all fun e =>
+         match findBlock? f.blocks.toList e.target with
+         | none => true
+         | some tb =>
+           let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
+           (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact) := by
+  unfold checkNarrowBlock
+  dsimp only
+  congr 1
+  funext e
+  split
+  · rfl
+  · exact allInOrder_eq _ _ _ (entailsNarrowFact_of_mem _)
 
 /-- Composing per-block narrow-mask checks discharges `checkNarrowFunc`. -/
 theorem checkNarrowFunc_of_blocks {cert : NarrowFactsCert}
     {f : Func} (h : ∀ b ∈ f.blocks.toList, checkNarrowBlock cert f b = true) :
     checkNarrowFunc cert f = true :=
-  List.all_eq_true.mpr fun b hb => Bool.or_eq_true_iff.mpr (Or.inr (h b hb))
+  List.all_eq_true.mpr fun b hb => Bool.or_eq_true_iff.mpr (Or.inr ((checkNarrowBlock_eq cert f b).symm.trans (h b hb)))
 
 /-- List-level bridge from `all (checkNarrowBlock cert f)` to `checkNarrowFunc cert f`. -/
 theorem checkNarrowFunc_of_listAll {cert : NarrowFactsCert}
@@ -271,6 +363,7 @@ theorem checkNarrowFunc_of_parts {cert loc : NarrowFactsCert} {f : Func} {reach 
     simp only [narrowBlockOk, checkNarrowBlock, hl]
   subst hr hu
   rw [hb] at h
+  simp only [checkNarrowBlock_eq] at h
   exact h
 
 /-- The call sites of one block, as `narrowSites` lists them. -/

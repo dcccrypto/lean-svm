@@ -397,7 +397,7 @@ theorem topLoop_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : 
     rw [is, ite_eq_right notFull, List.drop_eq_getElem_cons lt, List.zipIdx_cons, List.foldlM_cons]
     simp only [Bind.bind, SolanaM.bind, load, more, ite_false]
     refine Matches.bind (topBody_run u top F R lt) fun d1 _ s1 _ after => ?_
-    simp only [after.fixed.next q lt, next]
+    simp only [after.fixed.next q lt (after.full q lt), next]
     exact ih (q + 1) s1 d1 (by omega) lt after
 
 end

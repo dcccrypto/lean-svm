@@ -2,11 +2,9 @@
   LeanSVM.Verify.Pure
   Purity predicate `PureM (m : SolanaM α)` stating that any successful execution preserves
   the entire `SvmState` unchanged (`m s = .ok a s' → s' = s`), closed under `pure`, `fail`,
-  `require`, `bind`, `ite`/`dite`, `match`, and bounded loops, with instances for ALL read-only
+  `require`, `bind`, `ite`/`dite`, `match`, and bounded loops, with instances for the read-only
   `SolanaM` primitives (`loadU*`, `rawLoadU*`, `checked*`, `pubkeyEq`, `require*`, `AccountView.*`,
   `Input.parse*`, `Input.parseStrict*`, `Input.parseIxOnly`, `Input.skipAccounts`, etc.).
-
-  Pure Lean 4 kernel: 0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`.
 -/
 import LeanSVM.Types
 import LeanSVM.Runtime

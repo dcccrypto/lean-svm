@@ -265,8 +265,8 @@ theorem cpiCalleeIsWritable_implies_cpiMetaAllowsWrite (mem : UInt64 → UInt8)
        (so all `defaultCpiHandler_*_ok` specs hold automatically with no assumed SPL laws).
     2. Arbitrary External Callees (e.g., custom AMM matchers, third-party protocols):
        When `inv` targets any external program (`¬ isSplTokenV1Inv mem inv ∧ ¬ isSystemProgInv mem inv ∧
-       ¬ isProgInv progId mem inv`; note self-CPI `isProgInv progId` is unconstrained because callers
-       like Percolator never self-invoke), `h` may run any arbitrary code, constrained only by
+       ¬ isProgInv progId mem inv`; a call into `progId` itself is not constrained: the policy says
+       nothing about what such a callee does), `h` may run any arbitrary code, constrained only by
        Agave's exact multi-meta runtime isolation rules (`cpiMetaAllowsWrite` checks all metas
        matching `info.keyPtr`, not just meta index 0!):
        - Read-only infos (`cpiMetaAllowsWrite = false`): no mutations (neither data, nor

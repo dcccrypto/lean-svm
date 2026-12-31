@@ -7,21 +7,21 @@
        structurally recursive predicate), any vacuous statement (a `False`
        or closed refutable antecedent, a `True` conclusion, or a conclusion repeating one of its
        own hypotheses, `P → P`), and any proof existential `∃ h : P, Q` whose closed domain and
-       body are both trivially true (v4; `False`/`True` are also recognized behind transparent
-       definitions, e.g. `def Fal : Prop := False`; v5: compound trivially false/true shapes
+       body are both trivially true (`False`/`True` are also recognized behind transparent
+       definitions, e.g. `def Fal : Prop := False`; also compound trivially false/true shapes
        `¬ True`, `False ∧ _`, `∀ _ : Unit, False`, `True ∨ _`, `p ↔ p`, `IdP p → p`, also behind
-       `@[irreducible]` definitions), AND verifies strictly standard axioms
+       `@[irreducible]` definitions), and verifies strictly standard axioms
        `[propext, Classical.choice, Quot.sound]`.
     2. `checkRecordLinkage` / `auditRecordLinkage` / `auditRecordLinkageMulti`:
        inspects a witness-record structure `S` and one or more validator predicates/theorems,
-       verifying that EVERY non-exempt field of `S` is actually projected/referenced
+       verifying that every non-exempt field of `S` is actually projected/referenced
        (directly via `.proj`, via `S.field` constants, via `casesOn`/`rec` destructuring, or
-       inside helper predicates mentioning `S`) — catching unlinked witness fields at build time!
+       inside helper predicates mentioning `S`) — catching unlinked witness fields at build time.
     3. `auditWitnessStructures`: scans every theorem in a namespace prefix whose conclusion
        existentially quantifies a witness record `S` (or `List S` / `Option S`) and verifies
        that every non-exempt field of `S` is projected/constrained in the existential body.
 
-  Zero extra axioms (`Lean.MetaM` metaprogramming utility only; never used in proofs).
+  Zero extra axioms (`Lean.MetaM` metaprogramming utility only).
 -/
 module
 
@@ -164,8 +164,8 @@ private def autoCloses (goalTy : Expr) : MetaM Bool := do
       { env := some env, entries := ({} : Std.HashMap (Nat × Expr) Bool).insert key res }
   return res
 
-/-- Head-normalize a proposition for the vacuity checks: `whnf` with ALL transparency, so plain
-    AND `@[irreducible]` definitions are seen through (Grok R52 F2: `def FalNot := ¬ True`,
+/-- Head-normalize a proposition for the vacuity checks: `whnf` with all transparency, so plain
+    and `@[irreducible]` definitions are seen through (`def FalNot := ¬ True`,
     `@[irreducible] def FalIrr := False`). Heartbeat-bounded; on timeout/failure the input. -/
 private def whnfProp (e : Expr) : MetaM Expr := do
   let hb ← IO.getNumHeartbeats
@@ -193,7 +193,7 @@ private def typeInhabited (a : Expr) : MetaM Bool := do
       (fun _ => return false)
 
 /-- Trivial truth value of a proposition, its closed parts seen through every definition
-    (`whnfProp`, v5, Grok R52 F2/F4): `some false` for `False`, `¬ True`, `False ∧ _`, `_ ∧ False`, `False ∨ False`,
+    (`whnfProp`): `some false` for `False`, `¬ True`, `False ∧ _`, `_ ∧ False`, `False ∨ False`,
     `∀ x : A, False` with `A` inhabited (or trivially true), and (only with `closedEq`, i.e. for
     antecedents) a closed equation refutable by `simp`/`omega`, e.g. `(1 : Nat) = 0`; `some true`
     for `True`, `True ∨ _`, `True ∧ True`, `p ↔ p`, `_ → True`, `False → _` (and, only with
@@ -319,7 +319,7 @@ private partial def looseWitnesses (fv : FVarId) (witnesses : Array FVarId) (par
       if ← usable.anyM (hasBindingConstraint w · fuel seen #[]) then left := left.filter (· != w)
   return left
 
-/-- Argument `i` of the structurally recursive predicate `name` is constrained by EVERY equation of the predicate
+/-- Argument `i` of the structurally recursive predicate `name` is constrained by every equation of the predicate
     (an equation with right side `False` has no witness and does not count), without the help of the arguments at the
     positions `loose`. In one equation it is constrained if
     - the right side constrains a variable of the pattern at `i`, where the same argument of a recursive call counts
@@ -490,7 +490,7 @@ private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
             -- Unused proof binder whose closed domain is itself a tautology (`0 = 0`, `1 ≠ 0`).
             warns := warns.push s!"{thmName}: TAUTOLOGICAL proof binder `{n}` (closed domain is trivially true)"
           else if ← autoCloses (← mkForallFVars #[fvar] instBody) then
-            -- `∃ h : 0 = 0, h = h`: the closed domain AND the body are trivially true (v4).
+            -- `∃ h : 0 = 0, h = h`: the closed domain and the body are trivially true.
             warns := warns.push
               s!"{thmName}: TAUTOLOGICAL proof existential `{n}` (closed domain and body are trivially true)"
         return warns ++ (← scanExpr thmName dom fuel seen) ++ (← scanExpr thmName instBody fuel seen)
@@ -661,13 +661,13 @@ def auditNamespaces (prefixes : List String) (allowEmpty : Bool := false) (revie
   auditPrefixes false prefixes allowEmpty reviewed
 
 /-- `auditNamespace` restricted to theorems declared in the current module: folds only the module-local
-    constants, never the imported environment. Theorems under `nsPrefix` from imported modules are NOT
+    constants, never the imported environment. Theorems under `nsPrefix` from imported modules are not
     audited, so use `auditNamespace` for prefixes that span modules. -/
 def auditCurrentModule (nsPrefix : String) (allowEmpty : Bool := false) : MetaM Unit :=
   auditPrefixes true [nsPrefix] allowEmpty
 
-/-- Audit every `thmInfo` constant (public AND private) whose user name starts with `nsPrefix`
-    for vacuous/unused existentials AND non-standard axioms (outside the three standard axioms).
+/-- Audit every `thmInfo` constant (public and private) whose user name starts with `nsPrefix`
+    for vacuous/unused existentials and non-standard axioms (outside the three standard axioms).
     Throws an error if any violation is found.
 
     `reviewed` lists theorems (by user name) that a person has checked: their witnesses are constrained, in a way
@@ -701,7 +701,7 @@ private def stripLambdas : Nat → Expr → Nat × Expr
     (k + 1, b)
   | _, e => (0, e)
 
-/-- Names of auto-generated structure eliminators/recursors that must NOT be unfolded
+/-- Names of auto-generated structure eliminators/recursors that must not be unfolded
     when collecting referenced fields (since `casesOn` projects every field in its own body). -/
 private def isStructEliminator (structName cName : Name) : Bool :=
   cName == structName ++ `casesOn ||
@@ -796,7 +796,7 @@ private def getValidatorExpr (validatorName : Name) : MetaM Expr := do
   | none =>
     throwError s!"[Record Linkage Audit] Constant `{validatorName}` not found in environment."
 
-/-- Return the list of non-exempt fields of structure `structName` that are NEVER
+/-- Return the list of non-exempt fields of structure `structName` that are never
     projected or referenced in `validatorName`. -/
 def checkRecordLinkage (structName : Name) (validatorName : Name)
     (exemptFields : List Name := []) : MetaM (List Name) := do
@@ -812,10 +812,9 @@ def checkRecordLinkage (structName : Name) (validatorName : Name)
       missing := missing.push f
   return missing.toList
 
-/-- **Single-Validator Record Linkage Audit (`auditRecordLinkage`)**:
-    Verifies that EVERY non-exempt field of witness structure `structName` is actually
+/-- Verifies that every non-exempt field of witness structure `structName` is actually
     projected/referenced in `validatorName` (e.g. `SettleRecord.linkedToChain` or
-    `SettleRecord.valid`). Fails the build immediately if any field is forgotten! -/
+    `SettleRecord.valid`). Fails the build immediately if any field is forgotten. -/
 def auditRecordLinkage (structName : Name) (validatorName : Name)
     (exemptFields : List Name := []) : MetaM Unit := do
   let missing ← checkRecordLinkage structName validatorName exemptFields
@@ -823,9 +822,8 @@ def auditRecordLinkage (structName : Name) (validatorName : Name)
     throwError s!"[Record Linkage Audit FAILED] `{validatorName}` never references field(s) {missing} of `{structName}`!"
   IO.println s!"[Record Linkage Audit PASSED] `{validatorName}` references all non-exempt fields of `{structName}`."
 
-/-- **Multi-Validator Record Linkage Audit (`auditRecordLinkageMulti`)**:
-    Verifies that across a list of validator predicates/theorems `validatorNames`
-    (e.g. `[``SettleRecord.valid, ``SettleRecord.linkedToChain]`), EVERY non-exempt field
+/-- Verifies that across a list of validator predicates/theorems `validatorNames`
+    (e.g. `[``SettleRecord.valid, ``SettleRecord.linkedToChain]`), every non-exempt field
     of `structName` is projected/referenced by at least one validator. -/
 def auditRecordLinkageMulti (structName : Name) (validatorNames : List Name)
     (exemptFields : List Name := []) : MetaM Unit := do
@@ -898,9 +896,8 @@ private partial def scanWitnessExpr (env : Environment) (thmName : Name)
       return issues ++ sub
   | _ => return #[]
 
-/-- **Namespace Witness-Structure Audit (`auditWitnessStructures`)**:
-    Scans every theorem in `nsPrefix` whose type existentially quantifies a witness structure
-    `S ∈ structNames` (or `List S` / `Option S` / `Array S`), and fails the build if ANY
+/-- Scans every theorem in `nsPrefix` whose type existentially quantifies a witness structure
+    `S ∈ structNames` (or `List S` / `Option S` / `Array S`), and fails the build if any
     non-exempt field of `S` is never projected/referenced in the existential body (transitively
     through any called validator/helper predicates mentioning `S`). -/
 def auditWitnessStructures (nsPrefix : String) (structNames : List Name)
@@ -931,7 +928,7 @@ def auditWitnessStructures (nsPrefix : String) (structNames : List Name)
 section Tests
 open Lean Elab Command Term
 
-/-- Plain (semireducible, non-`simp`) definitions hiding `False` / `True` (Grok R45 F3). -/
+/-- Plain (semireducible, non-`simp`) definitions hiding `False` / `True`. -/
 private def HygFal : Prop := False
 private def HygTru : Prop := True
 
@@ -974,7 +971,7 @@ private def expectAccepted (label : String) (stx : Syntax) : TermElabM Unit := d
   expectRejected "proof 0=0" (← `(∃ _h : (0 : Nat) = 0, True))
   expectRejected "proof 1≠0" (← `(∃ _h : (1 : Nat) ≠ 0, True))
   expectRejected "proof 0=0 body" (← `(∃ _h : (0 : Nat) = 0, (0 : Nat) = 0))
-  -- v4 (Grok R19 + lean-svm#48): vacuous statements, trivial proof existentials, `HEq`
+  -- vacuous statements, trivial proof existentials, `HEq`
   expectRejected "False antecedent" (← `(False → (1 : Nat) = 2))
   expectRejected "closed refutable antecedent" (← `((1 : Nat) = 0 → (5 : Nat) = 6))
   expectRejected "True conclusion" (← `(∀ _h : True, True))
@@ -983,7 +980,7 @@ private def expectAccepted (label : String) (stx : Syntax) : TermElabM Unit := d
   expectRejected "proof ∃ h : 0=0, h=h" (← `(∃ h : (0 : Nat) = 0, h = h))
   expectRejected "HEq x x" (← `(∃ x : Nat, HEq x x))
   expectRejected "∃ inside Prop HEq" (← `(HEq (∃ _x : Nat, True) True))
-  -- Grok R45 F3: `False` / `True` hidden behind a plain `def`
+  -- `False` / `True` hidden behind a plain `def`
   expectRejected "def False antecedent" (← `(HygFal → (1 : Nat) = 2))
   expectRejected "def True proof domain" (← `(∃ _h : HygTru, (1 : Nat) = 1))
   expectRejected "def True conclusion" (← `(∀ n : Nat, n = 0 → HygTru))

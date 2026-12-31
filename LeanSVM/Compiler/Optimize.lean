@@ -29,7 +29,7 @@ namespace LeanSVM.Compiler
 structure VRange where
   lo : Nat
   hi : Nat
-  deriving Repr, BEq, Inhabited
+  deriving Repr, DecidableEq, Hashable, Inhabited
 
 namespace VRange
 

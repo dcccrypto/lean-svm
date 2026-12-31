@@ -150,7 +150,7 @@ private theorem scanExtensions_complete {s : SvmState} {ptr : Ptr} {selector : U
       simpa [h0, h1, bind, SolanaM.bind, loadU16, rawLoadU16, SolanaM.require,
         SolanaM.pure, present, known, header, fits, hPolicy, hKycPolicy] using ih
 
-/-- Exact success behavior, including the input state frame and full suffix validation. -/
+/-- Success behavior, including the input state frame and full suffix validation. -/
 theorem scanExtensions_ok_iff {s s' : SvmState} {ptr remaining cursor found result : UInt64}
     {selector : UInt32} :
     scanExtensions ptr remaining cursor found selector s = .ok result s' ↔
@@ -377,7 +377,7 @@ private theorem pubkey_eq_words_iff (s : SvmState) (key : Ptr) (w0 w1 w2 w3 : UI
   rw [u64_add_0]
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Pubkey.mk.injEq, and_assoc]
 
-/-- Exact semantics of `keyIsSplToken`: pure read returning whether `key` equals `splTokenProgId`. -/
+/-- Semantics of `keyIsSplToken`: pure read returning whether `key` equals `splTokenProgId`. -/
 theorem keyIsSplToken_spec (key : Ptr) (b : Bool) (s s' : SvmState) :
     keyIsSplToken key s = .ok b s' ↔
       s' = s ∧ b = decide (readPubkey s key = splTokenProgId) := by
@@ -385,7 +385,7 @@ theorem keyIsSplToken_spec (key : Ptr) (b : Bool) (s s' : SvmState) :
   simp only [SvmStep.ok.injEq]
   exact ⟨fun ⟨hb, hs⟩ => ⟨hs.symm, hb.symm⟩, fun ⟨hs, hb⟩ => ⟨hb.symm, hs.symm⟩⟩
 
-/-- Exact semantics of `keyIsToken2022`: pure read returning whether `key` equals `splToken2022ProgId`. -/
+/-- Semantics of `keyIsToken2022`: pure read returning whether `key` equals `splToken2022ProgId`. -/
 theorem keyIsToken2022_spec (key : Ptr) (b : Bool) (s s' : SvmState) :
     keyIsToken2022 key s = .ok b s' ↔
       s' = s ∧ b = decide (readPubkey s key = splToken2022ProgId) := by
@@ -396,7 +396,7 @@ theorem keyIsToken2022_spec (key : Ptr) (b : Bool) (s s' : SvmState) :
 instance (key : Ptr) : PureOp (keyIsSplToken key) :=
   ⟨fun s _ _ h => (keyIsSplToken_spec key _ s _).mp h |>.1⟩
 
-/-- Exact semantics of `checkTokenOr2022ProgWithErr`: succeeds iff state is unchanged and `tokProg`'s key
+/-- Semantics of `checkTokenOr2022ProgWithErr`: succeeds iff state is unchanged and `tokProg`'s key
     is canonical SPL Token (`splTokenProgId`) or canonical Token-2022 (`splToken2022ProgId`). -/
 theorem checkTokenOr2022ProgWithErr_ok_iff (tokProg : AccountView) (err : UInt64) (s s' : SvmState) :
     checkTokenOr2022ProgWithErr tokProg err s = .ok () s' ↔
@@ -426,7 +426,7 @@ private theorem requireAccountType_ok_iff {acc : AccountView} {expected : UInt8}
       s' = s ∧ HasAccountType s acc expected len :=
   ⟨requireAccountType_sound, fun ⟨rfl, h⟩ => requireAccountType_complete h⟩
 
-/-- Exact success characterization of `requireKycMintTlv`. -/
+/-- Success characterization of `requireKycMintTlv`. -/
 theorem requireKycMintTlv_ok_iff {acc : AccountView} {s s' : SvmState} :
     requireKycMintTlv acc s = .ok () s' ↔
       let len := s.readU64 (acc + ABI.accDataLenOffset)
@@ -606,7 +606,7 @@ private instance (ptr len : UInt64) (sel : UInt32) :
     PureOp (scanAccountExtensions ptr len sel) :=
   ⟨fun _ _ _ h => (scanAccountExtensions_ok_iff.mp h).1⟩
 
-/-- Exact success characterization (soundness and completeness) of `requireCollateralMint`. -/
+/-- Success characterization (soundness and completeness) of `requireCollateralMint`. -/
 theorem requireCollateralMint_ok_iff {mint tokProg : AccountView} {decimals : UInt8}
     {allowKyc : Bool} {ownerErr lenErr uninitErr paramErr : UInt64} {s s' : SvmState} :
     requireCollateralMint mint tokProg decimals allowKyc ownerErr lenErr uninitErr paramErr s = .ok () s' ↔
@@ -762,7 +762,7 @@ theorem requireCollateralMint_rejects_accounting_extensions
     · exact Bool.noConfusion (hKycRej.symm.trans hRes)
 
 /-- Any extended mint (`dataLen ≠ 82`) containing `PermanentDelegate` (`ty = 12`) is rejected by
-    `requireCollateralMint` unconditionally (for BOTH `allowKyc = false` and `allowKyc = true`). -/
+    `requireCollateralMint` unconditionally (for both `allowKyc = false` and `allowKyc = true`). -/
 theorem requireCollateralMint_rejects_permanentDelegate
     {mint tokProg : AccountView} {decimals : UInt8} {allowKyc : Bool}
     {ownerErr lenErr uninitErr paramErr : UInt64} {s s' : SvmState}

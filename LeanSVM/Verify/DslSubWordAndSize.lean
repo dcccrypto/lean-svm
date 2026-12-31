@@ -13,10 +13,10 @@ namespace LeanSVM.Verify.DslSubWordAndSize
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslEvent
 
-/-! ### Section 1: Item `#20` — Exact-Size & Max-Size Account Checks -/
+/-! ### Exact-size and maximum-size account checks -/
 
 /-- Check that account slot `i` has exact serialized byte length `exactLen`, failing with `err`
-    on BOTH undersize and oversize accounts (one single `==` check in BPF). -/
+    on both undersize and oversize accounts (one single `==` check in BPF). -/
 @[inline] def requireExactSize {ι : Type} {l : Nat} (i : ι) (exactLen : UInt64)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   Query.size i >>= fun s => Query.check (s == exactLen) err
@@ -60,7 +60,7 @@ theorem requireMaxSize_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (maxLen err : 
       UInt64.ofNat (x.acct i).data.size ≤ maxLen := by
   simp [requireMaxSize, Query.size, Query.check, Query.query_bind]
 
-/-! ### Section 2: Item `#21` — Sub-Word `u8` / `u16` / `u32` Writes + Generic Frame Lemmas -/
+/-! ### Writes of a `u8`, `u16` or `u32` inside a word, and their frame lemmas -/
 
 /-- Replace byte `lane` (`0 ≤ lane < 8`) of a little-endian 64-bit word `orig` with `v : UInt8`.
     Compiles to straight-line BPF `and` / `shl` / `or` with zero heap allocation. -/
@@ -91,7 +91,7 @@ theorem requireMaxSize_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (maxLen err : 
 @[inline] def putU32 (wordOff lane origWord : UInt64) (v : UInt32) (next : LeanSVM.Writes) : LeanSVM.Writes :=
   LeanSVM.Writes.put wordOff (patchWordU32 origWord lane v) next
 
-/-! #### Bit-Exact Byte-Lane Foundations (Pure Kernel) -/
+/-! #### Byte lanes of a word -/
 
 private theorem u64ToLeBytes_len (w : UInt64) : (u64ToLeBytes w).length = 8 := rfl
 
@@ -264,8 +264,8 @@ private theorem patch_word_byte_general (a : ByteArray) (wordOff lane width : Na
 
 /-! #### Public Generic Frame Lemmas for `putU8`, `putU16`, `putU32` -/
 
-/-- **MASTER BYTE LEMMA (`patchU8_byte`)**: Patching `wordOff` with `patchWordU8` sets byte
-    `wordOff + lane` to `v` and leaves EVERY other byte `j ≠ wordOff + lane` unchanged! -/
+/-- Patching `wordOff` with `patchWordU8` sets byte
+    `wordOff + lane` to `v` and leaves every other byte `j ≠ wordOff + lane` unchanged. -/
 theorem patchU8_byte (a : ByteArray) (wordOff lane : Nat) (v : UInt8)
     (hFit : wordOff + 8 ≤ a.size) (hLane : lane < 8) (j : Nat) :
     byteArrayRead (patch a wordOff (u64ToLeBytes (patchWordU8 (byteArrayReadU64 a wordOff)
@@ -298,8 +298,8 @@ theorem putU8_read_other_byte (a : ByteArray) (wordOff lane : Nat) (v : UInt8)
       (UInt64.ofNat lane) v))) j = byteArrayRead a j := by
   rw [patchU8_byte a wordOff lane v hFit hLane j, ite_eq_right_iff.mpr fun h => absurd h hNe]
 
-/-- **MASTER BYTE LEMMA (`patchU16_byte`)**: Patching `wordOff` with `patchWordU16` sets bytes
-    `wordOff + lane .. wordOff + lane + 1` to `v`'s LE bytes and preserves every other byte! -/
+/-- Patching `wordOff` with `patchWordU16` sets bytes
+    `wordOff + lane .. wordOff + lane + 1` to `v`'s LE bytes and preserves every other byte. -/
 theorem patchU16_byte (a : ByteArray) (wordOff lane : Nat) (v : UInt16)
     (hFit : wordOff + 8 ≤ a.size) (hLane : lane + 2 ≤ 8) (j : Nat) :
     byteArrayRead (patch a wordOff (u64ToLeBytes (patchWordU16 (byteArrayReadU64 a wordOff)
@@ -349,8 +349,8 @@ theorem putU16_read_other_byte (a : ByteArray) (wordOff lane : Nat) (v : UInt16)
       (UInt64.ofNat lane) v))) j = byteArrayRead a j := by
   rw [patchU16_byte a wordOff lane v hFit hLane j, ite_eq_right_iff.mpr fun h => by omega]
 
-/-- **MASTER BYTE LEMMA (`patchU32_byte`)**: Patching `wordOff` with `patchWordU32` sets bytes
-    `wordOff + lane .. wordOff + lane + 3` to `v`'s LE bytes and preserves every other byte! -/
+/-- Patching `wordOff` with `patchWordU32` sets bytes
+    `wordOff + lane .. wordOff + lane + 3` to `v`'s LE bytes and preserves every other byte. -/
 theorem patchU32_byte (a : ByteArray) (wordOff lane : Nat) (v : UInt32)
     (hFit : wordOff + 8 ≤ a.size) (hLane : lane + 4 ≤ 8) (j : Nat) :
     byteArrayRead (patch a wordOff (u64ToLeBytes (patchWordU32 (byteArrayReadU64 a wordOff)

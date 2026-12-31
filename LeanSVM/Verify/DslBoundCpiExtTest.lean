@@ -169,7 +169,7 @@ private theorem mkWitness_accMemLo_zero (storedPk progPk : Pubkey) :
   rfl
 
 private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
-    (infos : List CpiAccountInfo) (hNone : inv.callerSlots = [])
+    (infos : List CpiAccountInfo)
     (hRO : ∀ info ∈ infos, cpiMetaAllowsWrite m inv info = false)
     (hLen : ∀ info ∈ infos, info.dataLen = memReadU64 m (info.lamportsPtr + 8)) :
     cpiDataLensValid m m inv infos = true := by
@@ -180,9 +180,8 @@ private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvoc
     have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx)) fun x hx => hLen x (List.mem_cons_of_mem info hx)
     unfold cpiDataLensValid
     simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, hLen info List.mem_cons_self,
-      beq_self_eq_true, Bool.true_or, hNone, cpiSlotAt, List.find?_nil, true_and]
+      beq_self_eq_true, Bool.true_or, true_and]
     unfold cpiDataLensValid at hRest
-    simp only [hNone, cpiSlotAt, List.find?_nil] at hRest
     exact hRest
 
 private theorem cpiTotalDataIncrease_same_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
@@ -244,6 +243,11 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (views := toAccountViews wCur wEntriesRO.list)
     (groups := 0) (count := 0)
     (aligned := by decide) (fit := by decide)
+    (plain := fun e he => by
+      simp only [toMetaEntries, wEntriesRO, BoundEntries.cons, BoundEntries.nil, List.map_cons, List.map_nil,
+        List.mem_singleton] at he
+      subst he
+      exact Or.inl rfl)
     (room := by
       unfold StackRoom
       rw [hSp1']
@@ -276,8 +280,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
       subst he
       refine ⟨vaultAcc, by simp [toAccountViews, wEntriesRO, BoundEntries.cons, BoundEntries.nil, wCur],
         rfl, ?_, fun h => absurd rfl h, fun h => absurd rfl h⟩
-      unfold AgaveAuto.CallerSlotConsistent
-      exact Or.inl (hLens1.trans hSlots0))
+      exact .of_empty (hLens1.trans hSlots0) (fun h => absurd h (by decide)))
     (baseOk := fun u _ hBaseEq _ hSome => by
       have hNone : s1.cpiBaselineMem = none := hBase1.trans hBase0
       rw [hBaseEq, hNone] at hSome
@@ -316,7 +319,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
           rw [hSp1']
           decide
         omega
-      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ (hWire.origDataLens.trans (hLens1.trans hSlots0)) hRO hLens,
+      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ hRO hLens,
         ?_, ?_, ?_⟩
       · rw [hH1, hH0]
       · exact beq_self_eq_true _

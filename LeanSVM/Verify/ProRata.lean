@@ -3,8 +3,6 @@
   Generic fixed-point, pro-rata pool distribution, ADL proportionality, share-pool
   anti-inflation, and bounded-step liveness lemmas (reusable across DeFi vaults,
   perpetuals, lending markets, and reward auctions).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.Memory
 
@@ -12,10 +10,10 @@ namespace LeanSVM.Verify
 
 /-! ### 1. Fixed-Point `mulDiv` / `mulDivCeil` Rounding & Monotonicity -/
 
-/-- Exact floor ratio `⌊a * b / d⌋`. -/
+/-- Floor ratio `⌊a * b / d⌋`. -/
 def mulDivNat (a b d : Nat) : Nat := (a * b) / d
 
-/-- Exact ceil ratio `⌈a * b / d⌉` (for `d > 0`). -/
+/-- Ceil ratio `⌈a * b / d⌉` (for `d > 0`). -/
 def mulDivCeilNat (a b d : Nat) : Nat := (a * b + (d - 1)) / d
 
 theorem mulDivNat_mul_le (a b d : Nat) :
@@ -54,20 +52,20 @@ theorem mulDivNat_roundtrip_le (a b d : Nat) (hb : 0 < b) (_hd : 0 < d) :
   apply mulDivNat_le_of_mul_le hb
   exact mulDivNat_mul_le a b d
 
-/-! ### 2. Pro-Rata Pool Distribution (Order-Independence & Issue #122 Non-Dilution) -/
+/-! ### 2. Pro-Rata Pool Distribution (order-independence and non-dilution) -/
 
-/-- Exact pro-rata claim `⌊p * R / T⌋` depends solely on `(p, R, T)` (order-independent). -/
+/-- Pro-rata claim `⌊p * R / T⌋` depends solely on `(p, R, T)` (order-independent). -/
 theorem proRata_payout_le_pool (p R T : Nat) (hp : p ≤ T) (hT : 0 < T) :
     mulDivNat p R T ≤ R := by
   apply mulDivNat_le_of_mul_le hT
   calc p * R ≤ T * R := Nat.mul_le_mul_right R hp
     _ = R * T := Nat.mul_comm T R
 
-/-- **Non-Dilutive Pro-Rata Step (Issue #122 class)**:
+/-- A pro-rata withdrawal does not dilute:
     When a claimant with weight `p ≤ T` withdraws their floored share `q = ⌊p * R / T⌋`,
     the remaining pool `R' = R - q` and remaining total `T' = T - p` preserve (and weakly
-    improve!) the per-unit ratio: `R * T' ≤ R' * T`.
-    Consequently, early claimers can NEVER dilute later claimers! -/
+    improve) the per-unit ratio: `R * T' ≤ R' * T`.
+    Consequently, early claimers can never dilute later claimers. -/
 theorem proRata_non_dilutive_step (p R T : Nat) (hp : p ≤ T) (hT : 0 < T) :
     let q := mulDivNat p R T
     q ≤ R ∧ R * (T - p) ≤ (R - q) * T := by
@@ -82,7 +80,7 @@ theorem proRata_non_dilutive_step (p R T : Nat) (hp : p ≤ T) (hT : 0 < T) :
     exact Nat.sub_add_cancel (Nat.mul_le_mul_right T hqLe)
   omega
 
-/-- **Corollary (Later Claimer Monotonicity)**:
+/-- Corollary (Later Claimer Monotonicity):
     After an early claimant takes `q = ⌊p * R / T⌋` (`p < T`), any remaining claimant `p2`
     receives at least their original pro-rata share: `⌊p2 * R / T⌋ ≤ ⌊p2 * (R - q) / (T - p)⌋`. -/
 theorem proRata_later_claimer_non_decreasing (p p2 R T : Nat) (hp : p < T) :
@@ -109,9 +107,8 @@ def listSum : List Nat → Nat
   | [] => 0
   | x :: xs => x + listSum xs
 
-/-- **Global Pool Solvency (`proRata_sum_le_pool`)**:
-    For ANY list of claimants `ps` with `∑ p_i ≤ T`, the sum of individual floored pro-rata
-    payouts `∑ ⌊p_i * R / T⌋` NEVER exceeds the pool `R`! -/
+/-- For any list of claimants `ps` with `∑ p_i ≤ T`, the sum of individual floored pro-rata
+    payouts `∑ ⌊p_i * R / T⌋` never exceeds the pool `R`. -/
 theorem proRata_sum_le_pool (ps : List Nat) (R T : Nat) (hT : 0 < T)
     (hSum : listSum ps ≤ T) :
     listSum (ps.map (fun p => mulDivNat p R T)) ≤ R := by
@@ -127,11 +124,10 @@ theorem proRata_sum_le_pool (ps : List Nat) (R T : Nat) (hT : 0 < T)
     simp only [List.map_cons, listSum, Nat.add_mul]
     exact Nat.add_le_add (mulDivNat_mul_le p R T) ih
 
-/-- **Pro-Rata ADL Sum Bound (`proRata_adl_sum_le_shortfall`)**:
-    When a bankruptcy shortfall `shortfall` lowers an ADL index from `adlOld` to `adlNew`
+/-- When a bankruptcy shortfall `shortfall` lowers an ADL index from `adlOld` to `adlNew`
     across opposite-side effective OI `totalOi` (with `(adlOld - adlNew) * totalOi ≤ shortfall * adlOld`),
     every individual opposite-side leg `q_i` loses the exact same proportional fraction
-    `(adlOld - adlNew) / adlOld`, and the sum of floored per-leg reductions is `≤ shortfall`! -/
+    `(adlOld - adlNew) / adlOld`, and the sum of floored per-leg reductions is `≤ shortfall`. -/
 theorem proRata_adl_sum_le_shortfall
     (legQtys : List Nat) (adlOld adlNew shortfall : Nat)
     (hAdlPos : 0 < adlOld) (_hAdlLe : adlNew ≤ adlOld)
@@ -336,7 +332,7 @@ theorem share_redeem_nav_monotone (sh V S : Nat) (hSh : sh ≤ S) (hS : 0 < S) :
     out ≤ V ∧ V * (S - sh) ≤ (V - out) * S :=
   proRata_non_dilutive_step sh V S hSh hS
 
-/-- **Zero-Profit Deposit-then-Redeem Round-Trip**:
+/-- Zero-Profit Deposit-then-Redeem Round-Trip:
     Depositing `d` into a live pool `(V, S)` (`V > 0, S > 0`) mints `sh = ⌊d * S / V⌋` shares,
     and immediately redeeming `sh` returns `⌊sh * (V + d) / (S + sh)⌋ ≤ d`. -/
 theorem share_mint_redeem_no_profit (d V S : Nat) (_hV : 0 < V) (hS : 0 < S) :
@@ -382,12 +378,11 @@ theorem ReachWithin.mono {α : Type} {Step : α → α → Prop} {k1 k2 : Nat} {
     | zero => omega
     | succ k2' => exact ReachWithin.step hs (ih (by omega))
 
-/-- **Generic Bounded-Step Liveness Combinator (`liveness_bounded_steps`)**:
-    Given a potential `measure : α → Nat`, an invariant `Inv : α → Prop`, and a target
+/-- Given a potential `measure : α → Nat`, an invariant `Inv : α → Prop`, and a target
     predicate `Goal : α → Prop`, if every `Inv`-state either already satisfies `Goal` (when
     `measure x = 0` or directly) OR admits a single permissionless `Step x y` preserving `Inv`
-    and strictly decreasing `measure y < measure x`, then ANY `Inv`-state reaches a `Goal`-state
-    within `≤ measure x` steps! -/
+    and strictly decreasing `measure y < measure x`, then any `Inv`-state reaches a `Goal`-state
+    within `≤ measure x` steps. -/
 theorem liveness_bounded_steps {α : Type} (Step : α → α → Prop)
     (Inv Goal : α → Prop) (measure : α → Nat)
     (hStep : ∀ x, Inv x → ¬ Goal x → ∃ y, Step x y ∧ Inv y ∧ measure y < measure x) :
@@ -457,12 +452,12 @@ private theorem mulDivCeilNat_exact_sandwich (a b d : Nat) (hd : 0 < d) :
   have hComm : (a * b + (d - 1)) / d * d = d * ((a * b + (d - 1)) / d) := Nat.mul_comm _ _
   omega
 
-/-- Exact scale cancellation for `mulDivNat`: `⌊a * (b * k) / (d * k)⌋ = ⌊a * b / d⌋` (`k > 0`). -/
+/-- Scale cancellation for `mulDivNat`: `⌊a * (b * k) / (d * k)⌋ = ⌊a * b / d⌋` (`k > 0`). -/
 theorem mulDivNat_mul_scale (a b d k : Nat) (hk : 0 < k) :
     mulDivNat a (b * k) (d * k) = mulDivNat a b d := by
   unfold mulDivNat; rw [← Nat.mul_assoc]; exact Nat.mul_div_mul_right (a * b) d hk
 
-/-- Exact scale cancellation for `mulDivCeilNat`: `⌈a * (b * k) / (d * k)⌉ = ⌈a * b / d⌉` (`d > 0, k > 0`). -/
+/-- Scale cancellation for `mulDivCeilNat`: `⌈a * (b * k) / (d * k)⌉ = ⌈a * b / d⌉` (`d > 0, k > 0`). -/
 theorem mulDivCeilNat_mul_scale (a b d k : Nat) (hd : 0 < d) (hk : 0 < k) :
     mulDivCeilNat a (b * k) (d * k) = mulDivCeilNat a b d := by
   unfold mulDivCeilNat
@@ -532,8 +527,7 @@ theorem payStepLoseDelta_unreduced (scale rawB delta : Nat) (hRaw : 0 < rawB) :
     rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (delta * scale) rawB]; omega
   exact Nat.div_eq_of_lt_le h1 h2
 
-/-- **Unreduced-Side Exact Round-Trip & Payout Invariance (`payStep_unreduced_exact`)**:
-    When `oi = rawB > 0`, win/lose index deltas both equal `delta * scale`, the round-trip
+/-- When `oi = rawB > 0`, win/lose index deltas both equal `delta * scale`, the round-trip
     returns `k0` identically, and scaled floor/ceil payouts cancel `scale`. -/
 theorem payStep_unreduced_exact (scale adlOne posScale rawB delta k0 : Nat)
     (hScale : 0 < scale) (hAdl : 0 < adlOne) (hPos : 0 < posScale) (hRaw : 0 < rawB) :
@@ -551,8 +545,7 @@ theorem payStep_unreduced_exact (scale adlOne posScale rawB delta k0 : Nat)
   · unfold payStepLose payStepWin; rw [hW, hL, Nat.add_sub_cancel]
   · intro hLe; rw [hL] at hLe; unfold payStepWin payStepLose; dsimp only; rw [hW, hL, Nat.sub_add_cancel hLe]
 
-/-- **Asymmetric Zero-Sum Solvency (`scaled_asymmetric_zero_sum`)**:
-    Across arbitrary winner/loser sides with `adlW * rawW ≤ adlOne * oiW`, `oiW ≤ oiL`, and
+/-- Across arbitrary winner/loser sides with `adlW * rawW ≤ adlOne * oiW`, `oiW ≤ oiL`, and
     `0 < rawL`, aggregate winner credits never exceed loser debits in raw or scaled units. -/
 theorem scaled_asymmetric_zero_sum
     (scale adlOne posScale oiW oiL rawW rawL adlW delta : Nat)
@@ -587,7 +580,7 @@ theorem scaled_asymmetric_zero_sum
           sum_le_mulDivCeilNat loseLegs dkL (posScale * scale) hDenPos
   exact ⟨hWin, hLose, hZeroSum, by simpa using hList [rawW] [rawL] (by simp) (by simp), hList⟩
 
-/-- **Asymmetric Zero-Sum Solvency for `payStepWinDelta` / `payStepLoseDelta`**. -/
+/-- Asymmetric Zero-Sum Solvency for `payStepWinDelta` / `payStepLoseDelta`. -/
 theorem payStep_asymmetric_zero_sum
     (scale adlOne posScale oiW oiL rawW rawL delta : Nat)
     (hScale : 0 < scale) (hAdl : 0 < adlOne) (hPos : 0 < posScale)
@@ -603,8 +596,7 @@ theorem payStep_asymmetric_zero_sum
   have h := scaled_asymmetric_zero_sum scale adlOne posScale oiW oiL rawW rawL (mulDivNat oiW adlOne rawW) delta hScale hAdl hPos hAdlW hOiLe hRawL
   exact ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
 
-/-- **Reduced-Side Round-Trip Drift Bound (`payStep_reduced_roundtrip_drift_bound`)**:
-    For any `0 < rawB` and `0 < adlOne` (including `oi < rawB`), a round-trip satisfies
+/-- For any `0 < rawB` and `0 < adlOne` (including `oi < rawB`), a round-trip satisfies
     `dkW ≤ dkL`, `dkL - dkW ≤ (delta * scale) / adlOne + 2`, and `k0 - k2 ≤ (delta * scale) / adlOne + 2`
     in both orders, with exact `k2 = k0` whenever `oi = rawB`. -/
 theorem payStep_reduced_roundtrip_drift_bound

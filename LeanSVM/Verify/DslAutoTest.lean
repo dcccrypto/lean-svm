@@ -46,6 +46,67 @@ def two : DslMultiWrite.VerifiedHandlerN 2 (Fin 3) 1 UInt64 UInt64 where
 
 example : one.toUpdateN.Safe := by dsl_safe one
 example : one.toUpdateN.Bounded := by dsl_bounded one
+/-- The writes of a record, built by a definition of its own. -/
+def record (a : UInt64) : Writes := Writes.put 0 a (Writes.put 40 a Writes.nil)
+
+def viaRecord : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { targets := fun _ => 0, specs := [(0, cell)], distinct := [], read := Query.word 0 0
+    compute := fun a _ => Pure.pure a, fields := fun _ _ _ a => record a, event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
+
+/-- An offset that a byte of the data chooses. -/
+def pick (k : UInt8) : UInt64 := if k == 0 then 8 else 16
+
+def chosen : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with read := do
+      let k ← Query.byte 0 0
+      Query.word 0 (pick k) }
+
+example : chosen.toUpdateN.Bounded := by dsl_bounded chosen
+
+/-- An account without a declared size, read only after the read has checked its size. -/
+def guarded : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with specs := [(0, cell), (2, {})], read := do
+      let size ← Query.size 2
+      let whole ← Query.branch (size == 64) (do return (← Query.byte 0 0) == 1) (Pure.pure false)
+      let a ← Query.branch whole (Query.word 2 8) (Pure.pure 0)
+      let b ← Query.branch whole (Query.word 2 48) (Pure.pure 0)
+      return a + b }
+
+example : guarded.toUpdateN.Bounded := by dsl_bounded guarded
+
+/-- A read of a trailing account found by its key, inside a `shared` check of account 0. -/
+def lookup : Query Unit 0 Unit := do
+  let flag ← Query.byte () 32
+  Query.branch (flag != 0)
+    (Query.findTrailing (.field () 0) 1 2 { owner := .program, minSize := 48 } do
+      let _ ← Query.word none 40
+      Query.pure ())
+    (Query.pure ())
+
+def trailing : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with read := do
+      Query.shared 0 lookup (fun a pid first count => lookup.run ⟨fun _ => a, ⟨0, 0⟩, pid, ⟨first, count⟩⟩)
+        (fun _ _ _ _ => rfl)
+      Query.word 0 0 }
+
+example : trailing.toUpdateN.Bounded := by dsl_bounded trailing
+
+/-- The newest entry of a ring: its place is computed from two `u32`s of the data, and the query compares the size of
+the account with it before it reads. -/
+def ring : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with specs := [(0, cell), (2, {})], read := do
+      let size ← Query.size 2
+      Query.check (size >= 64) 1
+      let len ← Query.tag 2 0
+      let cursor ← Query.tag 2 8
+      let index := if len == 0 then 0 else (cursor.toUInt64 + len.toUInt64 - 1) % len.toUInt64
+      let entry := 16 + index * 48
+      Query.check (size >= entry + 48) 1
+      Query.word 2 (entry + 8) }
+
+example : ring.toUpdateN.Bounded := by dsl_bounded ring
+
+example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
 
@@ -68,6 +129,18 @@ def stamp (now : UInt64) : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 (Bool × U
 
 example (now : UInt64) : (stamp now).toUpdateN.Safe := by dsl_safe stamp now
 example (now : UInt64) : (stamp now).toUpdateN.Bounded := by dsl_bounded stamp now
+
+/-- A read built from the handler's own queries: `dsl_bounded` unfolds them. -/
+def ownWord : Query (Fin 3) 1 UInt64 := Query.word 0 8
+
+def ownPair : Query (Fin 3) 1 (Bool × UInt64 × UInt64) := do
+  let a ← ownWord
+  return (true, a, a)
+
+def built : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 (Bool × UInt64 × UInt64) UInt64 :=
+  { one with read := ownPair }
+
+example : built.toUpdateN.Bounded := by dsl_bounded built
 
 /-- A write to an account that the handler does not declare writable. -/
 def readOnly : DslMultiWrite.VerifiedHandlerN 1 (Fin 1) 1 Unit Unit where

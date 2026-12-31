@@ -294,9 +294,9 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     exact cl.clean x out
   refine ⟨?_, clean, ?_, fun p lt nd => held _ _ (rep.markets p lt nd), held _ _ rep.taker, held _ _ rep.maker⟩
   · refine ⟨on, rep.fixed.passed, fun p lt nd => ?_, fun p lt => (passed_reads h C need clean lt).1,
-      fun p lt => nextCursor_slot C.b clean.clean (by
+      fun p lt nd => nextPassed_slot C.b clean.clean (by
           have := C.enough
-          omega),
+          omega) ((rep.fixed.passed p lt).2 nd).1,
       (low 0 (by omega)).trans rep.fixed.pidWord,
       (low 8 (by omega)).trans rep.fixed.answers, (low 16 (by omega)).trans rep.fixed.count,
       (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => (refWord j lt).trans (cl.refs j lt),

@@ -1,13 +1,10 @@
 /-
   LeanSVM.Verify.MathSpecs
-  Reusable pure rational floor/ceil/abs-diff toolkit AND exact compiled arithmetic,
+  Reusable pure rational floor/ceil/abs-diff toolkit and exact compiled arithmetic,
   rational-sandwich, metadata-preservation, read-non-interference, and stack/account
-  memory-frame specifications for ALL `LeanSVM.Math` (`mulDiv64`, `mulDiv64Ceil`, `isqrt64`)
+  memory-frame specifications for all `LeanSVM.Math` (`mulDiv64`, `mulDiv64Ceil`, `isqrt64`)
   and `LeanSVM` checked-arithmetic (`checkedAdd64`, `checkedSub64`, `checkedMul64`,
   `addU64At`, `subU64At`) primitives.
-
-  Pure Lean 4 kernel: 0 `sorry`, 0 `bv_decide`, 0 `native_decide`,
-  strictly `[propext, Classical.choice, Quot.sound]`.
 -/
 import LeanSVM.Math
 import LeanSVM.Verify.Footprint
@@ -20,16 +17,16 @@ open LeanSVM.Verify
 
 /-! ### 1. Pure Rational Floor / Ceil & Absolute-Difference Toolkit (`Nat`) -/
 
-/-- Exact integer floor multiply-divide `⌊(a * b) / d⌋` (`0` when `d = 0`). -/
+/-- Integer floor multiply-divide `⌊(a * b) / d⌋` (`0` when `d = 0`). -/
 def floorMulDiv (a b d : Nat) : Nat := (a * b) / d
 
-/-- Exact integer ceiling division `⌈a / d⌉` (`0` when `d = 0`). -/
+/-- Integer ceiling division `⌈a / d⌉` (`0` when `d = 0`). -/
 def ceilDiv (a d : Nat) : Nat := (a + d - 1) / d
 
-/-- Exact integer ceiling multiply-divide `⌈(a * b) / d⌉` (`0` when `d = 0`). -/
+/-- Integer ceiling multiply-divide `⌈(a * b) / d⌉` (`0` when `d = 0`). -/
 def ceilMulDiv (a b d : Nat) : Nat := ceilDiv (a * b) d
 
-/-- Exact unsigned absolute difference `|a - b|` on `Nat`. -/
+/-- Unsigned absolute difference `|a - b|` on `Nat`. -/
 def natAbsDiff (a b : Nat) : Nat := if a ≥ b then a - b else b - a
 
 /-! #### 1.1 Bridges to `LeanSVM.Verify.ProRata` & Floor Laws -/
@@ -52,7 +49,7 @@ theorem floorMulDiv_mul_le (a b d : Nat) (_hd : 0 < d) :
     floorMulDiv a b d * d ≤ a * b :=
   Nat.div_mul_le_self (a * b) d
 
-/-- Exact rational sandwich: `⌊a * b / d⌋ * d ≤ a * b < (⌊a * b / d⌋ + 1) * d`. -/
+/-- Rational sandwich: `⌊a * b / d⌋ * d ≤ a * b < (⌊a * b / d⌋ + 1) * d`. -/
 theorem floorMulDiv_exact_sandwich (a b d : Nat) (hd : 0 < d) :
     floorMulDiv a b d * d ≤ a * b ∧ a * b < (floorMulDiv a b d + 1) * d := by
   unfold floorMulDiv
@@ -85,7 +82,7 @@ theorem floorMulDiv_le_left (a b d : Nat) (h : b ≤ d) : floorMulDiv a b d ≤ 
 theorem floorMulDiv_le_right (a b d : Nat) (h : a ≤ d) : floorMulDiv a b d ≤ b := by
   rw [floorMulDiv_comm]; exact floorMulDiv_le_left b a d h
 
-/-- Exact complementary split: `b ≤ d → ⌊a * b / d⌋ + (a - ⌊a * b / d⌋) = a`. -/
+/-- Complementary split: `b ≤ d → ⌊a * b / d⌋ + (a - ⌊a * b / d⌋) = a`. -/
 theorem floorMulDiv_sub_exact (a b d : Nat) (h : b ≤ d) :
     floorMulDiv a b d + (a - floorMulDiv a b d) = a := by
   have hle := floorMulDiv_le_left a b d h; omega
@@ -110,7 +107,7 @@ theorem floorMulDiv_chained_le (a b c d1 d2 : Nat) (hd1 : 0 < d1) (hd2 : 0 < d2)
 theorem ceilDiv_zero (d : Nat) : ceilDiv 0 d = 0 := by
   unfold ceilDiv; cases d with | zero => simp | succ _ => exact Nat.div_eq_of_lt (by omega)
 
-/-- Exact ceiling lower bound: `d > 0 → a ≤ ⌈a / d⌉ * d`. -/
+/-- Ceiling lower bound: `d > 0 → a ≤ ⌈a / d⌉ * d`. -/
 theorem ceilDiv_mul_ge (a d : Nat) (hd : 0 < d) : a ≤ ceilDiv a d * d := by
   unfold ceilDiv
   have hEq := Nat.div_add_mod (a + d - 1) d
@@ -118,7 +115,7 @@ theorem ceilDiv_mul_ge (a d : Nat) (hd : 0 < d) : a ≤ ceilDiv a d * d := by
   have hComm : (a + d - 1) / d * d = d * ((a + d - 1) / d) := Nat.mul_comm _ _
   omega
 
-/-- Exact rational sandwich: `a ≤ ⌈a / d⌉ * d < a + d` for all `d > 0`. -/
+/-- Rational sandwich: `a ≤ ⌈a / d⌉ * d < a + d` for all `d > 0`. -/
 theorem ceilDiv_exact_sandwich (a d : Nat) (hd : 0 < d) :
     a ≤ ceilDiv a d * d ∧ ceilDiv a d * d < a + d := by
   unfold ceilDiv
@@ -266,7 +263,7 @@ private theorem writeU64_meta_eq (s : SvmState) (addr v : UInt64) :
     (s.writeU64 addr v).cpiHandler = s.cpiHandler :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Compatibility with the original state bound. Both paths now leave the entire state unchanged. -/
+/-- The state bound. Both paths leave the entire state unchanged. -/
 theorem mulDiv64_state_eq (a b denom q : UInt64) (s s' : SvmState)
     (h : Math.mulDiv64 a b denom s = .ok q s') :
     s' = s ∨ s' = { s with stackSp := s.stackSp - 8 }.writeU64 (s.stackSp - 8) q := by
@@ -303,7 +300,7 @@ theorem mulDiv64Ceil_preservesMeta (a b denom : UInt64) :
   · simp only [Bind.bind, SolanaM.bind, SolanaM.require, hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at h
     cases h
 
-/-- **Non-Interference**: `Math.mulDiv64` never depends on any pre-existing byte in `s.mem`. -/
+/-- Non-Interference: `Math.mulDiv64` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64 a b denom) := by
   intro s t hag
@@ -313,7 +310,7 @@ theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
     exact ⟨rfl, hag, fun _ hx => hx⟩
   · rw [ite_eq_right h, ite_eq_right h]
 
-/-- **Non-Interference**: `Math.mulDiv64Ceil` never depends on any pre-existing byte in `s.mem`. -/
+/-- Non-Interference: `Math.mulDiv64Ceil` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64Ceil_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64Ceil a b denom) := by
   unfold Math.mulDiv64Ceil
@@ -326,7 +323,7 @@ theorem mulDiv64Ceil_readsWithin_empty (a b denom : UInt64) :
 
 /-! ### 3. Compiled `LeanSVM.Math.mulDiv64` & `mulDiv64Ceil` Master Specs -/
 
-/-- **Compiled `Math.mulDiv64` Master Spec**: exact floor value, rational sandwich,
+/-- Compiled `Math.mulDiv64` Master Spec: exact floor value, rational sandwich,
     `StackStep 8`, zero writes outside stack `[0, STACK_MEM_HI)` (hence all `x ≥ ACC_MEM_LO`),
     and `s'.slot = s.slot`. -/
 theorem mulDiv64_full_spec (a b denom q : UInt64) (s s' : SvmState)
@@ -358,7 +355,7 @@ theorem mulDiv64_fast_preserves_state (a b denom q : UInt64) (s s' : SvmState)
     (hOk : Math.mulDiv64 a b denom s = .ok q s') : s' = s := by
   exact ((Math.mulDiv64_ok_iff ..).mp hOk).2.2
 
-/-- **Compiled `Math.mulDiv64Ceil` Master Spec**: exact ceiling value, rational sandwich,
+/-- Compiled `Math.mulDiv64Ceil` Master Spec: exact ceiling value, rational sandwich,
     strict anti-dust positivity (`1 ≤ q` for positive inputs), `StackStep 8`, zero writes
     outside stack `[0, STACK_MEM_HI)` (hence all `x ≥ ACC_MEM_LO`), and `s'.slot = s.slot`. -/
 theorem mulDiv64Ceil_full_spec (a b denom q : UInt64) (s s' : SvmState)
@@ -480,7 +477,7 @@ theorem isqrt64_pos_of_pos {x : UInt64} (hx : 0 < x.toNat) : 0 < (Math.isqrt64 x
   · rw [h0] at hLt; omega
   · omega
 
-/-- Exact square inverse for 32-bit roots: `r < 2^32 → isqrt64 (r * r) = r`. -/
+/-- Square inverse for 32-bit roots: `r < 2^32 → isqrt64 (r * r) = r`. -/
 theorem isqrt64_sq_exact (r : UInt64) (hr : r.toNat < 2 ^ 32) : Math.isqrt64 (r * r) = r := by
   have hMulLt : r.toNat * r.toNat < 2 ^ 64 := by
     calc r.toNat * r.toNat ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) := Nat.mul_le_mul (by omega) (by omega)

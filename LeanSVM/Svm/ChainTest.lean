@@ -1,4 +1,4 @@
-import LeanSVM.Compiler.StrictElfDischargeCallee
+import LeanSVM.Svm.ChainCallee
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Verify.Hygiene
 
@@ -11,9 +11,6 @@ runtime's privilege check.
 * `signerGate` is a three-instruction hand-assembled ELF that returns `0` exactly when its first
   account is a signer. It isolates privilege inheritance: the same caller, holding the signer
   privilege, is accepted when its `AccountMeta` passes it on and rejected when it does not.
-* `witness_readInput_chainRefinesWithCallee` obtains both entries of the input-reading ELF of
-  `ChainWitnessTest` from one `FullCursorReplayCertificate`, with an accepted CPI (no accounts)
-  and a rejected CPI (one account).
 -/
 
 set_option autoImplicit false
@@ -24,7 +21,7 @@ open LeanSVM LeanSVM.SBPF LeanSVM.SBPF.RawDecoder LeanSVM.SBPF.AssembleBridge
 open LeanSVM.Compiler LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.StrictElfDischargeCursor
-open LeanSVM.Compiler.StrictElfDischargeCallee LeanSVM.Compiler.RuntimeHostSafety
+open LeanSVM.Compiler.RuntimeHostSafety
 open LeanSVM.Compiler.HostSafeCert LeanSVM.Verify LeanSVM.Svm LeanSVM.Svm.ChainWitnessTest
 open LeanSVM.SBPF.AssembleSound LeanSVM.Compiler.LowerSemantics
 
@@ -208,97 +205,6 @@ theorem signerGate_cpi_reject :
     rfl
   exact ⟨cs, s, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hRun,
     (signerGate_calleeChainRefines _).errRefines s x 1 s hExec hRun⟩
-
-/-! ## 4. Certificate-discharged: both entries of the input-reading ELF -/
-
-private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64}
-    (h : readInputEntry input s = .err code post) : code ≠ 0 := by
-  dsimp only [readInputEntry, Input.numAccounts, rawLoadU64, SolanaM.fail,
-    Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at h
-  split at h
-  · cases h
-  · injection h with hCode _
-    rw [← hCode]
-    decide
-
-private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
-  sourceCorrespondence := (readInput_sourceCorr_on _).orRefuses
-  errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
-
-private theorem readInput_calleeTcb :
-    CalleeFrontendTcb readInputFullCursorCert readInputEntry where
-  sourceCorrespondence := readInput_sourceCorr_on _
-  errNonZero := fun _ _ _ _ _ h => readInput_errNz h
-  sysRodataOk := fun _ _ _ _ => .inl (syscallPreservesRodata_of_checkHostSafePure (by decide))
-  hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)
-
-/-- Zero-premise discharge of BOTH entry paths of the input-reading ELF from the single
-    certificate `readInputFullCursorCert`. -/
-theorem witness_readInput_chainRefinesWithCallee :
-    ChainRefinesWithCallee readInputFullCursorCert.elfBytes
-      readInputFullCursorCert.elfReplay.textChunk.bytes
-      readInputFullCursorCert.optReplay.optProg.rodata
-      (if readInputFullCursorCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
-      (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
-  toChainRefinesWithCallee_of_tcb readInputFullCursorCert readInputEntry _ (by decide +kernel) (by decide +kernel)
-    (fun _ hEq => hEq ▸ defaultCpiHandler_respects_private _) readInput_topTcb readInput_calleeTcb
-    fun x s h hs => (readInput_sourceCorr_on
-      (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)).never_refuses
-        x s h.inputRep ⟨h, hs⟩
-
-/-- **Accept (no accounts) and reject (one account)** CPIs into the certified ELF. -/
-theorem readInput_cpi_accept_and_reject :
-    (∃ (cs s post : SvmState) (x : Input),
-      WitLegal true 0 ∧
-      marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 0) defaultCpiHandler [] =
-        some cs ∧
-      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
-      CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
-      readInputEntry ACC_MEM_LO s = .ok () post ∧
-      RawOutcome readInputText.bytes ByteArray.empty x 0 post) ∧
-    (∃ (cs s post : SvmState) (x : Input),
-      WitLegal true 1 ∧
-      marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 1) defaultCpiHandler [] =
-        some cs ∧
-      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
-      CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
-      readInputEntry ACC_MEM_LO s = .err 1 post ∧
-      RawOutcome readInputText.bytes ByteArray.empty x 1 post) := by
-  have hNum : ∀ (n : UInt64) (s : SvmState),
-      (∀ a, ACC_MEM_LO.toNat ≤ a.toNat →
-        s.mem a = marshalCpiCalleeMem witCalleeId (witMem true) (witInv n) a) →
-      ∀ v : UInt64, (∀ i : Fin 8, marshalCpiCalleeMem witCalleeId (witMem true) (witInv n)
-          (ACC_MEM_LO + UInt64.ofNat i.val) = (v >>> UInt64.ofNat (8 * i.val)).toUInt8) →
-      v = 0 ∨ v = 1 → s.readU64 ACC_MEM_LO = v := by
-    intro n s hMem v hBytes hv
-    have h : ∀ i : Fin 8, s.mem (ACC_MEM_LO + UInt64.ofNat i.val) =
-        (v >>> UInt64.ofNat (8 * i.val)).toUInt8 := fun i => by
-      have hAbove : ∀ j : Fin 8, ACC_MEM_LO.toNat ≤ (ACC_MEM_LO + UInt64.ofNat j.val).toNat := by
-        decide
-      rw [hMem _ (hAbove i), hBytes i]
-    rw [CompileProofs.svmState_readU64_eq_loadBytes]
-    have h0 : s.mem ACC_MEM_LO = (v >>> 0).toUInt8 := h 0
-    have h1 : s.mem (ACC_MEM_LO + 1) = (v >>> 8).toUInt8 := h 1
-    have h2 : s.mem (ACC_MEM_LO + 2) = (v >>> 16).toUInt8 := h 2
-    have h3 : s.mem (ACC_MEM_LO + 3) = (v >>> 24).toUInt8 := h 3
-    have h4 : s.mem (ACC_MEM_LO + 4) = (v >>> 32).toUInt8 := h 4
-    have h5 : s.mem (ACC_MEM_LO + 5) = (v >>> 40).toUInt8 := h 5
-    have h6 : s.mem (ACC_MEM_LO + 6) = (v >>> 48).toUInt8 := h 6
-    have h7 : s.mem (ACC_MEM_LO + 7) = (v >>> 56).toUInt8 := h 7
-    simp only [LeanSVM.Compiler.Proofs.loadBytes, h0, h1, h2, h3, h4, h5, h6, h7]
-    rcases hv with rfl | rfl
-    all_goals decide
-  constructor
-  · obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run true 0 (by decide +kernel)
-    have hDisp := readInputEntry_ok_of_numZero
-      (hNum 0 s hMem 0 (by decide +kernel) (Or.inl rfl))
-    exact ⟨cs, s, _, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hDisp,
-      witness_readInput_chainRefinesWithCallee.callee.okRefines s x _ hExec hDisp⟩
-  · obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
-    have hDisp := readInputEntry_err_of_numOne
-      (hNum 1 s hMem 1 (by decide +kernel) (Or.inr rfl))
-    exact ⟨cs, s, _, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hDisp,
-      witness_readInput_chainRefinesWithCallee.callee.errRefines s x 1 _ hExec hDisp⟩
 
 end LeanSVM.Svm.ChainTest
 

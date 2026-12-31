@@ -430,7 +430,7 @@ def valueContext (n s : LowerNode) (stmts : Array Stmt) : LowerCtx :=
     rodata := []
     target := { entry := { name := "value", params := #[0], blocks := #[
       { id := 0, stmts := stmts, term := .ret 2 }] }, rodata := ByteArray.empty }
-    cert := { nodes := #[n, s], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[n, s], entry := 0, helpers := #[] } }
 
 def natNode : LowerNode :=
   { witnessNode0 with srcCode := .letBind 1 (.atom (.lit (.nat 42))) (.ret 1) }

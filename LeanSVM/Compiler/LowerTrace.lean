@@ -217,7 +217,10 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
-    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨#[], 0, #[]⟩⟩
+    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p,
+      { nodes := .ofArray #[]
+        entry := 0
+        helpers := #[] }⟩
     let n : LowerNode := ⟨0, .unreach, loc, vars, jpMap, depth, .mem, [], kont⟩
     if let some a := LowerMemory.access? ctx n then
       if fn == a.name then return (.mem, a.rep, advance loc 1)
@@ -606,7 +609,8 @@ where
           } (some best)
 
 private def context (source : MonoProgram) (p : Program) : ReplayM LowerCtx := do
-  return ⟨source, [], p, ⟨(← get).nodes, 0, (← get).helpers⟩⟩
+  return ⟨source, [], p, 
+    { nodes := (← get).nodes, entry := 0, helpers := (← get).helpers }⟩
 
 def node (code : MonoCode) (loc : IRLoc) (vars : VarMap) (rule : LowerRule)
     (kont : KontMode) (jpMap : List (MonoVar × Nat)) (depth : Option Nat)
@@ -656,7 +660,7 @@ private def inlineCaptures (source : MonoProgram) (p : Program) (probe : LowerNo
   let ctx ← context source p
   let resume ← requireSome "missing replay inline resume" ctx.cert.nodes[id]?
   let cache := LowerInline.mkSavedToCache ctx probe resume
-  let saved := vars.filter (fun q => q.1 != dst && cache.check ctx probe resume q.2)
+  let saved := vars.filter (fun q => q.1 != dst && cache.check q.2)
   let resume := { resume with varMap := resume.varMap.filter (fun q => q.1 == dst) ++ saved }
   modify fun st => { st with nodes := st.nodes.set! id resume }
   return resume
@@ -945,6 +949,22 @@ private def tagFlatResume (p : Program) (loc : IRLoc) (rep : VarRep) : Option (I
   let arm ← LowerTagFlatJoin.tagFlatArm? p loc rep
   let (rep', []) ← LowerHelpers.Support.rebindFlat rep arm.params | none
   some (⟨loc.helperLabel?, arm.next, 0⟩, rep')
+
+/-- A value returned from inlined code or out of a loop goes to the caller through one of these join shapes, or
+stays where it is. Both kinds of return use this one list. -/
+private def returnToCaller (p : Program) (loc : IRLoc) (rep : VarRep) (resumeId dst : Nat) : ReplayM Unit := do
+  let st ← get
+  let wantsBool := resumeId ∈ st.boolResumes
+  let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
+  let shapes : Option (IRLoc × VarRep) :=
+    joinedResume p st.regFacts loc rep wantsBool <|> pairJoinedResume p loc rep <|>
+      structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep
+  let scalar : Option (IRLoc × VarRep) :=
+    if loc ∈ st.noScalarJoinLocs then none
+    else LowerScalarJoin.scalarJoin? p loc rep <|> flatJoinedResume p loc rep
+  if scalar.isSome then modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
+  let (resumeLoc, resumeRep) := (scalar <|> shapes).getD (loc, rep)
+  inlineReturn resumeId dst resumeLoc resumeRep
 
 /-- Join blocks targeted by arithmetic zero-guard diamonds (never user `jp` targets first). -/
 private def arithJoinBlocks (f : Func) : List BlockId :=
@@ -2433,48 +2453,14 @@ def replay (source : MonoProgram) (p : Program) :
       match kont with
       | .direct (some (resumeId, dst)) =>
         let rep ← requireSome "missing replay return value" (vars.lookup? v)
-        let st ← get
-        let wantsBool := resumeId ∈ st.boolResumes
-        let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
-        let (resumeLoc, resumeRep) ←
-          if !(loc ∈ st.noScalarJoinLocs) then
-            match LowerScalarJoin.scalarJoin? p loc rep <|> flatJoinedResume p loc rep with
-            | some res =>
-              modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
-              pure res
-            | none =>
-              pure ((joinedResume p st.regFacts loc rep wantsBool <|>
-                pairJoinedResume p loc rep <|>
-                structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
-          else
-            pure ((joinedResume p st.regFacts loc rep wantsBool <|>
-              pairJoinedResume p loc rep <|>
-              structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
-        inlineReturn resumeId dst resumeLoc resumeRep
+        returnToCaller p loc rep resumeId dst
         let id ← node code loc vars .inline kont jpMap depth reuse
         link id [resumeId]
         return id
       | .loop site _ =>
         if let some (resumeId, dst) := site then
           let rep ← requireSome "missing replay loop return" (vars.lookup? v)
-          let st ← get
-          let wantsBool := resumeId ∈ st.boolResumes
-          let existing? := (st.nodes[resumeId]?).bind (fun n => n.varMap.lookup? dst)
-          let fallback? := joinedResume p st.regFacts loc rep wantsBool <|>
-            pairJoinedResume p loc rep <|>
-            structJoinedResume p loc rep existing?
-          let (resumeLoc, resumeRep) ←
-            match fallback? with
-            | some res => pure res
-            | none =>
-              if !(loc ∈ st.noScalarJoinLocs) then
-                match LowerScalarJoin.scalarJoin? p loc rep with
-                | some res =>
-                  modify fun s => { s with usedScalarJoinLocs := loc :: s.usedScalarJoinLocs }
-                  pure res
-                | none => pure (loc, rep)
-              else pure (loc, rep)
-          inlineReturn resumeId dst resumeLoc resumeRep
+          returnToCaller p loc rep resumeId dst
         node code loc vars .inline kont jpMap depth reuse
       | _ =>
         let rule := if loc.helperLabel?.isSome then
@@ -2598,7 +2584,10 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨pruneVarMaps m root st.helpers (finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert :=
+          { nodes := pruneVarMaps m root st.helpers (finish st).nodes
+            entry := root
+            helpers := st.helpers }
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
@@ -2627,7 +2616,10 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨pruneVarMaps m root st.helpers (finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert :=
+          { nodes := pruneVarMaps m root st.helpers (finish st).nodes
+            entry := root
+            helpers := st.helpers }
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
@@ -2770,7 +2762,7 @@ def replayCert (source : MonoProgram) (p : Program) (fuel : Nat) (code : MonoCod
     (depth : Option Nat) : Except String LowerCert :=
   match (replay source p fuel code loc vars jpMap kont depth none).run {} with
   | .error msg => .error msg
-  | .ok (root, st) => .ok (LowerCert.mk st.nodes root #[])
+  | .ok (root, st) => .ok ({ nodes := st.nodes, entry := root, helpers := #[] })
 
 /-- A join body uses two ordered parameters and the captured entry pointer. -/
 def capturedJoinBody : MonoCode :=

@@ -373,7 +373,7 @@ private theorem tokenTransferChecked_callerSlotPrivileges
         SplTokenSpecs.mirrorExecTransferChecked tokProg accs4 amount decimals 0) s := rfl
   rw [hDef] at h
   have hpMeta : ∀ p a w sg, PreservesPriv (CPI.writeMeta p a w sg) := fun _ _ _ _ s _ t r => by
-    cases r
+    cases (writeMeta_ok r).2
     rfl
   have hpInfo : ∀ p a, PreservesPriv (CPI.writeAccountInfo p a) := fun _ _ s _ t r => by
     cases r
@@ -382,6 +382,9 @@ private theorem tokenTransferChecked_callerSlotPrivileges
       fun _ _ _ _ _ _ s _ t r => by
     cases r
     rfl
+  have hpCheck : ∀ p room, PreservesPriv (inputAddr p room) := fun _ _ _ _ _ r => by
+    obtain ⟨-, same⟩ := inputAddr_inv r
+    rw [same]
   have hpMir : ∀ accs4,
       PreservesPriv (SplTokenSpecs.mirrorExecTransferChecked tokProg accs4 amount decimals 0) := by
     intro accs4
@@ -389,15 +392,19 @@ private theorem tokenTransferChecked_callerSlotPrivileges
     refine PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
@@ -769,9 +776,17 @@ private theorem transferGeometry_of_slot_agree {c : Chain} {metas : List TxAccMe
     (hAgreeS : ∀ x, (b.slotPtr iSrc.val).toNat ≤ x.toNat →
       x.toNat < (b.slotPtr iSrc.val).toNat + 88 → s.mem x = b.sPre.mem x)
     (hAgreeD : ∀ x, (b.slotPtr iDst.val).toNat ≤ x.toNat →
-      x.toNat < (b.slotPtr iDst.val).toNat + 88 → s.mem x = b.sPre.mem x) :
+      x.toNat < (b.slotPtr iDst.val).toNat + 88 → s.mem x = b.sPre.mem x)
+    (lens : s.callerSlots = b.sPre.callerSlots)
+    (hAgreeA : ∀ x, (b.slotPtr iAuth.val).toNat ≤ x.toNat →
+      x.toNat < (b.slotPtr iAuth.val).toNat + 88 → s.mem x = b.sPre.mem x) :
     TransferGeometry s (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
       (b.slotPtr iDst.val) (b.slotPtr iAuth.val) := by
+  have own (i : Fin n) (nd : b.nonDup i = true)
+      (agree : ∀ x, (b.slotPtr i.val).toNat ≤ x.toNat → x.toNat < (b.slotPtr i.val).toNat + 88 →
+        s.mem x = b.sPre.mem x) : OwnRecord s (b.slotPtr i.val) :=
+    (OwnRecord.of_bundle b nd).of_header lens (by have := (b.slot_info nd).2.1; omega)
+      fun x from_ to_ _ => agree x from_ to_
   have hT := b.slot_info hNdT
   have hS := b.slot_info hNdS
   have hM := b.slot_info hNdM
@@ -824,7 +839,8 @@ private theorem transferGeometry_of_slot_agree {c : Chain} {metas : List TxAccMe
     intro hEq
     apply b.key_ne hNeSD hNdS hNdD
     exact (hS.2.2.2.1.symm.trans hKS.symm).trans (hEq.trans (hKD.trans hD.2.2.2.1))
-  refine ⟨hT.1, by omega, hTokKey, hS.1, ?_, hD.1, ?_, hM.1, by omega, hA.1, by omega, fun h => absurd h hNeKey⟩
+  refine ⟨hT.1, by omega, hTokKey, hS.1, ?_, hD.1, ?_, hM.1, by omega, hA.1, by omega, fun h => absurd h hNeKey,
+    own iSrc hNdS hAgreeS, own iDst hNdD hAgreeD, own iAuth hNdA hAgreeA⟩
   · rw [hLenS, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
   · rw [hLenD, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
 
@@ -973,13 +989,22 @@ theorem entrypoint_swap_dir0_spl_v2
     have hS : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
     have hSp : b.sPre.stackSp = STACK_MEM_HI := rfl
     exact hFramePre.mem x (fun hor => hor.elim (fun hl => by rw [hSp] at hl; omega) False.elim)
+  have hPreSlots : s₂.callerSlots = b.sPre.callerSlots := by
+    have hP1 : s₁.callerSlots = b.sPre.callerSlots := by
+      rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul1 with rfl | rfl
+      all_goals rfl
+    have hP2 : s₂.callerSlots = s₁.callerSlots := by
+      rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul2 with rfl | rfl
+      all_goals rfl
+    exact hP2.trans hP1
   have hGeo1 : TransferGeometry s₂ (b.slotPtr 9) (b.slotPtr 7) (b.slotPtr 3)
       (b.slotPtr 5) (b.slotPtr 0) := by
     refine transferGeometry_of_slot_agree b nd9 nd7 nd3 nd5 nd0
       (Fin.ne_of_val_ne (show (7 : Nat) ≠ 5 from by decide)) (hTokIn (by omega))
       (fun x _ _ => hPreMem x (by have := (b.slot_info nd9).1; omega))
       (fun x _ _ => hPreMem x (by have := (b.slot_info nd7).1; omega))
-      (fun x _ _ => hPreMem x (by have := (b.slot_info nd5).1; omega))
+      (fun x _ _ => hPreMem x (by have := (b.slot_info nd5).1; omega)) hPreSlots
+      (fun x _ _ => hPreMem x (by have := (b.slot_info nd0).1; omega))
   have hDisj75 : spansDisjoint (b.slotPtr 7) 253 (b.slotPtr 5) 253 := by
     have hD := TxCommitFrame.slotDisjoint (b := b) (i := userInSlot) (j := vaultInSlot)
       (Fin.ne_of_val_ne (show (7 : Nat) ≠ 5 from by decide)) nd7 nd5
@@ -1032,6 +1057,9 @@ theorem entrypoint_swap_dir0_spl_v2
         Fin.ne_of_val_ne (show (6 : Nat) ≠ 5 from by decide)⟩ nd6)
       (hAgreeCpi1 userOutSlot ⟨Fin.ne_of_val_ne (show (8 : Nat) ≠ 7 from by decide),
         Fin.ne_of_val_ne (show (8 : Nat) ≠ 5 from by decide)⟩ nd8)
+      ((VerifiedCpiHandler.SplTransferCall.lens_tokenTransferChecked hCpi1Run).trans hPreSlots)
+      (hAgreeCpi1 pdaSlot ⟨Fin.ne_of_val_ne (show (2 : Nat) ≠ 7 from by decide),
+        Fin.ne_of_val_ne (show (2 : Nat) ≠ 5 from by decide)⟩ nd2)
   have hDisj68 : spansDisjoint (b.slotPtr 6) 253 (b.slotPtr 8) 253 := by
     have hD := TxCommitFrame.slotDisjoint (b := b) (i := vaultOutSlot) (j := userOutSlot)
       (Fin.ne_of_val_ne (show (6 : Nat) ≠ 8 from by decide)) nd6 nd8

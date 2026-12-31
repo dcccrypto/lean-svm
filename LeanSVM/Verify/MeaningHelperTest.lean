@@ -222,4 +222,35 @@ def rentEntry (input : Ptr) : SolanaM Unit := do
   let r ← rentRate a
   note r
 
+@[noinline] def put (input x : UInt64) : SolanaM Unit := storeU64 input 8 x
+
+/-- Successes that the compiler returns in two ways, as each of the two functions does. -/
+def twoWaysEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  if a = 1 then put input a
+  else if a = 2 then
+    let r ← rentRate a
+    SolanaM.require (r != 0) 5
+  else note a
+
+/-- A log before the end of a helper, so that the rest of the helper follows it. -/
+@[noinline] def logged (x : UInt64) : SolanaM UInt64 := do
+  log64 x 0 0 0 0
+  return mix x 2
+
+def logEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← logged a
+  log64 b 0 0 0 0
+  note b
+
+/-- One slice of the account data is hashed into the account data, and the first word of the digest is used. -/
+def hashEntry (input : Ptr) : SolanaM Unit := do
+  rawStoreU64 (input + 96) (input + 96)
+  rawStoreU64 (input + 104) 8
+  let rc ← sha256 (input + 96) 1 (input + 200)
+  SolanaM.require (rc == 0) rc
+  let h ← rawLoadU64 (input + 200)
+  rawStoreU64 (input + 208) (h ^^^ 3)
+
 end LeanSVM.Verify.MeaningHelperTest

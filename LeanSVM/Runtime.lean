@@ -818,7 +818,7 @@ def cpiPrivilegesValid (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
           let (origSigner, origWritable) :=
             cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info
           hasInfo &&
-          (!m.isWritable || (origWritable && !cs.isExecutable)) &&
+          (!m.isWritable || origWritable) &&
           (!m.isSigner || origSigner ||
             cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr inv.seedsPtr inv.seedsLen)
 
@@ -1078,6 +1078,16 @@ def cpiCallerMayResize (origMem : UInt64 → UInt8) (inv : CpiInvocation) (info 
   memReadBytes origMem info.ownerPtr 32 == inv.callerProgramId &&
   decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
 
+/-- No info of a recorded account says that it grew by more than a call allows: Agave's `InvalidRealloc`
+(`cpi.rs:228-236`), which it raises before the callee runs. It reads the info array and the records only. One
+difference: Agave checks the infos of the accounts that the metas name; here every info with a recorded lamports
+pointer is checked (`lean-svm#267`). -/
+def cpiInfoLensValid (slots : List CpiCallerSlot) (infos : List CpiAccountInfo) : Bool :=
+  infos.all fun info =>
+    match cpiSlotAt slots info.lamportsPtr with
+    | none => true
+    | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+
 /-- After the call the two length words agree, or neither was touched. -/
 def cpiLensAgree (origMem propMem : UInt64 → UInt8) (info : CpiAccountInfo) : Bool :=
   memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8) ||
@@ -1098,10 +1108,6 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
     (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8) || cpiCallerMayResize origMem inv info) &&
-    (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-      | none => true
-      -- `InvalidRealloc` before the call (`cpi.rs:228-236`)
-      | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) &&
     if !cpiMetaAllowsWrite origMem inv info then true
     else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
@@ -1214,9 +1220,8 @@ theorem balanced_lamports_nat (origMem proposedMem : UInt64 → UInt8)
   simp only [beq_iff_eq] at accepted
   exact accepted.symm
 
-/-- Resolve each `SolAccountMeta` in `ms` against `infos` by 32-byte pubkey equality
-    (`memEq32 mem info.keyPtr m.pubkeyPtr`), falling back to executable caller slots in
-    `callerSlots` when no `SolAccountInfo` is supplied (`Agave cpi.rs:1034-1041`). -/
+/-- Resolve each `SolAccountMeta` in `ms` by 32-byte pubkey equality. A program account is the recorded one, and an
+    info for it is ignored (`Agave cpi.rs`); any other is the first of `infos` with that key. -/
 def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
     (ms : List CpiAccountMeta) (callerSlots : List CpiCallerSlot := []) :
     Option (List CpiAccountInfo) :=
@@ -1224,12 +1229,9 @@ def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
   | [] => some []
   | m :: ms' =>
     let found :=
-      match infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-      | some info => some info
-      | none =>
-        (callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map
-            fun cs => { cs.info with keyPtr := m.pubkeyPtr }
+      match callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
+      | some cs => some { cs.info with keyPtr := m.pubkeyPtr }
+      | none => infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr)
     match found with
     | none => none
     | some info =>
@@ -3723,6 +3725,11 @@ theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusal
   · rename_i h
     exact fun eq => h (beq_iff_eq.mpr eq)
 
+/-- The array of account infos ends below the input, also when it is empty. Solana refuses a call otherwise, because a
+called program could write what lies there (`cpi.rs:917-922`). -/
+def cpiInfosBelowInput (infosPtr infosLen : UInt64) : Bool :=
+  decide (infosPtr.toNat + 56 * infosLen.toNat < ACC_MEM_LO.toNat)
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     pins every account pointer and authoritative caller slot (`cpiAccountInfosValid`),
@@ -3732,7 +3739,8 @@ theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusal
     writable-account writeback boundary (`cpiAddrWritable`). -/
 @[noinline] def sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 then
+  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 || !cpiInfosBelowInput infosPtr infosLen ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat) then
     .err 1 s
   else
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen

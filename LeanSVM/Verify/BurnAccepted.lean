@@ -126,38 +126,13 @@ theorem shown_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain
 /-- Each account of the instruction is found by its key. The source may be its own authority: the third one found is
 then the source. -/
 theorem resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
-    {s m a : CpiAccountInfo} (h : Shown mem inv c src mint auth amount s m a) (differ : src ≠ mint)
+    {s m a : CpiAccountInfo} {rest : List UInt8} (h : Shown mem inv c src mint auth amount s m a)
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c) (differ : src ≠ mint)
       (other : mint ≠ auth)
     (pointer : inv.metasPtr ≠ 0) :
-      ∃ r, resolveDefaultCpiInfos mem inv = some [s, m, r] ∧ memReadPubkey mem r.keyPtr = auth ∧
-      (src ≠ auth → r = a) := by
-  obtain ⟨m₀, m₁, m₂, metas, k₀, k₁, k₂⟩ := h.metas
-  have eq (p q : UInt64) (j k : Pubkey) (hp : memReadPubkey mem p = j) (hq : memReadPubkey mem q = k) :
-      memEq32 mem p q = decide (j = k) := by
-    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, hp, hq, decide_eq_true_iff]
-  by_cases own : src = auth
-  · have mine : memReadPubkey mem s.keyPtr = auth := h.srcAt.key.trans own
-    refine ⟨s, ?_, mine, fun not => absurd own not⟩
-    unfold resolveDefaultCpiInfos
-    rw [metas, h.infos, h.count]
-    have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-      rw [beq_eq_false_iff_ne.mpr pointer]
-      decide
-    rw [no]
-    simp only [Bool.false_eq_true, ↓reduceIte, resolveCpiMetaInfos, List.find?_cons,
-      eq _ _ _ _ h.srcAt.key k₀, eq _ _ _ _ h.srcAt.key k₁, eq _ _ _ _ h.mintAt.key k₁, eq _ _ _ _ h.srcAt.key k₂,
-      decide_true, decide_eq_false differ, decide_eq_true own]
-  · refine ⟨a, ?_, h.authAt.key, fun _ => rfl⟩
-    unfold resolveDefaultCpiInfos
-    rw [metas, h.infos, h.count]
-    have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-      rw [beq_eq_false_iff_ne.mpr pointer]
-      decide
-    rw [no]
-    simp only [Bool.false_eq_true, ↓reduceIte, resolveCpiMetaInfos, List.find?_cons,
-      eq _ _ _ _ h.srcAt.key k₀, eq _ _ _ _ h.srcAt.key k₁, eq _ _ _ _ h.mintAt.key k₁, eq _ _ _ _ h.srcAt.key k₂,
-      eq _ _ _ _ h.mintAt.key k₂, eq _ _ _ _ h.authAt.key k₂, decide_true, decide_eq_false differ,
-      decide_eq_false own, decide_eq_false other]
+      ∃ r, resolveDefaultCpiInfos mem inv = some [s, m, r] ∧ memReadPubkey mem r.keyPtr = auth ∧ (src = auth → r = s) ∧
+        (src ≠ auth → ∀ i, cpiCalleeIsSigner mem inv i r = cpiCalleeIsSigner mem inv i a) :=
+  at_.resolve_written_pair h.infos ⟨h.srcAt.key, h.mintAt.key, h.authAt.key⟩ h.metas h.count pointer differ other
 
 /-! ### Accepted and ready -/
 
@@ -208,7 +183,8 @@ private theorem geometry {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Cha
 
 /-- What an accepted call passed, at the level of the memory, and what it wrote. -/
 theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} {s m a : CpiAccountInfo} (h : Shown mem inv c src mint auth amount s m a)
+    {amount : UInt64} {s m a : CpiAccountInfo} {rest : List UInt8} (h : Shown mem inv c src mint auth amount s m a)
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
     BurnReady c src mint auth amount ∧
       mem' = memWriteU64 (memWriteU64 (splDelegateMem mem s a amount) (s.dataPtr + 64)
@@ -227,7 +203,7 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     unfold defaultCpiHandler at accepted
     rw [none_] at accepted
     exact absurd (Prod.mk.inj accepted).1 (by decide)
-  obtain ⟨r, found, keyR, -⟩ := resolved h differ other pointer
+  obtain ⟨r, found, keyR, -, -⟩ := resolved h at_ differ other pointer
   have delegateSame : splDelegateMem mem s r amount = splDelegateMem mem s a amount := by
     unfold splDelegateMem
     rw [pubkey_eq rfl keyR, pubkey_eq rfl h.authAt.key]
@@ -306,7 +282,7 @@ theorem ready_of_accepted_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvoc
     (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
     BurnReady c src mint auth amount := by
   obtain ⟨s, m, a, h⟩ := shown_trailing at_
-  exact (inverted h differ other accepted).1
+  exact (inverted h at_ differ other accepted).1
 
 /-- With the accounts ready and the privileges of the instruction, the token program accepts. -/
 theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
@@ -338,8 +314,7 @@ theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation
     have := UInt64.lt_iff_toNat_lt.mp less
     exact absurd (Nat.lt_of_le_of_lt h.length this) (by decide)
   have nine : ¬ inv.dataLen < 9 := UInt64.not_lt.mpr long
-  obtain ⟨r, found, -, same⟩ := resolved h differ other pointer
-  rw [same own] at found
+  obtain ⟨r, found, keyR, -, signsR⟩ := resolved h at_ differ other pointer
   have one_ : memEq32 mem s.ownerPtr inv.progKeyPtr = true :=
     (memEq32_iff_memReadPubkey ..).mpr (by rw [h.srcAt.owner, program, srcOwned])
   have two : memEq32 mem m.ownerPtr inv.progKeyPtr = true :=
@@ -347,9 +322,9 @@ theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation
   have mints : memEq32 mem s.dataPtr m.keyPtr = true :=
     (memEq32_iff_memReadPubkey ..).mpr (by rw [srcWords.mint, h.mintAt.key, srcMint])
   have plain : memReadU32 mem (s.dataPtr + 109) = 0 := srcWords.native.trans unwrapped
-  have granted : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr then
-      decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) a.keyPtr)) = false := by
-    rw [Bool.not_eq_false', pubkey_eq srcWords.delegate h.authAt.key, pubkey_eq srcWords.owner h.authAt.key,
+  have granted : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
+      decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) r.keyPtr)) = false := by
+    rw [Bool.not_eq_false', pubkey_eq srcWords.delegate keyR, pubkey_eq srcWords.owner keyR,
       srcWords.delegateOpt, srcWords.allowance]
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed
@@ -366,7 +341,8 @@ theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation
   simp only [notSystem, isToken, one, nine, h.op, h.amount, found, Bool.false_eq_true, ↓reduceIte,
     show ((8 : UInt8) == 3) = false by decide, show ((8 : UInt8) == 12) = false by decide,
     show ((8 : UInt8) == 7) = false by decide, show ((8 : UInt8) == 8) = true by decide]
-  simp only [writeSrc, writeMint, signs, one_, two, mints, srcLen, mintLen, w45, mintInit, srcWords.state, srcInit,
+  simp only [writeSrc, writeMint, (signsR own 2).trans signs, one_, two, mints, srcLen, mintLen, w45, mintInit,
+    srcWords.state, srcInit,
     plain, granted, covered, Bool.not_true, Bool.or_self, bne_self_eq_false, beq_self_eq_true, Bool.false_eq_true,
     ↓reduceIte]
   exact ⟨_, rfl⟩
@@ -420,7 +396,7 @@ theorem accepts_of_ready_trailing {pid : Pubkey} {cpi : VerifyCpiHandler} {c : C
     · refine (declared 2 _ a' rfl ?_).2 rfl
       rw [infos]
       rfl
-  have writes := (inverted h differ other accepted).2
+  have writes := (inverted h shown_ differ other accepted).2
   have member : s ∈ inv.infos ∧ m ∈ inv.infos := by
     rw [h.infos]
     exact ⟨List.mem_cons_self, List.mem_cons_of_mem _ List.mem_cons_self⟩
@@ -484,7 +460,7 @@ theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c
     (answered : Answered mem' inv splTokenProgId (accounts src mint auth) c c') :
     Burned c c' mint src auth amount := by
   obtain ⟨s, m, a, h⟩ := shown_trailing at_
-  obtain ⟨ready, writes⟩ := inverted h differ other accepted
+  obtain ⟨ready, writes⟩ := inverted h at_ differ other accepted
   have srcSize : (c.acctOrEmpty src).data.size = 165 := ready.source.2.1
   have mintSize : (c.acctOrEmpty mint).data.size = 82 := ready.mintAccount.2
   have srcLen : s.dataLen.toNat = 165 := h.srcAt.size.trans srcSize

@@ -179,7 +179,7 @@ theorem initRecordHandler_eval_concrete :
     (initRecordHandler 0).toUpdateN.eval testInputs 42 = .ok (fun _ => expectedInitWords) :=
   rfl
 
-/-! ### 3. Generic Universal Readback, Frame, `pubkeyCopy`, & `zeroWords` Witnesses -/
+/-! ### 3. Witnesses of readback, frame, `pubkeyCopy` and `zeroWords` -/
 
 theorem zeroWords_4_readback_and_frame (db : AccountDb) (k : Pubkey)
     (hSz : 96 ≤ (db k).data.size) :

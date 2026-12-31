@@ -81,53 +81,99 @@ def optCert : OptimizeProofs.OptProgramCert :=
           id := 17, params := #[], stmts := #[.constImm 33 1, .binImm (.add64) 34 28 (-1), .constImm 35 10,
           .binImm (.add64) 36 29 10], term := .jmp 15 #[34, 36] }, {
           id := 18, params := #[], stmts := #[], term := .jmp 16 #[29] }], stackAllocBytes := 0, nextVReg := 42 } },
-          LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardOpt [(0, []), (1,
-          [LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (2, []), (3, [LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (4, []), (7, [LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 11 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 11 {
-      lo := 0, hi := 18446744073709551615 }]), (8, [LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (9, []), (10, [LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }]), (13, [LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 23 4,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 23 {
-      lo := 4, hi := 4 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 23 4,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 23 {
-      lo := 4, hi := 4 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (14, [LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (11, [LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 21 100,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 21 {
-      lo := 100, hi := 100 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 21 100,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 21 {
-      lo := 100, hi := 100 }]), (12, [LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }, LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14 {
-      lo := 0, hi := 18446744073709551615 }]), (5, [LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }, LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 2 0,
-      LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2 {
-      lo := 0, hi := 0 }]), (6, []), (15, []), (17, []), (18, []), (16,
-      [LeanSVM.Compiler.OptimizeProofs.SymFact.isAlias 30 29])] [0, 1, 2, 3, 4, 7, 8, 9, 10, 13, 14, 11, 12, 5, 6,
-      15, 17, 18, 16]), ({
+          LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardMask (
+  { table := LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.isConst
+      2 0)) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node
+      none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.isAlias 30
+      29)) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 23
+      4)) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 14
+      { lo := 0, hi := 18446744073709551615 })) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.isConst 21
+      100)) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 2
+      { lo := 0, hi := 0 })) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      (LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 23 { lo := 4, hi := 4 }))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 11
+      { lo := 0, hi := 18446744073709551615 })) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.SymFact.inRange 21
+      { lo := 100, hi := 100 })) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))), mentions := LeanSVM.Compiler.OptimizeProofs.NatTrie.node
+      none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.Mentions.few [0, 1]))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      (LeanSVM.Compiler.OptimizeProofs.Mentions.few [2])) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.Mentions.few [8]))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)))))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.Mentions.few [6, 7]))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.Mentions.few [8]))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      (LeanSVM.Compiler.OptimizeProofs.Mentions.few [3])) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some (LeanSVM.Compiler.OptimizeProofs.Mentions.few [4, 5]))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))), blocks := LeanSVM.Compiler.OptimizeProofs.NatTrie.node
+      (some { ids := [], mask := 0, edges := [[(0, .chain []), (1, .chain []), (0, .chain []), (1, .chain [])], []], args := [] })
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [8], mask := 256, edges := [], args := [] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [2, 2, 0, 1, 0, 1], mask := 7, edges := [[(4, .chain []), (5, .chain []), (4, .chain []), (5, .chain [])], []], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some { ids := [], mask := 0, edges := [], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [2, 2], mask := 4, edges := [[]], args := [[]] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [], args := [] }) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [[(8, .chain [])]], args := [[]] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [2, 2], mask := 4, edges := [[(6, .chain []), (7, .chain []), (6, .chain []), (7, .chain [])], []], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some { ids := [], mask := 0, edges := [], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [2, 2, 0, 1, 0, 1], mask := 7, edges := [[]], args := [[]] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [0, 1, 0, 1], mask := 3, edges := [[], []], args := [] })
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [[]], args := [[], []] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [], args := [] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [0, 1, 0, 1], mask := 3, edges := [[]], args := [[], []] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [4, 5, 4, 5, 0, 1, 0, 1], mask := 51, edges := [[]], args := [[]] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [0, 1, 0, 1], mask := 3, edges := [[(2, .chain []), (2, .chain []), (3, .chain []), (3, .chain [])], [(2, .chain []), (2, .chain [])]], args := [] })
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [6, 7, 6, 7], mask := 192, edges := [[]], args := [[]] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [2, 2, 3, 3], mask := 12, edges := [[], []], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [[], []], args := [] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)))) })), ({
       kind := LeanSVM.Compiler.OptPassKind.dce, before := {
         name := "LeanSVM.Svm.RealBytesChainProg.miniMatcherEntry", labelPrefix := "", isEntry := true,
         params := #[0], blocks := #[{

@@ -8,8 +8,9 @@
      programs (`sol_log_64_`, `sol_log_compute_units_`) — no side conditions.
   2. `checkHostSafeStatic`: extends Tier 1 with block-local frame-slot tracking for
      `sol_get_clock_sysvar` (40B) and `sol_get_rent_sysvar` (24B) — no runtime side conditions.
-  3. `checkHostSafe`: full 7-syscall checker adding `sol_sha256`, `sol_set_return_data`, and
-     `sol_invoke_signed_c` via `HostSyscallExtraWitness` (gated per syscall presence) and
+  3. `checkHostSafe`: the checker for the host calls listed in `supportedHostSyscalls`, which adds
+     `sol_sha256`, `sol_set_return_data`, and `sol_invoke_signed_c` via `HostSyscallExtraWitness`
+     (gated per syscall presence) and
      account-memory disjointness from `frameSpillPrivate`.
 -/
 import LeanSVM.Compiler.SpillReachability

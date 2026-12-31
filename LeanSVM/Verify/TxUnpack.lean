@@ -13,9 +13,6 @@
     5. `commitTx` readback bridge (`inDirtySlots`, `inDirtyDataSlots`,
        `commitTx_untouched_of_memStackOr`, `commitTx_dirty_readback`,
        `commitTx_dirty_readback_of_dataWrites`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.StructFrame
 
@@ -456,7 +453,7 @@ theorem commitTx_dirty_readback_of_dataWrites
     (fun x hx => hHdrNotDirty x (by unfold inSpanNat at hx; omega) (by unfold inSpanNat at hx; omega))
 
 /-- Any `MemStackOr b.sPre s (b.inDirtyDataSlots dirty)` preserves the 88-byte header
-    of EVERY non-duplicate slot `i : Fin k` (even when `i.val ∈ dirty`). -/
+    of every non-duplicate slot `i : Fin k` (even when `i.val ∈ dirty`). -/
 theorem hdr_unchanged_of_inDirtyDataSlots {s : SvmState} {dirty : List Nat}
     (hMem : MemStackOr b.sPre s (b.inDirtyDataSlots dirty))
     {i : Fin k} (hnd : b.nonDup i = true) :

@@ -277,14 +277,17 @@ def reportLength (input : Ptr) : SolanaM Unit := do
   setReturnData out 8
 
 /-- Calls `callee` with one writable meta for `account` and `count` infos. `before` changes what is to be sent: it gets
-the metas and the infos, which hold `account` twice. -/
+the metas and the infos, which hold `account` twice. The meta is written without `CPI.writeMeta`, which refuses a
+writable program account: these programs show what Solana does. -/
 @[always_inline, inline] private def callWith (account callee : AccountView) (count : UInt64)
     (before : Ptr → Ptr → SolanaM Unit) : SolanaM Unit := do
   let buf ← stackAlloc 184
   let metas := buf + 40
   let infos := buf + 56
   let out := buf + 176
-  CPI.writeMeta metas account 1 0
+  storeU64 metas 0 (AccountView.keyPtr account)
+  storeU8 metas 8 1
+  storeU8 metas 9 0
   CPI.writeAccountInfo infos account
   CPI.writeAccountInfo (infos + 56) account
   CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
@@ -296,6 +299,11 @@ the metas and the infos, which hold `account` twice. -/
 def writableExecutable (input : Ptr) : SolanaM Unit := do
   let (callee, _, _) ← Input.parse1 input
   callWith callee callee 0 fun _ _ => pure ()
+
+/-- `writableExecutable` with the meta from the SDK, which refuses it before the call. Accounts: the callee. -/
+def writableExecutableBySdk (input : Ptr) : SolanaM Unit := do
+  let (callee, _, _) ← Input.parse1 input
+  callWith callee callee 0 fun metas _ => CPI.writeMeta metas callee 1 0
 
 /-- Sends `len` as the length of the account, and leaves the length word of its input alone. Accounts: the program's
 account (8 bytes), the callee. -/
@@ -334,6 +342,20 @@ the callee. -/
 
 def raiseToLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10248 input
 def raiseOverLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10249 input
+
+/-- Refuses every call with code 7. -/
+def refuse (_ : Ptr) : SolanaM Unit := SolanaM.require false 7
+
+/-- Passes, beside the account that the meta names, an info of a second account that says it has `len` bytes.
+Accounts: the program's account, another of its accounts (8 bytes), the callee. -/
+@[always_inline, inline] private def sendBeside (len : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, other, callee, _, _) ← Input.parse3 input
+  callWith account callee 2 fun _ infos => do
+    CPI.writeAccountInfo (infos + 56) other
+    storeU64 (infos + 56) 16 len
+
+def limitBesideMetas (input : Ptr) : SolanaM Unit := sendBeside 10248 input
+def lieBesideMetas (input : Ptr) : SolanaM Unit := sendBeside 10249 input
 
 /-- Grows its account to 5000 bytes and passes it on. Accounts: the program's account (8 bytes), the callee. -/
 def growAndPassOn (input : Ptr) : SolanaM Unit := do
@@ -397,6 +419,28 @@ callee. -/
 
 def trueInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 1 input
 def copiedInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 0 input
+
+/-! ### #267: the account info lies in the account's own data
+
+A called program could write it there, so Solana refuses the call (`cpi.rs:917-922`), and so does the model. The compiler
+refuses to produce `infoInData`, so `model_gaps.rs` runs a hand-written program (`scripts/emit_account_info.lean`). -/
+
+/-- Calls the callee on its account, with the account info on the stack or at the start of the account's data.
+`input + 96` is the data of the first account. Accounts: the program's account (at least 56 bytes), the callee. -/
+@[always_inline, inline] private def callWithInfoAt (inData : Bool) (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := if inData then input + 96 else buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+def infoOnStack (input : Ptr) : SolanaM Unit := callWithInfoAt false input
+def infoInData (input : Ptr) : SolanaM Unit := callWithInfoAt true input
 
 /-! ### The model on these programs -/
 
@@ -625,13 +669,23 @@ private def callTx (accounts : List HarnessAcc) : HarnessTx :=
 
 private def own : HarnessTx := callTx [account program 1]
 
--- OPEN: Solana runs this one.
-#guard !({ programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
-           cpiHandler := agree : HarnessTx }).succeeds writableExecutable
+private def programWritable : HarnessTx :=
+  { programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
+    cpiHandler := agree }
+
+#guard programWritable.succeeds writableExecutable
+#guard programWritable.errCode? writableExecutableBySdk == some Err.invalidAccountData
 #guard own.succeeds sendShorter
 #guard own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
 #guard !own.succeeds raiseOverLimit
+-- The length is checked before the callee is asked: its code 7 comes back at the limit and not over it.
+private def refused : HarnessTx := { own with cpiHandler := fun mem _ => (7, mem) }
+#guard refused.errCode? raiseToLimit == some 7
+#guard refused.errCode? raiseOverLimit == some 1
+-- OPEN: Solana runs this one.
+#guard (callTx [account program 1, account program 2]).errCode? lieBesideMetas == some 1
+#guard (callTx [account program 1, account program 2]).succeeds limitBesideMetas
 #guard own.succeeds growAndPassOn
 #guard !own.succeeds renameKey
 #guard (callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
@@ -640,5 +694,8 @@ private def own : HarnessTx := callTx [account program 1]
 #guard !own.succeeds markExecutable
 #guard own.succeeds trueInfoFirst
 #guard !own.succeeds copiedInfoFirst
+
+#guard (ownTx (List.replicate 64 0)).succeeds infoOnStack
+#guard !(ownTx (List.replicate 64 0)).succeeds infoInData
 
 end Examples.ModelGaps

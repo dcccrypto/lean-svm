@@ -269,7 +269,6 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     (base : x.hostState.cpiBaselineMem = none) (clear : CallsClear (Seen cpiPriv) p x) :
     InvokeSafe p ec hs x := by
   intro f fc d saved dst args ss D ir env reach machMem agree handler
-  refine .inr ?_
   have head := reach_invoke_header walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
   have irReach := reach_to_irReach reach.toReach
   obtain ⟨blk, entry⟩ : ∃ blk, findBlock? p.entry.blocks.toList 0 = some blk := by
@@ -278,8 +277,9 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     · exact h
   obtain ⟨bid, at_⟩ := irReach_cursor entry irReach
   have baseline : env.cpiBaselineMem = none := baseline_reach at_ base
-  have array := head.2.2.2.2.2
-  have notRejected : ¬ Rejected (evalCallArgs ir args) := by
+  have array := head.2.2.2.2
+  have shaped : ((evalCallArgs ir args).1 == 0 || ((evalCallArgs ir args).2.2.1 != 0 &&
+      (evalCallArgs ir args).2.1 == 0) || (evalCallArgs ir args).2.2.1 > 255) = false := by
     have header := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
     have zero : (0 : UInt64).toNat = 0 := rfl
     have most : (255 : UInt64).toNat = 255 := rfl
@@ -288,26 +288,48 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       have nonzero : (evalCallArgs ir args).2.2.1.toNat ≠ 0 := fun h => used (UInt64.toNat_inj.mp h)
       obtain ⟨few, at_, _⟩ := array.resolve_left nonzero
       exact ⟨few, fun h => by rw [h] at at_; exact Nat.lt_irrefl _ at_⟩
-    simp only [Rejected, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq,
-      not_or, not_and]
+    rw [Bool.eq_false_iff, Ne]
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq, not_or, not_and]
     refine ⟨⟨header, fun used => (some used).2⟩, fun over => ?_⟩
     have over := UInt64.lt_iff_toNat_lt.mp over
     have := (some fun h => by rw [h] at over; exact Nat.not_lt_zero _ over).1
     omega
+  cases below : cpiInfosBelowInput (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1
+  · -- an array outside is refused on the machine's memory too: the check reads the arguments only
+    refine .inr (.inl ⟨?_, ?_⟩) <;>
+      (unfold Rejected; rw [below, Bool.not_false, Bool.or_true, Bool.true_or])
+  cases lens : cpiInfoLensValid env.callerSlots
+      (decodeCpiInfos ir.mem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat)
+  · -- the syscall refuses the call before the handler is asked, on the machine's memory too
+    have same : invocation ir.mem env (evalCallArgs ir args) = invocation machMem env (evalCallArgs ir args) :=
+      invocation_agree head.2.2.1 head.2.2.2.1 agree
+    have machLens : cpiInfoLensValid env.callerSlots
+        (decodeCpiInfos machMem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat) = false :=
+      (congrArg (cpiInfoLensValid env.callerSlots) (congrArg (·.infos) same).symm).trans lens
+    refine .inr (.inl ⟨?_, ?_⟩)
+    · unfold Rejected
+      rw [lens, Bool.not_false, Bool.or_true]
+    · unfold Rejected
+      rw [machLens, Bool.not_false, Bool.or_true]
+  have notRejected : ¬ Rejected (evalCallArgs ir args) ir.mem env := by
+    unfold Rejected
+    rw [shaped, below, lens]
+    decide
   have seen := clear blk _ entry at_ dst _ args ss rfl rfl notRejected
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)
   have part := seen.mono sub
+  refine .inr (.inr ?_)
   exact contract_of_seen low agree handler baseline
-    { header := head.2.2.2.1
-      infoArray := head.2.2.2.2.1
-      unsigned := head.2.1
+    { header := head.2.2.1
+      infoArray := head.2.2.2.1
       program := part.program
       data := part.data
       metas := part.metas
       metaKeys := part.metaKeys
       infos := part.infos
       recorded := part.recorded
-      slots := part.slots } (array.imp_right fun x => x.2.2)
+      slots := part.slots
+      seeds := part.seeds } (array.imp_right fun x => x.2.2) lens
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where

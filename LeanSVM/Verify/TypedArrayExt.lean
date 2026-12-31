@@ -1,23 +1,20 @@
 /-
   LeanSVM.Verify.TypedArrayExt
-  Extended Typed Array Verification & Zero-Wipe Initialization Kit (Gaps 4.2, 4.3, 7):
+  Extended Typed Array Verification & Zero-Wipe Initialization Kit:
     1. In-place single-field slot mutation (`updateSlotField`, `updateSlotFieldU8/16/32/64`,
        `addSlotFieldU64`, `subSlotFieldU64`, `copySlotFieldPubkey`):
        - `slotFieldWrite_preserves_other_slot` / `slotFieldWrite_preserves_other_slots`
        - `slotFieldWrite_preserves_other_fields` + `readU8/16/32/64/Pubkey` disjoint-field lemmas
        - `slotFieldWrite_preserves_outside` / `slotFieldWrite_memStackOr_array`
        - `arrayView_after_slotFieldWrite` / `arraySnapshot_after_slotFieldWrite`
-    2. True early-exit `findFirstSlotEarly` (Gap 4.3):
-       - Zero-overhead recursive `findFirstSlotEarly` returning `i` on first match or `count`
+    2. Early-exit `findFirstSlotEarly`:
+       - Recursive `findFirstSlotEarly` returning `i` on first match or `count`
        - `findFirstSlotEarly_pureM`, `_memStackOr`, `_cpiPres`, `_metaPres`, `_spec`
-    3. Zero-wipe / `zeroWords` verification bridge (Gap 7):
+    3. Zero-wipe / `zeroWords` verification bridge:
        - `@[inline] zeroWordsRun` wrapping `CPI.zeroWords base 0 nWords`
        - `zeroWords_metaPres`, `zeroWords_cpiPres`, `zeroWords_structMemWrites`, `zeroWords_spec`
        - `zeroInit_all_zero_fields` / `zeroInit_all_zero_fields_div8` for any `svm_struct` with
          `size % 8 = 0`.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.TypedArray
 import LeanSVM.Verify.TypedStruct
@@ -107,7 +104,7 @@ theorem slotFieldWrite_preserves_other_slot {base stride count i j fOff fLen : U
     AccMemUnchanged s1 s2 (slotAddr base j stride) stride :=
   slotMemStackOr_preserves_other_slot hf hi hj hne (slotFieldWrite_to_slotMemStackOr hf hi hFit hW)
 
-/-- Writing one field inside slot `i < count` leaves EVERY other slot `j ≠ i` (`j < count`) byte-for-byte unchanged. -/
+/-- Writing one field inside slot `i < count` leaves every other slot `j ≠ i` (`j < count`) byte-for-byte unchanged. -/
 theorem slotFieldWrite_preserves_other_slots {base stride count i fOff fLen : UInt64}
     (hf : ArraySlotFrame base 0 stride count) (hi : i.toNat < count.toNat)
     (hFit : fOff.toNat + fLen.toNat ≤ stride.toNat)
@@ -199,7 +196,7 @@ theorem slotFieldWrite_preserves_disj_span {base stride count i fOff fLen otherB
   (slotFieldWrite_memStackOr_array hf hi hFit hW).accMemUnchanged hvO
     (fun _ hx => not_inSpan_of_spansDisjoint hDisj hx)
 
-/-- `arrayView` updates ONLY index `i` after a single-field write inside slot `i`. -/
+/-- `arrayView` updates only index `i` after a single-field write inside slot `i`. -/
 theorem arrayView_after_slotFieldWrite {α : Type}
     {base stride count : UInt64} (hf : ArraySlotFrame base 0 stride count)
     (decodeElem : SvmState → Ptr → α)
@@ -241,7 +238,7 @@ theorem arrayView_after_slotFieldWrite_upd {α : Type}
   rw [arrayView_after_slotFieldWrite hf decodeElem hLocal hi hFit hW, hUpd]
   rfl
 
-/-- `arraySnapshot` updates ONLY index `i` (`List.set i ...`) after a single-field write inside slot `i`. -/
+/-- `arraySnapshot` updates only index `i` (`List.set i ...`) after a single-field write inside slot `i`. -/
 theorem arraySnapshot_after_slotFieldWrite {α : Type}
     {base stride count : UInt64} (hf : ArraySlotFrame base 0 stride count)
     (decodeElem : SvmState → Ptr → α)
@@ -300,9 +297,9 @@ theorem updateSlotField_spec {α β : Type}
    arrayView_after_slotFieldWrite hf decodeElem hLocal hi hFit hW,
    arraySnapshot_after_slotFieldWrite hf decodeElem hLocal hi hFit hW⟩
 
-/-! ### 2. True Early-Exit `findFirstSlotEarly` (Gap 4.3) -/
+/-! ### 2. Early-exit `findFirstSlotEarly` -/
 
-/-- Zero-overhead recursive first-match scan over slots `[i, count)` with true early exit:
+/-- Recursive first-match scan over slots `[i, count)` with true early exit:
     returns `i` immediately upon the first `pred (slotAddr base i stride) = true`,
     or `count` if no slot matches. -/
 def findFirstSlotEarly (base stride count : UInt64) (pred : Ptr → SolanaM Bool)
@@ -716,7 +713,7 @@ theorem u64_div8_mul8_of_mod8 {sz : UInt64} (hMod : sz.toNat % 8 = 0) :
 /-- Generic bridge for any `svm_struct` with `size % 8 = 0`:
     running `zeroWordsRun base (sz >>> 3)` (i.e. `CPI.zeroWords base 0 (sz >>> 3)`)
     leaves writes strictly inside `[base, base + sz)`, preserves metadata/CPI, and
-    initializes EVERY `UInt8`, `UInt16`, `UInt32`, `UInt64` field to `0` and EVERY `Pubkey` field to `Pubkey.zero`. -/
+    initializes every `UInt8`, `UInt16`, `UInt32`, `UInt64` field to `0` and every `Pubkey` field to `Pubkey.zero`. -/
 theorem zeroInit_all_zero_fields (base sz : UInt64)
     (hv : SpanValid base sz) (hMod : sz.toNat % 8 = 0) {s s' : SvmState}
     (h : zeroWordsRun base (sz >>> 3) s = .ok () s') :

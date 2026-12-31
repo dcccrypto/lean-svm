@@ -410,7 +410,7 @@ def doneNode : LowerNode :=
     varMap := [(3, .ctorTag 0 [.reg 2, .erased])] }
 def memoryContext (store : Stmt := .store .b2 0 0 1) (load : Stmt := .load .b1 2 0 0) : LowerCtx :=
   { valueContext storeNode loadNode #[store, load] with
-    cert := { nodes := #[storeNode, loadNode, doneNode], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[storeNode, loadNode, doneNode], entry := 0, helpers := #[] } }
 theorem store_load_accepted :
     checkMemory memoryContext storeNode = true ∧ checkMemory memoryContext loadNode = true := by
   decide
@@ -496,7 +496,7 @@ def reachableContext : LowerCtx :=
     target := {
       entry := { name := "memory", params := #[0], blocks := #[reachableBlock] }
       rodata := ByteArray.empty }
-    cert := { nodes := #[reachableEntry, reachableValue, reachableStore, reachableLoad,
+    cert := { nodes := .ofArray #[reachableEntry, reachableValue, reachableStore, reachableLoad,
       reachableProj, reachableRet], entry := 0, helpers := #[] } }
 
 theorem reachable_program_checked : checkMonoProgram reachableContext.source = true := by decide

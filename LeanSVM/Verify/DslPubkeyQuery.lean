@@ -113,13 +113,15 @@ variable {ι : Type} {l : Nat}
 @[inline] def readKey (i : ι) : Query ι l Pubkey :=
   ⟨fun p => loadPubkeyAt (AccountView.keyPtr (p.slot i)) 0, fun x => .ok (x.key i), fun _ => True, fun h _ => by
     have hk := h.key (.account i) trivial
-    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
+    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩,
+    by query_reads⟩
 
 /-- The program that owns account `i`. -/
 @[inline] def readOwner (i : ι) : Query ι l Pubkey :=
   ⟨fun p => loadPubkeyAt ((Key.owner i).ptr p) 0, fun x => .ok ((Key.owner i).get x), fun _ => True, fun h _ => by
     have hk := h.key (.owner i) trivial
-    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
+    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩,
+    by query_reads⟩
 
 /-- Read a 32-byte `Pubkey` stored at byte offset `off` inside account slot `i`'s data buffer. -/
 @[inline, dsl_unroll] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
@@ -148,7 +150,7 @@ variable {ι : Type} {l : Nat}
     rw [hA2] at hw2
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey]⟩
+      Query.result, byteArrayReadPubkey], by query_reads⟩
 
 /-- Read a 32-byte `Pubkey` at fixed offset `o` in the instruction data (`o + 32 ≤ l`). -/
 @[inline] def argPubkey (o : UInt64) (fit : o.toNat + 32 ≤ l := by decide)
@@ -173,7 +175,7 @@ variable {ι : Type} {l : Nat}
     rw [hA2] at hw2
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey]⟩
+      Query.result, byteArrayReadPubkey], by query_reads⟩
 
 /-- Read a 32-byte `Pubkey` at dynamic offset `o` in the instruction data. -/
 @[inline] def argPubkeyAt (o : UInt64) : Query ι l Pubkey :=
@@ -197,7 +199,7 @@ variable {ι : Type} {l : Nat}
     rw [hA2] at hw2
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey]⟩
+      Query.result, byteArrayReadPubkey], by query_reads⟩
 
 /-! ### 3. Constant-Key & Zero-Key Comparisons in `Query` (Pure Scalar BPF) -/
 
@@ -228,7 +230,7 @@ variable {ι : Type} {l : Nat}
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
       Query.result, byteArrayReadPubkey, pubkey_eq4_decide]
-    rfl⟩
+    rfl, by query_reads⟩
 
 /-- Check whether a 32-byte `Pubkey` field at `(i, off)` is `Pubkey.zero`
     (`(w0 ||| w1 ||| w2 ||| w3) == 0`, 3 BPF `or` + 1 `jeq`). -/
@@ -257,7 +259,7 @@ variable {ι : Type} {l : Nat}
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
       Query.result, byteArrayReadPubkey, pubkey_or4_beq_zero]
-    rfl⟩
+    rfl, by query_reads⟩
 
 /-- Check whether a 32-byte `Pubkey` field at `(i, off)` is non-zero. -/
 @[inline] def pubkeyFieldNonZero (i : ι) (off : UInt64) : Query ι l Bool :=
@@ -285,7 +287,7 @@ variable {ι : Type} {l : Nat}
     rw [hA3] at hw3
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
       Query.result, byteArrayReadPubkey, pubkey_or4_bne_zero]
-    rfl⟩
+    rfl, by query_reads⟩
 
 /-- Compare any `Query.Key ι` (`.program`, `.account i`, `.owner i`, or `.field i off`)
     against a constant `expected : Pubkey` using 4 scalar `UInt64` comparisons. -/
@@ -305,7 +307,7 @@ variable {ι : Type} {l : Nat}
       UInt64.add_zero, Query.result]
     rw [pubkey_eq4_decide]
     change SvmStep.ok (decide (readPubkey s (k.ptr p) = expected)) s = _
-    rw [hKey]⟩
+    rw [hKey], by query_reads⟩
 
 /-- Check whether any `Query.Key ι` equals `Pubkey.zero`. -/
 @[inline] def keyIsZero (k : Query.Key ι) : Query ι l Bool :=
@@ -324,7 +326,7 @@ variable {ι : Type} {l : Nat}
       UInt64.add_zero, Query.result]
     rw [pubkey_or4_beq_zero]
     change SvmStep.ok (decide (readPubkey s (k.ptr p) = Pubkey.zero)) s = _
-    rw [hKey]⟩
+    rw [hKey], by query_reads⟩
 
 /-- Check whether any `Query.Key ι` is non-zero. -/
 @[inline] def keyNonZero (k : Query.Key ι) : Query ι l Bool :=
@@ -343,7 +345,7 @@ variable {ι : Type} {l : Nat}
       UInt64.add_zero, Query.result]
     rw [pubkey_or4_bne_zero]
     change SvmStep.ok (decide (readPubkey s (k.ptr p) ≠ Pubkey.zero)) s = _
-    rw [hKey]⟩
+    rw [hKey], by query_reads⟩
 
 /-! ### 4. Checked Guard Wrappers + `bounded` / `eval_ok_iff` / `eval_err_iff` -/
 

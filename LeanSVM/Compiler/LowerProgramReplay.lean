@@ -296,7 +296,17 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
         · obtain hsc0 | hsc1 := Bool.or_eq_true_iff.mp hsc
           · exact ScalarLift.facts_step_abi hsc0 hrA hhere
           · exact ScalarLift.facts_step_abi hsc1 hrA hhere
-    · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
+    · obtain hret | hun := Bool.or_eq_true_iff.mp hret
+      rotate_left
+      · intro ks x ms ic cs hrRel _
+        obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
+        obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
+        have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
+          obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
+          exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
+        exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
+          (checkUnwindReturnFacts_step _ ctx n hun hrA hhere)
+      obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
       · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
         · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
           · intro ks x ms ic cs hrRel hp
@@ -336,6 +346,7 @@ theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     (clean : CellClean ctx.target x)
     (h : checkCellNode rf.cert nf.cert ctx n = true) :
     NodeStep rf.cert nf.cert ctx x n := by
+  unfold checkCellNode checkCellNodeOf at h
   obtain alloc | rest := Bool.or_eq_true_iff.mp h
   · exact node_alloc rf nf alloc
   simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
@@ -423,7 +434,7 @@ def cellWitnessIR : Program :=
 
 def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
   let cont := match witnessEntry with | .letBind _ _ b => b | _ => .unreach
-  ⟨#[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
+  { nodes := .ofArray #[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
      ⟨1, mixUnitBody, ⟨some "mixUnit", 0, 0⟩, [(10, .reg 0)], [], some 1, .control, [2, 4], .direct none⟩,
      ⟨2, .letBind 11 (.ctor 0 [.erased, .erased]) (.ret 11), ⟨some "mixUnit", 1, 0⟩,
        [(10, .reg 0)], [], some 1, .layout, [3], .direct none⟩,
@@ -440,7 +451,8 @@ def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
      ⟨9, cont, ⟨none, 2, 1⟩, [(1, .ctorTag 1 [.reg 3, .erased])], [], some 0, .control, [10], .direct none⟩,
      ⟨10, .ret 2, ⟨none, 2, 1⟩, [(2, .reg 3), (3, .erased)], [], some 0, .ret, [], .direct none⟩,
      ⟨11, .ret 13, ⟨some "mixUnit", 2, 0⟩, [(13, .ctorTag 0 [.ctorTag 0 [], .erased])], [], some 1,
-       .fallibleRet, List.range 12, .direct none⟩], 0, #[⟨`mixUnit, "mixUnit", 1⟩]⟩
+       .fallibleRet, List.range 12, .direct none⟩],
+      entry := 0, helpers := #[⟨`mixUnit, "mixUnit", 1⟩] }
 
 private def witnessRegFacts : CheckedRegFacts cellWitnessIR :=
   CheckedRegFacts.ofParts cellWitnessIR (computeRegFacts cellWitnessIR)

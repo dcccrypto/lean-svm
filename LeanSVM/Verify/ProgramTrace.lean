@@ -5,9 +5,6 @@
     2. Telescoping ledger (`TraceLedger`, `ledgerSum`, `trace_telescoping_*`).
     3. Trace composition (`RelTrace`, `Star`, `refinement_lift_multi_step`,
        `disjoint_market_frame_lift`, `TwoProgStep`, `linked_callee_joint_trace_preserves`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.CommitLift
@@ -17,7 +14,7 @@ namespace LeanSVM.Verify
 open LeanSVM
 
 /-! ===========================================================================
-    SECTION 1: PROGRAM TYPE AND KEYS THAT NEVER SIGN
+    1. Program type and keys that never sign
     =========================================================================== -/
 
 /-- Type alias for a compiled Lean 4 Solana program entrypoint (`Ptr → SolanaM Unit`). -/
@@ -60,11 +57,10 @@ theorem keyNeverSigns_not_mem_extended
     · exact hNotInb hInb
 
 /-! ===========================================================================
-    SECTION 2: GENERIC TELESCOPING LEDGER (`TraceLedger`)
+    2. Telescoping ledger (`TraceLedger`)
     =========================================================================== -/
 
-/-- **Generic Event-Carrying Trace Ledger (`TraceLedger`)**:
-    Records an explicit list of per-step events `evs : List E` along a chain trace
+/-- Records an explicit list of per-step events `evs : List E` along a chain trace
     where each transition `c1 → c2` satisfies `Rel c1 c2 e`. -/
 inductive TraceLedger {E : Type} (Rel : Chain → Chain → E → Prop) :
     Chain → Chain → List E → Prop where
@@ -105,9 +101,9 @@ theorem ledgerSum_append {E : Type} (f : E → Nat) (evs1 evs2 : List E) :
   unfold ledgerSum
   simp [List.map_append, List.sum_append]
 
-/-- **Exact Pure-`Nat` Telescoping Balance-Sheet Conservation (`trace_telescoping_sum`)**:
+/-- Pure-`Nat` Telescoping Balance-Sheet Conservation (`trace_telescoping_sum`):
     If every event `e` on `c1 → c2` satisfies `measure c2 + debit e = measure c1 + credit e`
-    (zero `Int` casts!), then over ANY `TraceLedger Rel c0 cN evs`:
+    (zero `Int` casts!), then over any `TraceLedger Rel c0 cN evs`:
       `measure cN + ledgerSum debit evs = measure c0 + ledgerSum credit evs`. -/
 theorem trace_telescoping_sum {E : Type} {Rel : Chain → Chain → E → Prop}
     (measure : Chain → Nat) (credit debit : E → Nat)
@@ -121,7 +117,7 @@ theorem trace_telescoping_sum {E : Type} {Rel : Chain → Chain → E → Prop}
     rw [ledgerSum_snoc, ledgerSum_snoc]
     omega
 
-/-- **Pure-`Nat` Telescoping Upper-Bound Conservation (`trace_telescoping_balance_le`)**:
+/-- Pure-`Nat` Telescoping Upper-Bound Conservation (`trace_telescoping_balance_le`):
     If every step satisfies `measure c2 + debit e ≤ measure c1 + credit e`, then:
       `measure cN + ledgerSum debit evs ≤ measure c0 + ledgerSum credit evs`. -/
 theorem trace_telescoping_balance_le {E : Type} {Rel : Chain → Chain → E → Prop}
@@ -136,7 +132,7 @@ theorem trace_telescoping_balance_le {E : Type} {Rel : Chain → Chain → E →
     rw [ledgerSum_snoc, ledgerSum_snoc]
     omega
 
-/-- **Pure-`Nat` Telescoping Growth Bound (`trace_telescoping_nat_le`)**:
+/-- Pure-`Nat` Telescoping Growth Bound (`trace_telescoping_nat_le`):
     If every step satisfies `measure c2 ≤ measure c1 + stepBound e`, then:
       `measure cN ≤ measure c0 + ledgerSum stepBound evs`. -/
 theorem trace_telescoping_nat_le {E : Type} {Rel : Chain → Chain → E → Prop}
@@ -151,7 +147,7 @@ theorem trace_telescoping_nat_le {E : Type} {Rel : Chain → Chain → E → Pro
     rw [ledgerSum_snoc]
     omega
 
-/-- **Pure-`Nat` Telescoping Floor / Drop Bound (`trace_telescoping_nat_ge`)**:
+/-- Pure-`Nat` Telescoping Floor / Drop Bound (`trace_telescoping_nat_ge`):
     If every step satisfies `measure c1 ≤ measure c2 + stepDrop e`, then:
       `measure c0 ≤ measure cN + ledgerSum stepDrop evs`. -/
 theorem trace_telescoping_nat_ge {E : Type} {Rel : Chain → Chain → E → Prop}
@@ -167,7 +163,7 @@ theorem trace_telescoping_nat_ge {E : Type} {Rel : Chain → Chain → E → Pro
     omega
 
 /-! ===========================================================================
-    SECTION 3: GENERIC TRACE COMPOSITION COMBINATORS (PROOFS A, B, D)
+    3. Trace composition
     =========================================================================== -/
 
 /-- Labeled multi-step reflexive-transitive trace (`RelTrace`). -/
@@ -175,7 +171,7 @@ inductive RelTrace {S L : Type} (Step : S → S → L → Prop) : S → S → Pr
   | nil (s : S) : RelTrace Step s s
   | snoc {s0 s1 s2 : S} {l : L} : RelTrace Step s0 s1 → Step s1 s2 l → RelTrace Step s0 s2
 
-/-- **Multi-Step Refinement Lift (Proof A)**:
+/-- Multi-Step Refinement Lift (Proof A):
     Lifts a single-step simulation `CStep c1 c2 l → AStep (abs c1) (abs c2) l`
     across arbitrary-length `RelTrace` executions. -/
 theorem refinement_lift_multi_step {C A L : Type}
@@ -188,7 +184,7 @@ theorem refinement_lift_multi_step {C A L : Type}
   | nil => exact RelTrace.nil _
   | snoc _ hl ih => exact RelTrace.snoc ih (hRef _ _ _ hl)
 
-/-- **Disjoint-Market Frame Lift (Proof B)**:
+/-- Disjoint-Market Frame Lift (Proof B):
     Any step that either leaves `projG` unchanged or takes a `GStep` preserving `InvG`
     preserves `InvG (projG c)` across arbitrary-length `RelTrace` executions. -/
 theorem disjoint_market_frame_lift {C G L : Type}
@@ -229,7 +225,7 @@ theorem Star.trans {C : Type} {R : C → C → Prop} {a b c : C}
   | refl => exact h₁
   | snoc _ s ih => exact ih.snoc s
 
-/-- **Linked-Callee Joint Trace Invariant Preservation (Proof D)**:
+/-- Linked-Callee Joint Trace Invariant Preservation (Proof D):
     Combines core soundness (`CoreContract` + `JointInv` preservation), modular caller preservation
     assuming `CoreContract`, and external-step preservation over any `Star (TwoProgStep ...)`. -/
 theorem linked_callee_joint_trace_preserves {C : Type}

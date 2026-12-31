@@ -52,6 +52,9 @@ structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : Account
   mintCon  : AgaveAuto.CallerSlotConsistent s0 mint false
   dstCon   : AgaveAuto.CallerSlotConsistent s0 dst true
   authCon  : AgaveAuto.CallerSlotConsistent s0 auth false
+  /-- A program recorded under the key of the mint or of the authority is that account. -/
+  mintRec  : OwnRecord s0 mint
+  authRec  : OwnRecord s0 auth
   srcWr    : accCallerWritable s0 src = true
   dstWr    : accCallerWritable s0 dst = true
   srcSpan  : (AccountView.dataPtr src).toNat + (s0.readU64 (src + ABI.accDataLenOffset)).toNat +
@@ -93,6 +96,7 @@ def TransferCalleeAdmits (s0 : SvmState) (tokProg src mint dst auth : AccountVie
     (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x) →
     u.callerProgramId = s0.callerProgramId →
     u.callerSlotPrivileges = s0.callerSlotPrivileges →
+    inv.callerSlots = s0.callerSlots →
     inv.progKeyPtr = AccountView.keyPtr tokProg →
     inv.metasPtr = buf + 40 →
     inv.metasLen = 4 →
@@ -132,7 +136,8 @@ private theorem writeMetasList_fields (es : List MetaEntry) (p : Ptr) (s t : Svm
   | cons e rest ih =>
     obtain ⟨_, s1, h1, h2⟩ := (bind_ok_iff ..).mp h
     obtain ⟨hB, hL⟩ := ih (p + 16) s1 h2
-    simp only [CPI.writeMeta, Bind.bind, SolanaM.bind, storeU64, storeU8] at h1
+    replace h1 := (writeMeta_ok h1).2
+    simp only [Bind.bind, SolanaM.bind, storeU64, storeU8] at h1
     cases h1
     exact ⟨hB, hL⟩
 
@@ -168,9 +173,7 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
       memReadU64 origMem (i.lamportsPtr + 8) = i.dataLen ∧
       memReadU64 prop (i.infoPtr + 16) = i.dataLen ∧
       memReadU64 prop (i.lamportsPtr + 8) = i.dataLen ∧
-      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
-    (hRec : ∀ i ∈ infos, ∀ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs →
-      i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
     cpiDataLensValid origMem prop inv infos = true := by
   unfold cpiDataLensValid
   apply List.all_eq_true.mpr
@@ -179,14 +182,7 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
   have hLe : decide (i.dataLen.toNat ≤ i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) = true :=
     decide_eq_true (Nat.le_add_right _ _)
   have kept : cpiGrowthOk inv i i.dataLen = true := by simp [cpiGrowthOk]
-  have recorded : (match cpiSlotAt inv.callerSlots i.lamportsPtr with
-      | none => true
-      | some cs => decide (i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
-        true := by
-    cases found : cpiSlotAt inv.callerSlots i.lamportsPtr with
-    | none => rfl
-    | some cs => exact decide_eq_true (hRec i hi cs found)
-  refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], recorded⟩, ?_⟩
+  refine Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], ?_⟩
   have agree : cpiLensAgree origMem prop i = true := by simp [cpiLensAgree, hInfo, hSlot]
   cases cpiMetaAllowsWrite origMem inv i <;> cases memEq32 origMem i.ownerPtr inv.progKeyPtr <;>
     simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hInfo, agree,
@@ -362,15 +358,12 @@ private theorem transfer_dataLensValid_4 {s0 sA u : SvmState} {inv : CpiInvocati
         ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accDataLenOffset + k) ∧
         ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accDataLenOffset + k))
     (hProp : TransferBalanceProposal s0 src dst amt u prop)
-    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x)
-    (slots : inv.callerSlots = sA.callerSlots)
-    (hCaller : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), CallerAccount sA a) :
+    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x) :
     cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true := by
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hDL4 := decodeCpiInfos_4_dataLens u.mem (buf + 104) sA src mint dst auth hDec
   apply cpiDataLensValid_active
   refine cpiDataLensValid_of_preserve _ _ _ _ ?_
-    (hInfos ▸ expectedCpiInfosList_recorded (inv := inv) (buf + 104) _ slots hCaller)
   intro info hInfo
   rw [hInfos] at hInfo
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst, auth] : List AccountView) →
@@ -456,6 +449,7 @@ private theorem mirrorExecTransferChecked_step
     {amt : UInt64} {decimals : UInt8} {sA s1 sD0 sD1 sD2 sM sI u : SvmState}
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
+    (above : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64)
     (hAlloc : stackAlloc 344 sA = .ok buf s1) (hD0 : storeU8 (buf + 328) 0 12 s1 = .ok () sD0)
     (hD1 : storeU64 (buf + 328) 1 amt sD0 = .ok () sD1) (hD2 : storeU8 (buf + 328) 9 decimals sD1 = .ok () sD2)
     (hM : writeMetasList (buf + 40) [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] sD2 = .ok () sM)
@@ -465,11 +459,18 @@ private theorem mirrorExecTransferChecked_step
       (do
         let rc ← sysInvokeSignedC buf (buf + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
         SolanaM.require (rc == 0) rc) u := by
+  have check (a : Ptr) (h : a ∈ ([src, mint, dst, auth] : List AccountView)) :
+      inputAddr a (ABI.accDataLenOffset + 8) sA = .ok a sA :=
+    inputAddr_ok (room := ABI.accDataLenOffset + 8) (above a h).1 (above a h).2 sA
   unfold mirrorExecTransferChecked
   rw [bind_step_eq (show loadU64 accs4Ptr 0 sA = .ok src sA by simp only [loadU64, rawLoadU64, u64_add_0, hA0]),
+    bind_step_eq (check src (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 8 sA = .ok mint sA by simp only [loadU64, rawLoadU64, hA1]),
+    bind_step_eq (check mint (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 16 sA = .ok dst sA by simp only [loadU64, rawLoadU64, hA2]),
+    bind_step_eq (check dst (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 24 sA = .ok auth sA by simp only [loadU64, rawLoadU64, hA3]),
+    bind_step_eq (check auth (by simp)),
     bind_step_eq hAlloc, bind_step_eq hD0, bind_step_eq hD1, bind_step_eq hD2]
   rw [writeMetasList_bind4, writeInfosList_bind4, bind_step_eq hM, bind_step_eq hI, bind_step_eq hX]
 
@@ -480,7 +481,9 @@ theorem mirrorExec_stage_and_marshal
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
-    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a) :
+    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a)
+    (above : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64)
+    (hPlain : ∀ a ∈ ([src, dst] : List AccountView), sA.readU8 (a + ABI.accIsExecutableOffset) = 0) :
     let entries : List MetaEntry := [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
     let views : List AccountView := [src, mint, dst, auth]
     let L := metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
@@ -538,7 +541,33 @@ theorem mirrorExec_stage_and_marshal
       (by
         rw [hVL]
         decide)
-  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr sD2
+  have hMetasFit : L.metasPtr.toNat + 16 * L.entries.length ≤ STACK_MEM_HI.toNat := by
+    have h40 : (buf + 40).toNat = buf.toNat + 40 := u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    change (buf + 40).toNat + 64 ≤ _
+    omega
+  have hEntriesPlain : ∀ e ∈ L.entries, AccWindow e.1 := fun e he => by
+    have : e.1 ∈ ([src, mint, dst, auth] : List AccountView) := by
+      change e ∈ [((src, 1, 0) : MetaEntry), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] at he
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl | rfl <;> simp
+    exact hViewsWin _ this
+  have hWrites : PlainWrites sD2 L.entries := by
+    intro e he
+    have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have plainAt (a : AccountView) (listed : a ∈ ([src, dst] : List AccountView)) (win : AccWindow a) :
+        sD2.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+      have three : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+        u64_add_ofNat_toNat_noWrap (k := 3) (by have := win.2; omega)
+      refine Eq.trans ?_ (hPlain a listed)
+      exact scD2.outside _ (.inr (by have := win.1; omega))
+    change e ∈ [((src, 1, 0) : MetaEntry), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] at he
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+    rcases he with rfl | rfl | rfl | rfl
+    · exact .inr (plainAt src (by simp) (hViewsWin _ (by simp)))
+    · exact .inl rfl
+    · exact .inr (plainAt dst (by simp) (hViewsWin _ (by simp)))
+    · exact .inl rfl
+  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr sD2 hMetasFit hEntriesPlain hWrites
   obtain ⟨sI, hI⟩ := writeInfosList_ok L.views L.infosPtr sM
   obtain ⟨u, hX⟩ := writeInstruction_ok L.ixPtr tokProg.keyPtr L.metasPtr
     (UInt64.ofNat L.entries.length) (buf + 328) 10 sI
@@ -597,7 +626,7 @@ theorem mirrorExec_stage_and_marshal
     (List.cons.inj hBr2).1, hAmtU, hDecU,
     hXFields.1.trans (hIFields.1.trans (hMFields.1.trans hD2Base)),
     hXFields.2.trans (hIFields.2.trans (hMFields.2.trans hD2Link)), bg.nz0⟩
-  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 hAlloc hD0 hD1 hD2 hM hI hX
+  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 above hAlloc hD0 hD1 hD2 hM hI hX
 
 /-- Constructive forward execution of `mirrorExecTransferChecked` for ANY callee handler satisfying
     `TransferCalleeAdmits` (shared by classic SPL v1 and Token-2022, unsigned and PDA-signed). -/
@@ -663,7 +692,17 @@ theorem mirrorExecTransferChecked_fwd
       hUBaseA, hULinkA, hIxNz⟩ :=
     mirrorExec_stage_and_marshal (tokProg := tokProg) (src := src) (mint := mint) (dst := dst)
       (auth := auth) (accs4Ptr := accs4Ptr) (signersPtr := signersPtr) (buf := buf) (amt := amt)
-      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin
+      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin hViewsOk (fun a ha => by
+        have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+        have plainOf (a : AccountView) (ok : AccPtrOk a) (con : AgaveAuto.CallerSlotConsistent s0 a true) :
+            sA.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+          have three : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+            u64_add_ofNat_toNat_noWrap (k := 3) (by have := ok.toWindow.2; omega)
+          exact (hAbvA _ (by have := ok.toWindow.1; omega)).trans con.plain.1
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl
+        · exact plainOf _ geom.srcOk geom.srcCon
+        · exact plainOf _ geom.dstOk geom.dstCon)
   have hKeyEqA : ∀ a, AccPtrOk a → accKey sA a = accKey s0 a := fun a ma => key_eq_abv a ma.1 ma.2 hAbvAcc
   have hOwnEqA : ∀ a, AccPtrOk a → accOwner sA a = accOwner s0 a := fun a ma => owner_eq_abv a ma.1 ma.2 hAbvAcc
   have hLenEqA : ∀ a, AccPtrOk a →
@@ -732,7 +771,8 @@ theorem mirrorExecTransferChecked_fwd
     exact hM0
   obtain ⟨prop, hCall0, hProp⟩ := hCallee u buf signersPtr (by omega) hBufPos
     (fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) wire.programPtr mPtrEq mLen4 wire.dataPtr
+    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) (wire.origDataLens.trans hALens) wire.programPtr mPtrEq mLen4
+        wire.dataPtr
     hDataLen10 hInfosS0 hMetas4 hOp12 hAmtU hDecU hAccInfosValid hPriv (hSeeds u scU).2
   have hSrcSpan := geom.srcSpan
   have hDstSpan := geom.dstSpan
@@ -746,7 +786,7 @@ theorem mirrorExecTransferChecked_fwd
         rw [UInt64.toNat_add]
         have : (8 : UInt64).toNat = 8 := rfl
         omega))
-      hProp hStackPres wire.origDataLens hCallerA
+      hProp hStackPres
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres
@@ -769,6 +809,7 @@ theorem mirrorExecTransferChecked_fwd
       (resolveKey_4_0 sA L.call.infosPtr src mint dst auth) (by decide)
       (hWrA src geom.srcOk geom.srcWr)
       ((hOwnEqA src geom.srcOk).trans (hSrcOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (hConA src true geom.srcCon).plain.2
       ((hLenEqA src geom.srcOk).symm ▸ geom.srcSpan) ((hLenEqA src geom.srcOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.1
@@ -779,6 +820,7 @@ theorem mirrorExecTransferChecked_fwd
       (resolveKey_4_2 sA L.call.infosPtr src mint dst auth hNe02_12.1 hNe02_12.2) (by decide)
       (hWrA dst geom.dstOk geom.dstWr)
       ((hOwnEqA dst geom.dstOk).trans (hDstOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (hConA dst true geom.dstCon).plain.2
       ((hLenEqA dst geom.dstOk).symm ▸ geom.dstSpan) ((hLenEqA dst geom.dstOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.2.1

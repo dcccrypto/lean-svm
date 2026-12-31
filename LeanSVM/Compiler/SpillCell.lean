@@ -744,8 +744,8 @@ theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv
 `alloc` assumes. -/
 theorem allocRoom_of_taken {p : Program} {cert : AllocBound.AllocCert} {maxDepth : Nat} {frameLo lo : Int}
     {s : Stmt} {ss : List Stmt} {mem : UInt64 → UInt8}
-    (floor : 0x200001000 + lo = (AllocBound.frameTop maxDepth : Int)) (above : frameLo ≤ 0x200001000 + lo)
-    (top : AllocBound.frameTop maxDepth ≤ 0x20003FFF8) (ok : AllocBound.stmtOk p s = true)
+    (floor : 0x200001000 + lo = (AllocBound.floorTop maxDepth : Int)) (above : frameLo ≤ 0x200001000 + lo)
+    (top : AllocBound.floorTop maxDepth ≤ 0x20003FFF8) (ok : AllocBound.stmtOk p s = true)
     (fits : AllocBound.taken mem + AllocBound.stmtsBytes cert (s :: ss) ≤ AllocBound.room maxDepth) :
     AllocRoom frameLo (some lo) s mem := by
   intro d size l alloc eq
@@ -777,7 +777,7 @@ theorem evalIRStmt_alloc_mem_above {d : VReg} {size : Int32} {ir ir' : IRState}
 /-- What a program with `alloc` has passed besides the spill check. -/
 def AllocFacts (p : Program) (c : AllocBound.AllocCert) (maxDepth : Nat) (frameLo : Int) (lo : Option Int) : Prop :=
   ∀ l, lo = some l → AllocBound.verifyAllocCert p maxDepth c = true ∧
-    0x200001000 + l = (AllocBound.frameTop maxDepth : Int) ∧ frameLo ≤ 0x200001000 + l
+    0x200001000 + l = (AllocBound.floorTop maxDepth : Int) ∧ frameLo ≤ 0x200001000 + l
 
 /-- The bytes each block of the function of node `u` may still take. -/
 def needOf (c : AllocBound.AllocCert) (u : Nat) (f : Func) : Array Nat :=

@@ -4,7 +4,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # Domain-scoped, satisfiable PDA seed uniqueness (percolator-lean issue #54 #2)
 
-`PdaTargetSeedUnique` quantifies over ALL seed lists of length `≤ 512` and is therefore refutable
+`PdaTargetSeedUnique` quantifies over all seed lists of length `≤ 512` and is therefore refutable
 by pigeonhole for SHA-256. This file scopes uniqueness to a *domain* `D` of seed byte-strings
 (e.g. the seeds actually passed to signed CPIs along a finite trace), which is satisfiable, and
 proves that the scoped hypothesis discharges the same PDA-authorization conclusion
@@ -143,9 +143,9 @@ private theorem spOther_ne :
     pdaDerive (pda3SeedsBytes 0x746C7664 spDex 254) (pubkeyToBytes spProg) ≠
       pubkeyToBytes spVault := by decide +kernel
 
-/-- **Non-vacuity**: a genuine inhabitant satisfying `DomainScopedPdaUnique` (over the
-    two-invocation domain `{["vault",dex,255], ["vault",dex,254]}`) AND `ConcreteIsOffCurvePda`
-    exists, with standard axioms only. -/
+/-- Non-vacuity: a genuine inhabitant satisfying `DomainScopedPdaUnique` (over the
+    two-invocation domain `{["vault",dex,255], ["vault",dex,254]}`) and `ConcreteIsOffCurvePda`
+    exists. -/
 theorem exists_concrete_pda_world_inhabitant : Nonempty ScopedPdaWorld := by
   have hne : pda3SeedsBytes 0x746C7664 spDex 254 ≠ pda3SeedsBytes 0x746C7664 spDex 255 := by
     intro h

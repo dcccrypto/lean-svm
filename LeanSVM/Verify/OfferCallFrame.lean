@@ -268,7 +268,8 @@ structure Fixed (room : Nat) (s : SvmState) : Prop where
   -- what a turn of a loop reads of an account's record
   mark : ∀ p (lt : p < C.x.rest.length) err, AccountView.requireNonDup (C.b.slotPtr (n + p)) err s =
     if C.x.rest[p].dup then .err err s else .ok () s
-  next : ∀ p, p < C.x.rest.length → AccountView.nextCursor (C.b.slotPtr (n + p)) s = .ok (C.b.slotPtr (n + p + 1)) s
+  next : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
+    AccountView.nextPassed (C.b.slotPtr (n + p)) s = .ok (C.b.slotPtr (n + p + 1)) s
   -- the frame words that the set-up writes
   pidWord : s.readU64 (C.run + 0) = C.pidPtr
   answers : s.readU64 (C.run + 8) = C.b.dataPtr (C.decl h.asks.answers)
@@ -380,7 +381,7 @@ def Loop (body loop : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → Sol
     if i ≥ 16 then Pure.pure () else do
       if i ≥ (← loadU64 run 16) then return ()
       body acc firstT firstM run i
-      loop (← AccountView.nextCursor acc) firstT firstM run (i + 1)
+      loop (← AccountView.nextPassed acc) firstT firstM run (i + 1)
 
 theorem emit_run (ws : LeanSVM.Writes) (p : Ptr) (s : SvmState) :
     ws.emit p (pure ()) s = .ok () (Contract.writeWords p s ws.words) := by

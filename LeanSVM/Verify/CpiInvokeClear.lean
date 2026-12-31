@@ -17,21 +17,16 @@ open LeanSVM MathSpecs AccountFrameAuto DispatchAuto
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Compiler.CpiClear LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.RuntimeCpiPrivacy
 
-/-- The step with the handler of its state replaced. -/
-def withCpi {α : Type} (g : Handler) : SvmStep α → SvmStep α
-  | .ok a t => .ok a { t with cpiHandler := g }
-  | .err c t => .err c { t with cpiHandler := g }
-
 /-- The run does not read the handler and does not replace it. -/
 def Blind {α : Type} (act : SolanaM α) : Prop :=
-  ∀ (g : Handler) (s : SvmState), act { s with cpiHandler := g } = withCpi g (act s)
+  ∀ (g : Handler) (s : SvmState), act { s with cpiHandler := g } = setHandler g (act s)
 
 theorem Blind.pure {α : Type} (a : α) : Blind (Pure.pure a : SolanaM α) := fun _ _ => rfl
 
 theorem Blind.bind {α β : Type} {act : SolanaM α} {next : α → SolanaM β} (first : Blind act)
     (rest : ∀ a, Blind (next a)) : Blind (act >>= next) := by
   intro g s
-  change SolanaM.bind act next { s with cpiHandler := g } = withCpi g (SolanaM.bind act next s)
+  change SolanaM.bind act next { s with cpiHandler := g } = setHandler g (SolanaM.bind act next s)
   unfold SolanaM.bind
   rw [first g s]
   cases act s with
@@ -74,9 +69,20 @@ theorem writeAccountInfo_blind (p : Ptr) (a : AccountView) : Blind (CPI.writeAcc
     (storeU64_blind _ _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ => ?_
   exact (storeU8_blind _ _ _).bind fun _ => (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
 
+theorem requireNotProgram_blind (a : AccountView) (w : UInt8) : Blind (CPI.requireNotProgram a w) := by
+  unfold CPI.requireNotProgram
+  split
+  · exact Blind.pure ()
+  · refine (loadU8_blind _).bind fun _ => ?_
+    unfold SolanaM.require
+    split
+    · exact Blind.pure ()
+    · exact fun _ _ => rfl
+
 theorem writeMeta_blind (p : Ptr) (a : AccountView) (w sg : UInt8) : Blind (CPI.writeMeta p a w sg) := by
   unfold CPI.writeMeta
-  exact (storeU64_blind _ _ _).bind fun _ => (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
+  exact (requireNotProgram_blind _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ =>
+    (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
 
 theorem writeInstruction_blind (p pk mp nm dp dl : UInt64) : Blind (CPI.writeInstruction p pk mp nm dp dl) := by
   unfold CPI.writeInstruction
@@ -112,16 +118,16 @@ theorem invokeSigned_guard {C : Clear} (reserve : UInt64) (program : AccountView
       C u.mem ((callArgs buf entries views groups count).inv u)) :
     invokeSigned reserve program ix entries views groups count
         { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) (invokeSigned reserve program ix entries views groups count s) := by
+      setHandler (guardHandler C s.cpiHandler) (invokeSigned reserve program ix entries views groups count s) := by
   unfold invokeSigned
-  change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ s)
+  change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ s)
   unfold SolanaM.bind
   rw [stackAlloc_blind reserve _ s]
   cases alloc : stackAlloc reserve s with
   | err c t => rfl
   | ok buf t =>
     dsimp only
-    change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ t)
+    change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ t)
     unfold SolanaM.bind
     rw [marshal_blind _ _ _ _ _ _ t]
     cases wrote : marshal (callArgs buf entries views groups count) program ix entries views t with
@@ -134,7 +140,7 @@ theorem invokeSigned_guard {C : Clear} (reserve : UInt64) (program : AccountView
         (callArgs buf entries views groups count).infosLen groups count (guardHandler C s.cpiHandler) u (by
           rw [kept]
           exact ite_eq_left (clear buf t u alloc wrote))
-      change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ u)
+      change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ u)
       unfold SolanaM.bind
       rw [same]
       cases sysInvokeSignedC buf (callArgs buf entries views groups count).infosPtr
@@ -154,7 +160,7 @@ theorem input_vis {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < ACC_M
 
 /-! ## What the built call reads -/
 
-private theorem metas_keys (entries : List MetaEntry) :
+theorem metas_keys (entries : List MetaEntry) :
     ∀ m ∈ expectedCpiMetasList entries, ∃ e ∈ entries, m.pubkeyPtr = AccountView.keyPtr e.1 := by
   induction entries with
   | nil => exact fun _ h => nomatch h
@@ -165,7 +171,7 @@ private theorem metas_keys (entries : List MetaEntry) :
     · obtain ⟨f, inside, eq⟩ := ih m h
       exact ⟨f, List.mem_cons_of_mem _ inside, eq⟩
 
-private theorem infos_at (s : SvmState) (views : List AccountView) :
+theorem infos_at (s : SvmState) (views : List AccountView) :
     ∀ (p : Ptr) info, info ∈ expectedCpiInfosList s p views →
       ∃ a ∈ views, ∃ i < views.length, info = expectedCpiInfo s (p + UInt64.ofNat (56 * i)) a := by
   induction views with
@@ -294,7 +300,7 @@ theorem invokeSigned_private {priv : Ptr → Prop} {s : SvmState} {reserve : UIn
         SpanVis priv cs.info.dataPtr cs.info.dataLen.toNat) :
     invokeSigned reserve program ix entries views groups count
         { s with cpiHandler := guardHandler (Unread priv) s.cpiHandler } =
-      withCpi (guardHandler (Unread priv) s.cpiHandler)
+      setHandler (guardHandler (Unread priv) s.cpiHandler)
         (invokeSigned reserve program ix entries views groups count s) := by
   refine invokeSigned_guard reserve program ix entries views groups count s fun buf t u alloc wrote => ?_
   obtain ⟨_, rfl⟩ := (stackAlloc_ok_iff ..).mp alloc

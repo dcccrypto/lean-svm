@@ -8,9 +8,6 @@
     2. `ArraySlotFrame base hdrSz stride count`: non-wrapping fixed-stride slot arrays above
        `STACK_MEM_HI`, with `arraySlot_spanValid`, `arraySlot_disj_hdr`, `arraySlot_disj_other`,
        and `arraySlot_write_preserves_hdr*` / `arraySlot_write_preserves_other_slot*`.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.HandlerScaffolding
 
@@ -219,10 +216,10 @@ end StructMemWrites
 
 /-! ### 2. Fixed-Stride Array Framing (`ArraySlotFrame`) -/
 
-/-- Valid fixed-stride slot array `[base, base + hdrSz + count * stride)` strictly above
-    stack memory `[0, STACK_MEM_HI)` without 64-bit address wrap. -/
+/-- Valid fixed-stride slot array `[base, base + hdrSz + count * stride)` at or above
+    `ACC_MEM_LO` without 64-bit address wrap. -/
 structure ArraySlotFrame (base hdrSz stride count : UInt64) : Prop where
-  aboveStack : STACK_MEM_HI.toNat ≤ base.toNat
+  aboveAccLo : ACC_MEM_LO.toNat ≤ base.toNat
   noWrap     : base.toNat + hdrSz.toNat + count.toNat * stride.toNat < 2 ^ 64
 
 /-- Pointer to slot `idx` in a fixed-stride array starting after `hdrSz` bytes. -/
@@ -233,7 +230,7 @@ namespace ArraySlotFrame
 
 theorem hdr_spanValid {base hdrSz stride count : UInt64}
     (hf : ArraySlotFrame base hdrSz stride count) : SpanValid base hdrSz :=
-  ⟨hf.aboveStack, by have := hf.noWrap; omega⟩
+  ⟨hf.aboveAccLo, by have := hf.noWrap; omega⟩
 
 theorem slotPtr_toNat {base hdrSz stride count idx : UInt64}
     (hf : ArraySlotFrame base hdrSz stride count) (hi : idx.toNat < count.toNat) :
@@ -256,7 +253,7 @@ theorem arraySlot_spanValid {base hdrSz stride count idx : UInt64}
   have hp := hf.slotPtr_toNat hi; have hnw := hf.noWrap
   have hStep : (idx.toNat + 1) * stride.toNat ≤ count.toNat * stride.toNat := Nat.mul_le_mul_right stride.toNat hi
   have hEq : idx.toNat * stride.toNat + stride.toNat = (idx.toNat + 1) * stride.toNat := by rw [Nat.add_mul, Nat.one_mul]
-  exact ⟨by have := hf.aboveStack; omega, by rw [hp]; omega⟩
+  exact ⟨by have := hf.aboveAccLo; omega, by rw [hp]; omega⟩
 
 theorem arraySlot_disj_hdr {base hdrSz stride count idx : UInt64}
     (hf : ArraySlotFrame base hdrSz stride count) (hi : idx.toNat < count.toNat) :

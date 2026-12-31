@@ -20,9 +20,6 @@
        `no_same_slot_sandwich`, `reward_window_capped`, `trace_reward_window_capped`,
        `cumulative_partial_exits_le_cap`, `cappedExitPayout_loss_absorbed`, and checked
        `UInt64` cooldown gates (`cooldownUnlockSlot64`, `requireCooldownElapsed64`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  zero `sorry`, zero `bv_decide`, zero `native_decide`, zero heartbeat bumps, zero warnings.
 -/
 import LeanSVM.Verify.SharePool
 import LeanSVM.Verify.TypedMath
@@ -215,7 +212,7 @@ theorem assetsForMintCeil_exact_sandwich (cfg : PoolConfig) (sh S A : Nat)
       sh * (A + cfg.vAssets) + (S + cfg.vShares) :=
   ceilMulDiv_exact_sandwich sh (A + cfg.vAssets) (S + cfg.vShares) hS
 
-/-- Exact Galois connection between ceil-burn for `a` assets and floor-redeem of `sh` shares:
+/-- Galois connection between ceil-burn for `a` assets and floor-redeem of `sh` shares:
     burning at most `sh` shares suffices to withdraw `a` assets iff `sh` redeems at least `a`. -/
 theorem burnSharesForAssets_le_iff_le_redeemAssets (cfg : PoolConfig) (a sh S A : Nat)
     (hA : 0 < A + cfg.vAssets) (hS : 0 < S + cfg.vShares) :
@@ -244,8 +241,7 @@ theorem redeemAssets_le_effAssets (cfg : PoolConfig) (sh S A : Nat)
     redeemAssets cfg sh S A ≤ A + cfg.vAssets :=
   SharePool.redemptionOf_le_nav sh (S + cfg.vShares) (A + cfg.vAssets) hS hSh
 
-/-- **Zero-Extraction Deposit-Then-Redeem Roundtrip (`roundtrip_deposit_withdraw_le`)**:
-    Depositing `a` into `(S, A)` and immediately redeeming the minted shares yields `≤ a`.
+/-- Depositing `a` into `(S, A)` and immediately redeeming the minted shares yields `≤ a`.
     Holds unconditionally for every `PoolConfig`, `a`, `S`, and `A`. -/
 theorem roundtrip_deposit_withdraw_le (cfg : PoolConfig) (a S A : Nat) :
     redeemAssets cfg (mintShares cfg a S A) (S + mintShares cfg a S A) (A + a) ≤ a := by
@@ -264,8 +260,7 @@ theorem roundtrip_deposit_withdraw_le (cfg : PoolConfig) (a S A : Nat) :
       omega
     simpa only [hD] using hNum
 
-/-- **Roundtrip Mint-Then-Burn (`roundtrip_mint_burn_ge`)**:
-    Depositing `a` mints at most as many shares as immediately burning to withdraw `a`. -/
+/-- Depositing `a` mints at most as many shares as immediately burning to withdraw `a`. -/
 theorem roundtrip_mint_burn_ge (cfg : PoolConfig) (a S A : Nat) :
     mintShares cfg a S A ≤
       burnSharesForAssets cfg a (S + mintShares cfg a S A) (A + a) := by
@@ -289,8 +284,7 @@ theorem roundtrip_mint_burn_ge (cfg : PoolConfig) (a S A : Nat) :
     exact Nat.le_trans hFl
       (mintShares_le_burnSharesForAssets cfg a (S + mintShares cfg a S A) (A + a))
 
-/-- **Roundtrip Withdraw-Then-Redeposit (`roundtrip_withdraw_deposit_le`)**:
-    Withdrawing `a ≤ A` by burning `b = burnSharesForAssets cfg a S A ≤ S` shares and
+/-- Withdrawing `a ≤ A` by burning `b = burnSharesForAssets cfg a S A ≤ S` shares and
     immediately re-depositing `a` yields at most `b` shares. -/
 theorem roundtrip_withdraw_deposit_le (cfg : PoolConfig) (a S A : Nat)
     (hA : 0 < A + cfg.vAssets) (hAa : a ≤ A)
@@ -313,8 +307,7 @@ theorem roundtrip_withdraw_deposit_le (cfg : PoolConfig) (a S A : Nat)
     rw [Nat.mul_comm (A - a + cfg.vAssets) _]
     omega
 
-/-- **Deposit Ratio Non-Dilution (`deposit_preserves_ratio_ge`)**:
-    Depositing `a` and minting `mintShares cfg a S A` never decreases backing per virtual share. -/
+/-- Depositing `a` and minting `mintShares cfg a S A` never decreases backing per virtual share. -/
 theorem deposit_preserves_ratio_ge (cfg : PoolConfig) (a S A : Nat) :
     (A + cfg.vAssets) * (S + mintShares cfg a S A + cfg.vShares) ≤
       (A + a + cfg.vAssets) * (S + cfg.vShares) := by
@@ -329,8 +322,7 @@ theorem deposit_preserves_ratio_ge (cfg : PoolConfig) (a S A : Nat) :
     rw [Nat.add_right_comm A a cfg.vAssets, Nat.add_mul]
   omega
 
-/-- **Capped Withdrawal Ratio Non-Dilution (`withdraw_capped_preserves_ratio_ge`)**:
-    Burning `sh ≤ S` shares for `payout ≤ redeemAssets cfg sh S A` never decreases backing
+/-- Burning `sh ≤ S` shares for `payout ≤ redeemAssets cfg sh S A` never decreases backing
     per virtual share. -/
 theorem withdraw_capped_preserves_ratio_ge (cfg : PoolConfig) (sh S A payout : Nat)
     (hSh : sh ≤ S) (hS : 0 < S + cfg.vShares)
@@ -356,8 +348,7 @@ theorem withdraw_capped_preserves_ratio_ge (cfg : PoolConfig) (sh S A payout : N
     Nat.mul_le_mul_right _ hSubLe
   omega
 
-/-- **Floor-Redemption Withdrawal Ratio Non-Dilution (`withdraw_preserves_ratio_ge`)**:
-    Burning `sh ≤ S` shares and paying `redeemAssets cfg sh S A` never decreases backing per
+/-- Burning `sh ≤ S` shares and paying `redeemAssets cfg sh S A` never decreases backing per
     virtual share. -/
 theorem withdraw_preserves_ratio_ge (cfg : PoolConfig) (sh S A : Nat)
     (hSh : sh ≤ S) (hS : 0 < S + cfg.vShares) :
@@ -365,8 +356,7 @@ theorem withdraw_preserves_ratio_ge (cfg : PoolConfig) (sh S A : Nat)
       (A - redeemAssets cfg sh S A + cfg.vAssets) * (S + cfg.vShares) :=
   withdraw_capped_preserves_ratio_ge cfg sh S A _ hSh hS (Nat.le_refl _)
 
-/-- **Ceil-Burn Withdrawal Ratio Non-Dilution (`ceil_burn_preserves_ratio_ge`)**:
-    Burning `b = burnSharesForAssets cfg a S A ≤ S` shares for `a ≤ A` assets never
+/-- Burning `b = burnSharesForAssets cfg a S A ≤ S` shares for `a ≤ A` assets never
     decreases backing per virtual share. -/
 theorem ceil_burn_preserves_ratio_ge (cfg : PoolConfig) (a S A : Nat)
     (hA : 0 < A + cfg.vAssets) (hAa : a ≤ A)
@@ -385,8 +375,7 @@ theorem ceil_burn_preserves_ratio_ge (cfg : PoolConfig) (a S A : Nat)
     rw [← Nat.add_mul, Nat.add_right_comm (A - a) cfg.vAssets a, Nat.sub_add_cancel hAa]
   omega
 
-/-- **Ceil-Mint Ratio Non-Dilution (`ceil_mint_preserves_ratio_ge`)**:
-    Collecting `assetsForMintCeil cfg sh S A` assets to mint `sh` shares never decreases
+/-- Collecting `assetsForMintCeil cfg sh S A` assets to mint `sh` shares never decreases
     backing per virtual share. -/
 theorem ceil_mint_preserves_ratio_ge (cfg : PoolConfig) (sh S A : Nat)
     (hS : 0 < S + cfg.vShares) :
@@ -402,7 +391,7 @@ theorem ceil_mint_preserves_ratio_ge (cfg : PoolConfig) (sh S A : Nat)
     rw [Nat.add_right_comm A _ cfg.vAssets, Nat.add_mul]
   omega
 
-/-- Generic entry-then-exit rounding loss bound at ANY state `(S, A)` with `0 < S + vS`,
+/-- Generic entry-then-exit rounding loss bound at any state `(S, A)` with `0 < S + vS`,
     `0 < A + vA`: depositing `a` and immediately redeeming `m = mintShares cfg a S A` recovers
     `out` within `(a - out) * (S + m + vS) ≤ (S + m + vS - 1) + (A + vA - 1)`. -/
 theorem roundtrip_loss_bound (cfg : PoolConfig) (a S A : Nat)
@@ -433,8 +422,7 @@ theorem roundtrip_loss_bound (cfg : PoolConfig) (a S A : Nat)
     rw [← Nat.add_mul, Nat.sub_add_cancel (roundtrip_deposit_withdraw_le cfg a S A)]
   omega
 
-/-- **First-Deposit Donation Lock & Virtual-Offset Bound (`first_deposit_donation_bound`)**:
-    When a pool starts empty (`S = 0`) with an unsolicited pre-existing donation `don`,
+/-- When a pool starts empty (`S = 0`) with an unsolicited pre-existing donation `don`,
     depositing `a` (`m := mintShares cfg a 0 don`) yields `out := redeemAssets cfg m m (don + a)`:
     1. Zero stolen donation: `out ≤ a`;
     2. Virtual-offset loss bound:
@@ -455,8 +443,7 @@ theorem first_deposit_donation_bound (cfg : PoolConfig) (don a : Nat)
   rw [Nat.zero_add]
   exact (Nat.le_div_iff_mul_le (by omega)).mpr (by omega)
 
-/-- **Virtual-Offset Share-Inflation Bound (`virtual_offset_inflation_no_profit`)**:
-    For an attacker holding `attSh` shares after seeding `seed` and donating `don`, followed by
+/-- For an attacker holding `attSh` shares after seeding `seed` and donating `don`, followed by
     a victim depositing `victim` (`vicSh := mintShares cfg victim attSh (seed + don)`):
     1. Attacker's redemption `attOut` satisfies `attOut ≤ seed + don + cfg.vAssets - 1`
        (and when `cfg.vAssets = 1`, `attOut ≤ seed + don` — zero attacker profit);
@@ -508,8 +495,7 @@ theorem virtual_offset_inflation_no_profit (cfg : PoolConfig) (seed don victim a
   rw [← hComm]
   exact hVic.2
 
-/-- **Safe-Offset Anti-Profit Under Virtual Backing (`safeOffset_backing_inflation_no_profit`)**:
-    Whenever `cfg.SafeOffset` (`0 < vShares`, `0 < vAssets`, `vAssets ≤ vShares`) and
+/-- Whenever `cfg.SafeOffset` (`0 < vShares`, `0 < vAssets`, `vAssets ≤ vShares`) and
     pre-victim share backing satisfies `attSh * cfg.vAssets ≤ A₁ * cfg.vShares` (guaranteed
     from genesis or any non-dilutive trace), no victim deposit `victim` lets the attacker
     redeem more than `A₁` real assets (`attOut ≤ A₁`, zero net cash extraction). -/
@@ -629,10 +615,9 @@ theorem safeOffset_backing_inflation_no_profit (cfg : PoolConfig) (attSh A₁ vi
   rw [← hComm]
   exact hVic.2
 
-/-- **Unconditional Safe-Offset Share-Inflation Defense (`safeOffset_inflation_no_profit`)**:
-    When `cfg.SafeOffset` (`0 < vShares`, `0 < vAssets`, `vAssets ≤ vShares` — satisfied by
+/-- When `cfg.SafeOffset` (`0 < vShares`, `0 < vAssets`, `vAssets ≤ vShares` — satisfied by
     `PoolConfig.standard`), an attacker who seeds `seed` at genesis (`attSh := mintShares cfg seed 0 0`),
-    donates `don`, and waits for any `victim` deposit ALWAYS recovers `attOut ≤ seed + don`
+    donates `don`, and waits for any `victim` deposit always recovers `attOut ≤ seed + don`
     (zero net cash profit unconditionally over all `seed`, `don`, `victim`). -/
 theorem safeOffset_inflation_no_profit (cfg : PoolConfig) (seed don victim : Nat)
     (hSafe : cfg.SafeOffset) :
@@ -654,8 +639,7 @@ theorem safeOffset_inflation_no_profit (cfg : PoolConfig) (seed don victim : Nat
     exact Nat.le_trans hMul hSeed
   exact safeOffset_backing_inflation_no_profit cfg attSh A₁ victim hSafe hBack
 
-/-- **First-Deposit Dead-Shares Lock (`first_deposit_dead_shares_lock`)**:
-    Locking `deadSh` dead shares on first deposit (`deadSh < a`, `newTot = don + a`,
+/-- Locking `deadSh` dead shares on first deposit (`deadSh < a`, `newTot = don + a`,
     `mint = a - deadSh`) binds `redemptionOf mint newTot (don + a) = mint ≤ a` and
     preserves `mint + deadSh ≤ newTot`. -/
 theorem first_deposit_dead_shares_lock (don a deadSh : Nat) (hAmt : deadSh < a) :
@@ -667,8 +651,7 @@ theorem first_deposit_dead_shares_lock (don a deadSh : Nat) (hAmt : deadSh < a) 
   have h := SharePool.first_deposit_locks_donation_redemption don a deadSh hAmt
   exact ⟨h.2.1, by omega, h.2.2⟩
 
-/-- **Thresholded Dead-Shares Anti-Inflation Bound (`dead_shares_inflation_bound`)**:
-    For any permanent dead-share floor `D ≥ 1`, attacker shares `s`, initial assets `cap`,
+/-- For any permanent dead-share floor `D ≥ 1`, attacker shares `s`, initial assets `cap`,
     attacker donation `C`, and victim deposit `A`, under the quadratic donation threshold
     `s * cap ≤ C * (D * D + (D - 1) * s)`, the attacker's post-victim exit is bounded by
     `redemptionOf s (D + s) cap + C` (note that for `D = 1` and `C < s * cap`, small victim
@@ -845,7 +828,7 @@ theorem mulDivCeil64_u64_no_overflow_iff (a b d q : UInt64) (s : SvmState)
   exact ⟨fun ⟨hd, hLt, hq⟩ => ⟨Nat.pos_of_ne_zero fun hz => hd (UInt64.toNat_inj.mp hz), hLt, hq⟩,
          fun ⟨hd, hLt, hq⟩ => ⟨fun hz => by subst hz; exact Nat.lt_irrefl 0 hd, hLt, hq⟩⟩
 
-/-- Exact overflow-free characterization for `mintShares64`. -/
+/-- Overflow-free characterization for `mintShares64`. -/
 theorem mintShares64_no_overflow_iff (vS vA a S A q : UInt64) (s : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat) :
     (∃ s', mintShares64 vS vA a S A s = .ok q s') ↔
@@ -874,7 +857,7 @@ theorem mintShares64_no_overflow_iff (vS vA a S A q : UInt64) (s : SvmState)
       ⟨by rwa [hEA], by rwa [hES, hEA], by rwa [hES, hEA]⟩
     exact ⟨s', (bind_ok_iff ..).mpr ⟨S + vS, s, h1, (bind_ok_iff ..).mpr ⟨A + vA, s, h2, h3⟩⟩⟩
 
-/-- Exact overflow-free characterization for `redeemAssets64`. -/
+/-- Overflow-free characterization for `redeemAssets64`. -/
 theorem redeemAssets64_no_overflow_iff (vS vA sh S A q : UInt64) (s : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat) :
     (∃ s', redeemAssets64 vS vA sh S A s = .ok q s') ↔
@@ -903,7 +886,7 @@ theorem redeemAssets64_no_overflow_iff (vS vA sh S A q : UInt64) (s : SvmState)
       ⟨by rwa [hES], by rwa [hES, hEA], by rwa [hES, hEA]⟩
     exact ⟨s', (bind_ok_iff ..).mpr ⟨S + vS, s, h1, (bind_ok_iff ..).mpr ⟨A + vA, s, h2, h3⟩⟩⟩
 
-/-- Exact overflow-free characterization for `burnSharesForAssets64`. -/
+/-- Overflow-free characterization for `burnSharesForAssets64`. -/
 theorem burnSharesForAssets64_no_overflow_iff (vS vA a S A q : UInt64) (s : SvmState)
     (hSp : 8 ≤ s.stackSp.toNat) :
     (∃ s', burnSharesForAssets64 vS vA a S A s = .ok q s') ↔
@@ -932,7 +915,7 @@ theorem burnSharesForAssets64_no_overflow_iff (vS vA a S A q : UInt64) (s : SvmS
       ⟨by rwa [hEA], by rwa [hES, hEA], by rwa [hES, hEA]⟩
     exact ⟨s', (bind_ok_iff ..).mpr ⟨S + vS, s, h1, (bind_ok_iff ..).mpr ⟨A + vA, s, h2, h3⟩⟩⟩
 
-/-- **Unified `UInt64` Checked Math Bridge (`u64_no_overflow_iff`)**:
+/-- Unified `UInt64` Checked Math Bridge (`u64_no_overflow_iff`):
     Bridges `mintShares64`, `redeemAssets64`, and `burnSharesForAssets64`
     (`TypedMath.mulDivFloor64` / `mulDivCeil64`) directly to pure `Nat` `PoolConfig` math. -/
 theorem u64_no_overflow_iff (vS vA a S A q : UInt64) (s : SvmState)
@@ -1165,8 +1148,7 @@ theorem step_preserves_ratio {cfg : PoolConfig} {Ext : PoolState → Nat → Pro
     have hLe := hExtNonNeg s0 newAssets hExt
     exact ⟨hS0, Nat.mul_le_mul_right _ (by dsimp; omega)⟩
 
-/-- **Trace-Level Backing Ratio Monotonicity (`trace_ratio_monotone`)**:
-    Across any interleaved sequence of deposits, withdrawals, non-negative external gains,
+/-- Across any interleaved sequence of deposits, withdrawals, non-negative external gains,
     and non-negative `externalCashDelta` steps, virtual-share backing `(A + vA) / (S + vS)`
     never decreases. -/
 theorem trace_ratio_monotone {cfg : PoolConfig} {Ext : PoolState → Nat → Prop}
@@ -1181,11 +1163,10 @@ theorem trace_ratio_monotone {cfg : PoolConfig} {Ext : PoolState → Nat → Pro
     have ⟨hS2, hR12⟩ := step_preserves_ratio hExtNonNeg hS1 hSt
     exact ⟨hS2, RatioLe.trans hS1 hR01 hR12⟩
 
-/-- **General Ratio-Floor Trace Preservation (`trace_ratio_floor_preserved`)**:
-    For an arbitrary `Ext` (including bounded losses/fronting), if `Ext` preserves a
-    ratio floor `num * (st.totalShares + vS) ≤ den * (st.totalAssets + vA)`, then EVERY
+/-- For an arbitrary `Ext` (including bounded losses/fronting), if `Ext` preserves a
+    ratio floor `num * (st.totalShares + vS) ≤ den * (st.totalAssets + vA)`, then every
     interleaved `SharePoolTrace` of deposits, withdrawals, gains, and `Ext` steps preserves
-    that exact floor! -/
+    that exact floor. -/
 theorem trace_ratio_floor_preserved {cfg : PoolConfig} {Ext : PoolState → Nat → Prop}
     (num den : Nat)
     (hExtFloor : ∀ st newA,
@@ -1238,8 +1219,7 @@ theorem trace_preserves_backing_ge_virtual {cfg : PoolConfig} {Ext : PoolState �
   have ⟨hS1, hRat⟩ := trace_ratio_monotone hExtNonNeg hS0 hTr
   exact ⟨hS1, BackingGeVirtual.of_ratioLe hS0 hBack0 hRat⟩
 
-/-- **Trace-Level Safe-Offset Anti-Profit (`safeOffset_trace_inflation_no_profit`)**:
-    After any non-dilutive `SharePoolTrace` from genesis `⟨0, 0⟩` to `s1` under
+/-- After any non-dilutive `SharePoolTrace` from genesis `⟨0, 0⟩` to `s1` under
     `cfg.SafeOffset`, a new deposit `victim` lets pre-existing shareholders redeem at most
     `s1.totalAssets` real assets (`attOut ≤ s1.totalAssets`). -/
 theorem safeOffset_trace_inflation_no_profit
@@ -1259,9 +1239,8 @@ theorem safeOffset_trace_inflation_no_profit
   have ⟨_, hBack1⟩ := trace_preserves_backing_ge_virtual hExtNonNeg hS0 hB0 hTr
   exact safeOffset_backing_inflation_no_profit cfg s1.totalShares s1.totalAssets victim hSafe hBack1
 
-/-- **Late-Depositor Cash Floor Under Bounded External Loss (`late_depositor_cash_floor_with_loss_bound`)**:
-    A depositor entering at `s0` with `amount` receives `minted = mintShares cfg amount s0.S s0.A`,
-    transitioning `s0 → s1`. After ANY trace `s1 → s2` preserving a `retained / scale` ratio
+/-- A depositor entering at `s0` with `amount` receives `minted = mintShares cfg amount s0.S s0.A`,
+    transitioning `s0 → s1`. After any trace `s1 → s2` preserving a `retained / scale` ratio
     floor relative to `s0`, redeeming `minted` at `s2` yields `payout` satisfying:
     1. `minted * (s0.A + vA) * retained / (scale * (s0.S + vS)) ≤ payout`;
     2. `amount * retained * (s0.S + vS) < (payout + 1) * scale * (s0.S + vS) + retained * (s0.A + vA)`;
@@ -1373,8 +1352,7 @@ theorem late_depositor_cash_floor_with_loss_bound
         Nat.mul_lt_mul_of_pos_right hPaySand (Nat.mul_pos (Nat.mul_pos (Nat.succ_pos k) hScale) hS0)
     _ = (payout + 1) * ((k + 1) * scale) * (S0 * S2) := by ac_rfl
 
-/-- **Late-Depositor Cash Floor (`late_depositor_cash_floor`)**:
-    Across ANY interleaved `SharePoolTrace` of deposits, withdrawals, non-negative external
+/-- Across any interleaved `SharePoolTrace` of deposits, withdrawals, non-negative external
     gains, and non-negative `externalCashDelta` steps after depositing `amount` at `s0`,
     redeeming the minted shares at `s2` recovers `payout` satisfying:
     1. Entry-time redemption value never drops:
@@ -1428,9 +1406,8 @@ theorem late_depositor_cash_floor
   have := Nat.lt_of_mul_lt_mul_right h1
   omega
 
-/-- **Pool Solvency Invariant (`pool_solvent_invariant`)**:
-    Whenever `0 < st.totalShares + vS` and `BackingGeVirtual cfg st` (`S * vA ≤ A * vS`),
-    for ANY list of shareholder claims summing to `≤ st.totalShares`, the sum of all
+/-- Whenever `0 < st.totalShares + vS` and `BackingGeVirtual cfg st` (`S * vA ≤ A * vS`),
+    for any list of shareholder claims summing to `≤ st.totalShares`, the sum of all
     individual floored redemptions never exceeds real `st.totalAssets` (zero over-withdrawal). -/
 theorem pool_solvent_invariant (cfg : PoolConfig) (st : PoolState) (claims : List Nat)
     (hS : 0 < st.totalShares + cfg.vShares)
@@ -1499,7 +1476,7 @@ theorem receiptPoolBounded_virtual_solvent
     (rKeys.map (fun k => receiptShares (c.acctOrEmpty k))) hS hBack hSum
   simpa [List.map_map, Function.comp_def] using hSolv
 
-/-- Exact asset-conservation ledger trace tracking cumulative deposits, withdrawals,
+/-- Asset-conservation ledger trace tracking cumulative deposits, withdrawals,
     external gains, and external inflows/outflows across `SharePoolStep` transitions. -/
 inductive PoolLedgerTrace (cfg : PoolConfig) (Ext : PoolState → Nat → Prop) :
     PoolState → PoolState → Nat → Nat → Nat → Nat → Nat → Prop where
@@ -1547,8 +1524,7 @@ theorem PoolLedgerTrace.toSharePoolTrace {cfg : PoolConfig} {Ext : PoolState →
   | externalGain _ ih => exact .step ih (.externalGain _ _)
   | externalCashDelta _ hExt ih => exact .step ih (.externalCashDelta _ _ hExt)
 
-/-- **Exact Trace Asset Conservation (`trace_asset_conservation`)**:
-    Along any `PoolLedgerTrace`, `s0.totalAssets + dep + gain + extIn = s1.totalAssets + wd + extOut`,
+/-- Along any `PoolLedgerTrace`, `s0.totalAssets + dep + gain + extIn = s1.totalAssets + wd + extOut`,
     and cumulative withdrawals never exceed total available inflows. -/
 theorem trace_asset_conservation {cfg : PoolConfig} {Ext : PoolState → Nat → Prop}
     {s0 s1 : PoolState} {dep wd gain extIn extOut : Nat}
@@ -1767,8 +1743,7 @@ theorem onExecuteExit_inv (delay : Nat) (r r' : ExitReceipt) (burnSh curSlot : N
       exact hStart hCond.1
   · cases hOk
 
-/-- **Unified Invariant Preservation (`receipt_inv_preserved`)**:
-    Every `ExitReceipt` transition (`onDeposit`, `onRequestExit`, `onCancelExit`,
+/-- Every `ExitReceipt` transition (`onDeposit`, `onRequestExit`, `onCancelExit`,
     `onExecuteExit`) preserves `ExitReceipt.inv`. -/
 theorem receipt_inv_preserved (delay : Nat) (r : ExitReceipt) (hInv : r.inv) :
     (∀ mintSh curSlot r', r.onDeposit mintSh curSlot = some r' → r'.inv) ∧
@@ -1780,8 +1755,7 @@ theorem receipt_inv_preserved (delay : Nat) (r : ExitReceipt) (hInv : r.inv) :
    fun c => onCancelExit_inv r c hInv,
    fun b c r' h => onExecuteExit_inv delay r r' b c hInv h⟩
 
-/-- **Burn Bounded by Pending Request (`exit_burn_le_pending`)**:
-    Any succeeding `onExecuteExit` burns `0 < burnSh ≤ r.pendingExitShares ≤ r.shares`
+/-- Any succeeding `onExecuteExit` burns `0 < burnSh ≤ r.pendingExitShares ≤ r.shares`
     and decrements both `pendingExitShares` and `shares` identically. -/
 theorem exit_burn_le_pending (delay : Nat) (r r' : ExitReceipt) (burnSh curSlot : Nat)
     (hOk : r.onExecuteExit delay burnSh curSlot = some r') :
@@ -1808,8 +1782,7 @@ theorem onExecuteExit_lt_unlock_none (delay : Nat) (r : ExitReceipt) (burnSh exe
       burnSh ≤ r.shares ∧ r.exitReqSlot + delay ≤ execSlot) := by omega
   simp only [hNot, ↓reduceIte]
 
-/-- **Same-Slot / Pre-Cooldown Sandwich Impossibility (`no_same_slot_sandwich`)**:
-    When `0 < delay`, requesting an exit at `reqSlot` and executing it in the same slot
+/-- When `0 < delay`, requesting an exit at `reqSlot` and executing it in the same slot
     (or any `execSlot < reqSlot + delay`) is impossible. -/
 theorem no_same_slot_sandwich (delay : Nat) (r r1 r2 : ExitReceipt)
     (reqSh cap burnSh reqSlot execSlot : Nat) (hDelay : 0 < delay)
@@ -1866,8 +1839,7 @@ theorem onRequestExit_before_startSlot_none (r : ExitReceipt) (reqSh cap curSlot
       r.startSlot ≤ curSlot) := by omega
   simp only [hNot, ↓reduceIte]
 
-/-- **Reward Window & Active Size Cap (`reward_window_capped`)**:
-    1. Depositing `mintSh > 0` at `entrySlot` followed by `onRequestExit` at `reqSlot` bounds
+/-- 1. Depositing `mintSh > 0` at `entrySlot` followed by `onRequestExit` at `reqSlot` bounds
        the active reward window by `r1.rewardWindow ≤ reqSlot - entrySlot` (and any `[a, b]`
        inside `[r1.startSlot, r1.exitReqSlot]` satisfies
        `b - a ≤ r1.rewardWindow ≤ reqSlot - entrySlot`);
@@ -2027,8 +1999,7 @@ theorem ReceiptStep.while_pending_preserves_window {delay curSlot : Nat} {r r' :
       · simp only [rewardWindow, hNe, ↓reduceIte]
     · cases hOk
 
-/-- **Trace-Level Reward Window Cap (`trace_reward_window_capped`)**:
-    Across ANY arbitrary `ReceiptTrace` starting from `r0` (including deposits, requests,
+/-- Across any arbitrary `ReceiptTrace` starting from `r0` (including deposits, requests,
     cancellations, and partial/full exits), `rN.inv` holds, `r0.startSlot ≤ rN.startSlot`,
     and whenever an exit is pending (`0 < rN.pendingExitShares`), `rN.startSlot ≤ rN.exitReqSlot`,
     `rN.rewardWindow ≤ rN.exitReqSlot - r0.startSlot`, and any `onDeposit` attempt fails
@@ -2079,8 +2050,7 @@ theorem cappedExitPayout_le_cap (cfg : PoolConfig)
       burnSh * exitCap / pendingSh :=
   Nat.min_le_right _ _
 
-/-- **Downside Loss Absorption During Cooldown (`cappedExitPayout_loss_absorbed`)**:
-    If pool assets fall from `A₀` (when `exitCap` was snapshotted) to `A₁ ≤ A₀` during the
+/-- If pool assets fall from `A₀` (when `exitCap` was snapshotted) to `A₁ ≤ A₀` during the
     cooldown window, `cappedExitPayout` drops to at most `redeemAssets cfg burnSh S A₁`,
     preventing fixed-price bank runs and preserving remaining shareholders' backing ratio. -/
 theorem cappedExitPayout_loss_absorbed (cfg : PoolConfig)
@@ -2152,8 +2122,7 @@ inductive CappedExitTrace (cfg : PoolConfig) (delay : Nat) :
       r1.onExecuteExitCapped cfg delay burnSh S A curSlot = some (r2, pay) →
       CappedExitTrace cfg delay r0 r2 (tot + pay)
 
-/-- **Cumulative Partial-Exit Cap Conservation (`cumulative_partial_exits_le_cap`)**:
-    Across ANY sequence of partial or full `onExecuteExitCapped` executions starting from
+/-- Across any sequence of partial or full `onExecuteExitCapped` executions starting from
     `r0` (regardless of how pool `(S, A)` moves between fills), `rN.inv` is preserved,
     `totPay + rN.exitCapRemaining ≤ r0.exitCapRemaining`, and total cumulative payout never
     exceeds the snapshotted cap (`totPay ≤ r0.exitCapRemaining`). Moreover, if pending
@@ -2193,7 +2162,7 @@ theorem cumulative_partial_exits_le_cap (cfg : PoolConfig) (delay : Nat)
     exact ⟨hW.2.1.trans hEqReq1, hW.2.2.trans hEqWin1⟩
 
 /-- Corollary starting directly from an `onRequestExit` snapshot (`snapshotExitCap`): total
-    payout across ANY sequence of partial fills is bounded by `snapshotExitCap cfg reqSh S₀ A₀`. -/
+    payout across any sequence of partial fills is bounded by `snapshotExitCap cfg reqSh S₀ A₀`. -/
 theorem request_snapshot_partial_exits_le_cap (cfg : PoolConfig) (delay : Nat)
     {r r0 rN : ExitReceipt} {reqSh reqSlot S₀ A₀ totPay : Nat}
     (hInv : r.inv)
@@ -2272,8 +2241,8 @@ theorem requireCooldownElapsed64_memStackOr (exitReqSlot delay curSlot err : UIn
     MemStackOr s s' W :=
   MemStackOr.of_pureM (requireCooldownElapsed64_pureM exitReqSlot delay curSlot err) W h
 
-/-- Exact wraparound-free equivalence for `requireCooldownElapsed64`: succeeds iff
-    `exitReqSlot.toNat + delay.toNat < 2^64` AND `exitReqSlot.toNat + delay.toNat ≤ curSlot.toNat`. -/
+/-- Wraparound-free equivalence for `requireCooldownElapsed64`: succeeds iff
+    `exitReqSlot.toNat + delay.toNat < 2^64` and `exitReqSlot.toNat + delay.toNat ≤ curSlot.toNat`. -/
 theorem requireCooldownElapsed64_ok_iff (exitReqSlot delay curSlot err : UInt64)
     (s s' : SvmState) :
     requireCooldownElapsed64 exitReqSlot delay curSlot err s = .ok () s' ↔

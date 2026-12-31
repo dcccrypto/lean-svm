@@ -30,6 +30,10 @@ theorem keeps_load (p off : UInt64) : KeepsCalls (loadU64 p off) := fun _ _ _ ru
   cases run
   rfl
 
+theorem keeps_inputAddr (p room : UInt64) : KeepsCalls (inputAddr p room) := fun _ _ _ run => by
+  obtain ⟨-, same⟩ := inputAddr_inv run
+  rw [same]
+
 theorem keeps_store (p off v : UInt64) : KeepsCalls (storeU64 p off v) := fun _ _ _ run => by
   cases run
   rfl
@@ -44,7 +48,7 @@ theorem keeps_store8 (p off : UInt64) (v : UInt8) : KeepsCalls (storeU8 p off v)
 
 theorem keeps_meta (p : Ptr) (a : AccountView) (w g : UInt8) : KeepsCalls (CPI.writeMeta p a w g) :=
   fun _ _ _ run => by
-    cases run
+    cases (writeMeta_ok run).2
     rfl
 
 theorem keeps_info (p : Ptr) (a : AccountView) : KeepsCalls (CPI.writeAccountInfo p a) := fun _ _ _ run => by
@@ -90,8 +94,10 @@ private theorem default_program {call : CpiCallArgs} {u t : SvmState} (step : Cp
 /-- The body that the signed and the unsigned transfer share makes one call, whatever it was given. -/
 theorem one_transferChecked (tokProg : AccountView) (accs : Ptr) (amount : UInt64) (decimals : UInt8)
     (signers : Ptr) : MakesOneCall (mirrorExecTransferChecked tokProg accs amount decimals signers) := by
-  refine (keeps_load _ _).then fun source => (keeps_load _ _).then fun mint => (keeps_load _ _).then fun dest =>
-    (keeps_load _ _).then fun authority => (keeps_stackAlloc _).then fun buf => ?_
+  refine (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun source =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun mint =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun dest =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun authority => (keeps_stackAlloc _).then fun buf => ?_
   refine (keeps_store8 _ _ _).then fun _ => (keeps_store _ _ _).then fun _ => (keeps_store8 _ _ _).then fun _ => ?_
   refine (keeps_meta _ _ _ _).then fun _ => (keeps_meta _ _ _ _).then fun _ => (keeps_meta _ _ _ _).then fun _ =>
     (keeps_meta _ _ _ _).then fun _ => ?_
@@ -119,12 +125,24 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
   unfold mirrorExecTransferChecked at run
   obtain ⟨source', s1, l0, run⟩ := (bind_ok_iff ..).mp run
   cases l0
+  obtain ⟨_, _, c0, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked0, kept0⟩ := inputAddr_inv c0
+  rw [checked0, kept0] at run
   obtain ⟨mint', s2, l1, run⟩ := (bind_ok_iff ..).mp run
   cases l1
+  obtain ⟨_, _, c1, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked1, kept1⟩ := inputAddr_inv c1
+  rw [checked1, kept1] at run
   obtain ⟨dest', s3, l2, run⟩ := (bind_ok_iff ..).mp run
   cases l2
+  obtain ⟨_, _, c2, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked2, kept2⟩ := inputAddr_inv c2
+  rw [checked2, kept2] at run
   obtain ⟨authority', s4, l3, run⟩ := (bind_ok_iff ..).mp run
   cases l3
+  obtain ⟨_, _, c3, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked3, kept3⟩ := inputAddr_inv c3
+  rw [checked3, kept3] at run
   rw [show accs + 0 = accs from u64_add_0 _] at run
   rw [h0, h1, h2, h3] at run
   obtain ⟨buf, s5, alloc, run⟩ := (bind_ok_iff ..).mp run
@@ -189,7 +207,7 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       have d2 : buf + 216 + 56 = buf + 272 := by
         rw [u64_add_assoc]
         rfl
-      simp only [marshalLayout, writeMetasList, writeInfosList, L, a1, b1, b2, c1, d1, d2]
+      simp only [marshalLayout, writeMetasList, writeInfosList, L, a1, b1, b2, c1, d1, d2, bind_assoc, pure_bind]
       simp only [a1, a2, a3, c1, c2, c3] at run
       exact run
     obtain ⟨_, v, write, rest⟩ := (bind_ok_iff ..).mp eq
@@ -425,17 +443,41 @@ private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amoun
     exact ⟨rfl, rfl⟩
   have meta_ (p : Ptr) (a : AccountView) (w g : UInt8) : CallLinked.KeepsTables (CPI.writeMeta p a w g) :=
     fun _ _ _ run => by
-      cases run
+      cases (writeMeta_ok run).2
       exact ⟨rfl, rfl⟩
   have load (p off : UInt64) : CallLinked.KeepsTables (loadU64 p off) := fun _ _ _ run => by
     cases run
     exact ⟨rfl, rfl⟩
-  exact .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ =>
+  have check (p room : UInt64) : CallLinked.KeepsTables (inputAddr p room) := fun _ _ _ run => by
+    obtain ⟨-, same⟩ := inputAddr_inv run
+    rw [same]
+    exact ⟨rfl, rfl⟩
+  exact .bind (load _ _) fun _ => .bind (check _ _) fun _ => .bind (load _ _) fun _ => .bind (check _ _) fun _ =>
+    .bind (load _ _) fun _ => .bind (check _ _) fun _ => .bind (load _ _) fun _ => .bind (check _ _) fun _ =>
     .bind (.stack _) fun _ => .bind (.store8 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
     .bind (.store8 _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ =>
     .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (info _ _) fun _ =>
     .bind (info _ _) fun _ => .bind (info _ _) fun _ => .bind (info _ _) fun _ =>
     .bind (.instruction _ _ _ _ _ _) fun _ => .call ⟨_, _, _, _, _⟩
+
+/-- `TransferChecked` leaves the data lengths that the runtime holds for the accounts. -/
+theorem lens_tokenTransferChecked {tokProg source mint dest authority : AccountView} {amount : UInt64}
+    {decimals : UInt8} {s t : SvmState}
+    (run : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s = .ok () t) :
+    t.callerSlots = s.callerSlots := by
+  have whole : CallLinked.KeepsTables (CPI.tokenTransferChecked tokProg source mint dest authority amount decimals) :=
+      by
+    have eq : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals = (do
+        let accs4 ← stackAlloc 32
+        storeU64 accs4 0 source
+        storeU64 accs4 8 mint
+        storeU64 accs4 16 dest
+        storeU64 accs4 24 authority
+        mirrorExecTransferChecked tokProg accs4 amount decimals 0) := rfl
+    rw [eq]
+    exact .bind (.stack _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+      .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => lens_transferChecked _ _ _ _ _
+  exact (whole s () t run).2
 
 /-- A transfer leaves the data lengths that the runtime holds for the accounts. -/
 theorem lens_run (spl : SplTransferCall ι α β) {a : α} {r : β} {p : Query.Cursor ι} {s t : SvmState}
@@ -501,8 +543,10 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
               (spl.amount v new) ∧
             WroteBut c c' pid writes [x.key spl.src, x.key spl.dst])
         else calls = [] ∧ WroteBut c c' pid writes [] := by
+  obtain ⟨st, post, rest⟩ := success
   obtain ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, _, silent, policy, _,
-    caller, privileges, _, wrote, stepped, agree, slotKept, made⟩ := Handler.ran h safe bound bounds success fits
+    caller, privileges, _, wrote, stepped, agree, slotKept, made, _, _, lens, _⟩ :=
+    Handler.ran_with h safe bound bounds ⟨st, post, rfl, rest⟩ fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
   rw [declared] at stepped
   dsimp only
@@ -531,7 +575,7 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
         idx i ∉ slotsListN k fun j => idx ((h c.slot).targets j) := fun member => by
       obtain ⟨j, same⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
       exact free j (inj _ _ same)
-    obtain ⟨allows, token⟩ := spl.transferred b idx full policy memory enough high caller privileges
+    obtain ⟨allows, token⟩ := spl.transferred b idx full policy memory enough high caller privileges lens
       (outside _ fun j => (clean j).1) (outside _ fun j => (clean j).2) (fun same => distinct (inj _ _ same)) run
       (final := done) (fun _ _ => rfl)
     obtain ⟨call, grown, is, -⟩ := spl.recorded b idx full enough high run

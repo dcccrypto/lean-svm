@@ -141,7 +141,7 @@ def readInputProg : Program :=
   { entry := readInputFunc, helpers := #[], rodata := ByteArray.empty }
 
 def readInputLowerCert : LowerCertificate.LowerCert :=
-  ⟨#[⟨0, readInputCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .mem, [1], .direct none⟩,
+  { nodes := .ofArray #[⟨0, readInputCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .mem, [1], .direct none⟩,
      ⟨1, readInputCode1, ⟨none, 0, 1⟩, [(2, .ctorTag 0 [.reg 2, .erased])], [], some 0,
        .layout, [2], .direct none⟩,
      ⟨2, readInputCode2, ⟨none, 0, 1⟩, [(3, .reg 2)], [], some 0, .control, [3, 5], .direct none⟩,
@@ -149,7 +149,8 @@ def readInputLowerCert : LowerCertificate.LowerCert :=
      ⟨4, .ret 4, ⟨none, 1, 0⟩, [(4, .ctorTag 0 [.erased, .erased])], [], some 0, .ret, [],
        .direct none⟩,
      ⟨5, readInputCodeErr, ⟨none, 2, 0⟩, [], [], some 0, .val, [6], .direct none⟩,
-     ⟨6, .ret 5, ⟨none, 2, 1⟩, [(5, .reg 4)], [], some 0, .ret, [], .direct none⟩], 0, #[]⟩
+     ⟨6, .ret 5, ⟨none, 2, 1⟩, [(5, .reg 4)], [], some 0, .ret, [], .direct none⟩],
+      entry := 0, helpers := #[] }
 
 def readInputLowerReplay : LowerProgramReplay :=
   ⟨readInputMono, [], readInputProg, readInputLowerCert,

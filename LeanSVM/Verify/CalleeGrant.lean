@@ -44,9 +44,7 @@ private theorem granted (priv : cpiPrivilegesValid mem inv = true)
     rw [find] at good
     simp only [cpiCallerPrivileges, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
     refine ⟨fun hw => ?_, fun hs => ?_⟩
-    · have g := good.2.1
-      rw [hw] at g
-      exact (Bool.and_eq_true_iff.mp g).1
+    · simpa only [hw, Bool.not_true, Bool.false_or] using good.2.1
     simpa only [hs, Bool.not_true, Bool.false_or] using good.2.2
 
 theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
@@ -67,7 +65,7 @@ theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
   have agree := fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [← wire.metas] at entry
   have good := granted priv res entry info (by
-    rcases slot with none | ⟨cs, found, _, key, lam, _, same⟩
+    rcases slot.2 with none | ⟨cs, found, _, key, lam, _, same⟩
     · exact Or.inl (slots.trans none)
     right
     refine ⟨cs, ?_, key, lam⟩

@@ -51,6 +51,7 @@ gets the account, the program id, and where the accounts after the declared ones
     Query ι l α :=
   ⟨fun p => run (p.slot i) p.pid p.rest.start p.rest.count, fun x => spec.eval (onlyInputs x i),
     fun x => spec.bounded (onlyInputs x i),
-    fun h bound => (congrFun (same ..) _).trans (spec.valid (decodes_only h i) bound)⟩
+    fun h bound => (congrFun (same ..) _).trans (spec.valid (decodes_only h i) bound),
+    fun _ => (same ..).symm ▸ spec.onlyReads _⟩
 
 end LeanSVM.Verify.Query

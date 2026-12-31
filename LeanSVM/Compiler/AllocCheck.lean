@@ -53,6 +53,11 @@ def after (need : Array Nat) : List BlockId → Nat
   | [] => 0
   | t :: ts => max (need.getD t 0) (after need ts)
 
+/-- `after` with the need of a block as a function. -/
+def afterWith (need : BlockId → Nat) : List BlockId → Nat
+  | [] => 0
+  | t :: ts => max (need t) (afterWith need ts)
+
 def blockNeed (cert : AllocCert) (need : Array Nat) (b : Block) : Nat :=
   stmtsBytes cert b.stmts.toList + after need (targets b.term)
 
@@ -62,19 +67,68 @@ def stmtOk (p : Program) : Stmt → Bool
   | .callTagWord _ _ lbl _ => (findHelper? p.helpers.toList lbl).isSome
   | _ => true
 
+/- The kernel reads `need[b]` by walking the array as a list, for every block and every successor of it: for a
+large function that was most of the time and memory of the check. It looks a block up in a table by its number. -/
+
+def needTable (need : Array Nat) : OptimizeProofs.NatTrie Nat :=
+  .ofList (·.2) (·.1) need.toList.zipIdx
+
 def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : Bool :=
+  let table := needTable need
+  let at_ : BlockId → Nat := fun b => (table.get b).getD 0
   f.blocks.toList.all fun b =>
-    b.stmts.toList.all (stmtOk p) && decide (blockNeed cert need b ≤ need.getD b.id 0)
+    b.stmts.toList.all (stmtOk p) &&
+      decide (stmtsBytes cert b.stmts.toList + afterWith at_ (targets b.term) ≤ at_ b.id)
+
+private theorem find_zipIdx (l : List Nat) (k i : Nat) :
+    ((l.zipIdx k).find? fun p => p.2 == i).map (·.1) = if k ≤ i then l[i - k]? else none := by
+  induction l generalizing k with
+  | nil => simp only [List.zipIdx_nil, List.find?_nil, Option.map_none, List.getElem?_nil, ite_self]
+  | cons x xs ih =>
+    rw [List.zipIdx_cons, List.find?_cons]
+    by_cases h : i = k
+    · subst h
+      simp
+    · rw [beq_false_of_ne (Ne.symm h)]
+      dsimp only
+      rw [ih]
+      by_cases hk : k ≤ i
+      · have : i - k = (i - (k + 1)) + 1 := by omega
+        rw [ite_eq_left hk, ite_eq_left (show k + 1 ≤ i by omega), this, List.getElem?_cons_succ]
+      · rw [ite_eq_right hk, ite_eq_right (by omega)]
+
+theorem needTable_get (need : Array Nat) (i : Nat) : ((needTable need).get i).getD 0 = need.getD i 0 := by
+  rw [needTable, OptimizeProofs.NatTrie.get_ofList, find_zipIdx, ite_eq_left (Nat.zero_le _), Nat.sub_zero,
+    Array.getElem?_toList, Array.getD_eq_getD_getElem?]
+
+/-- The check as its parts read it. -/
+theorem checkFunc_eq (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) :
+    checkFunc p cert need f = f.blocks.toList.all fun b =>
+      b.stmts.toList.all (stmtOk p) && decide (blockNeed cert need b ≤ need.getD b.id 0) := by
+
+  have after_ : ∀ ts, afterWith (fun b => need.getD b 0) ts = after need ts := by
+    intro ts
+    induction ts with
+    | nil => rfl
+    | cons t ts ih => simp only [afterWith, after, ih]
+  unfold checkFunc
+  simp only [after_, needTable_get, blockNeed]
+  rfl
+
 
 /-- The frames of calls of depth up to `maxDepth` end here. -/
 def frameTop (maxDepth : Nat) : Nat := 0x200000000 + 4096 * (maxDepth + 1)
 
-/-- The bytes between the deepest frame and the cell. -/
-def room (maxDepth : Nat) : Nat := 0x20003FFF8 - frameTop maxDepth
+/-- Where `alloc` buffers start: above the frames of 32 calls in every program, so that a pointer into a buffer
+holds no private byte at any depth. -/
+def floorTop (maxDepth : Nat) : Nat := frameTop (max maxDepth 32)
+
+/-- The bytes between the floor and the cell. -/
+def room (maxDepth : Nat) : Nat := 0x20003FFF8 - floorTop maxDepth
 
 /-- The inequalities, and nothing else: the theorem below depends only on them. -/
 def verifyAllocCert (p : Program) (maxDepth : Nat) (cert : AllocCert) : Bool :=
-  decide (frameTop maxDepth ≤ 0x20003FFF8) &&
+  decide (floorTop maxDepth ≤ 0x20003FFF8) &&
   checkFunc p cert cert.entry p.entry &&
   decide (cert.entry.getD 0 0 ≤ room maxDepth) &&
   p.helpers.toList.all fun h => checkFunc p cert (cert.helper h.labelPrefix) h
@@ -115,8 +169,10 @@ def explainAllocBound (p : Program) (maxDepth : Nat) : Option String :=
   match funcs.find? (fun f => f.2.1 != f.2.2) with
   | some f => some s!"`{f.1}` allocates on a loop (lean-svm#258)"
   | none =>
-    if frameTop maxDepth ≤ 0x20003FFF8 ∧ room maxDepth < cert.entry.getD 0 0 then
-      some s!"`{p.entry.name}` may take {cert.entry.getD 0 0} bytes of stack buffers or more; {room maxDepth} are free"
+    if floorTop maxDepth ≤ 0x20003FFF8 ∧ room maxDepth < cert.entry.getD 0 0 then
+      let need := (rounds p (2 ^ 32) (blockCount p + 1) ⟨#[], []⟩).entry.getD 0 0
+      some s!"`{p.entry.name}` may take {need} bytes of stack buffers, {room maxDepth} are free: buffers start \
+        above the frames of {max maxDepth 32} nested calls, so that a pointer into one reaches no frame"
     else some "an `alloc` of a negative size, a call of a missing function, or calls too deep for a buffer region"
 
 /-- The longest chain of calls from any function, after `checkCallGraph` has found no cycle. It is the depth of

@@ -14,10 +14,17 @@ Solana is true. That is the part for a human.
 - `ElfStepSoundStatement` and its neighbours say what this carries over to the promises of a program (they are proved
   once, in [`ElfStepProof.lean`](LeanSVM/Svm/ElfStepProof.lean)): the ELF does nothing that the program does not do, and
   does all that it does.
+- `elf_carries` ([`ElfCarries.lean`](LeanSVM/Svm/ElfCarries.lean)) says it for the words that promises use. Where
+  `Reached`, `Later`, `InRow`, a step, an `Attempt` or `Deployed` is about the Lean program, the same word with the bytes
+  run by the machine implies it, so a promise proved about the program holds of its `.so`, and a program's repository
+  needs only the hash. A call that succeeds in the model succeeds on the bytes if the called programs see only the call
+  and no account grew by more than 10240 bytes (which follows for a call that makes no calls). It is one theorem about
+  words, not one statement per promise, and it says nothing about a sentence on the program's text or on a function
+  inside it.
 
 `lake exe lean-svm certify <Module> <Entry> --kernel-proof` writes a theorem `CertifiedElf` for the bytes of the `.so`
-and has the Lean kernel check it. It does so today for programs without calls to other programs. `--certify`
-alone runs checks while compiling and states no theorem about the program.
+and has the Lean kernel check it. It does so also for programs that call other programs, within the limits under
+"Not covered". `--certify` alone runs checks while compiling and states no theorem about the program.
 
 ## Then: what is assumed
 
@@ -28,10 +35,15 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | The sBPF v3 machine runs the instructions as the model does | [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/IsaSemantics.lean`](LeanSVM/SBPF/IsaSemantics.lean), `RawMachineHalts` in [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean) |
 | The loader maps the two segments, passes the input in `r1`, sets the first frame pointer | `elfText`, `elfRodata`, `elfInput` in `ElfStep.lean`; [`SBPF/ElfReadback.lean`](LeanSVM/SBPF/ElfReadback.lean) |
 | The stack is all zero when an instruction starts, also a nested one (`stackAlloc` keeps a count in it) | `RuntimeInputContract.stackZero` in [`Compiler/RuntimeContractCore.lean`](LeanSVM/Compiler/RuntimeContractCore.lean); tested by `svm-runner/tests/stack_region.rs` |
-| Accounts are serialized into the input as Agave does it, and written back as it does; a call checks each account against the record made then (place, key, first length), not against input bytes the program can overwrite; not executable ones passed with their own info (`lean-svm#267`) | `serializeTx`, `commitIx` in [`Verify/World.lean`](LeanSVM/Verify/World.lean) |
+| Accounts are serialized into the input as Agave does it, and written back as it does; a call checks each account against the record made then (place, key, first length), not against input bytes the program can overwrite; a program account is always the recorded one, whatever info is passed for it | `serializeTx`, `commitIx` in [`Verify/World.lean`](LeanSVM/Verify/World.lean) |
 | Syscalls (logs, sysvars, hashes, return data) do what the model says | [`Runtime.lean`](LeanSVM/Runtime.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean) |
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
-| The runtime's checks at the end of an instruction (lengths, owners) pass | `LengthsOk` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
+| SPL Token and the System program call no further program that writes accounts of others | `SolanaFacts` in `ElfStep.lean`, `PinnedUnlinked` |
+| The runtime's checks at the end of an instruction (lengths, owners) pass | `accepted` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
+| A transaction has at most 255 accounts and fits the input | `AgaveTxBounds` in [`Verify/CommitLift.lean`](LeanSVM/Verify/CommitLift.lean) |
+| Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
+| A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
+| Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
 
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
 features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
@@ -58,26 +70,34 @@ Where the model differs from the chain:
   writable. The model keeps them. It says something false about a hand-written program that stores there and reads
   after a call; nothing in the DSL does that (`lean-svm#237`).
 - The model refuses some calls that Solana runs, and there the theorem's claim that the ELF cannot succeed does not
-  hold: a writable meta of an executable account, and an account info that resizes an account which the caller hands
-  to another owner in the same call (both `lean-svm#267`).
+  hold: an account info that resizes an account which the caller hands to another owner in the same call; an
+  account info that is not among the metas and says a length more than 10240 bytes over the recorded one; a called
+  program that adds lamports to a program account passed writable. The DSL makes none of these calls
+  (`lean-svm#267`).
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 
 ## Not covered
 
 - `--kernel-proof` refuses programs with stack buffers that call anything but the log, clock, rent and compute-unit
-  syscalls and, as follows, other programs. It certifies a call to another program only if the call passes no signer
-  seeds, its account infos lie in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
+  syscalls and, as follows, other programs. It certifies a call to another program only if the call's account infos lie
+  in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
   call reads. A program with
-  read-only data that calls other programs is not supported yet, nor is one of them with a call depth over 32. Calls:
+  read-only data that calls other programs is not supported yet. Calls:
   see [#267](https://github.com/aeyakovenko/lean-svm/issues/267).
+- `--kernel-proof` refuses a program that nests more than 32 calls. The buffers of `stackAlloc` start above the
+  frames of 32 calls: one call of the program may take 126,968 bytes of them, and `certify` refuses a program that may
+  take more.
 - A program with `.rodata` gets the theorem `ChainRefines`
   ([`Svm/Chain.lean`](LeanSVM/Svm/Chain.lean)) in place of `CertifiedElf`.
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
   `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
-- Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
+- Compute units, the size of the transaction, and whether the deployed bytes are these bytes and stay so (compare them, below).
+- A program that overwrites the owner, lamports or data of a program account in its own input before a call and
+  restores them afterwards: Solana shows the called program the original bytes, the model the overwritten ones
+  (`lean-svm#267`).
 
 ## Go on only as far as you need
 

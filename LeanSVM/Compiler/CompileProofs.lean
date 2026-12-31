@@ -3,11 +3,7 @@
   Runtime-to-IR Bridge (`SolanaM` / `SvmState` ↔ `SbfIR` `evalIRProg`):
 
   1. Exact `SvmState` ↔ `(UInt64 → UInt8) × SvmMeta` isomorphism and `solanaSyscallSem : IRSyscallSem SvmMeta`
-     faithful to all 15 Solana syscalls in `LeanSVM.Runtime` (`sol_log_`, `sol_log_64_`,
-     `sol_log_compute_units_`, `sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_sha256`,
-     `sol_keccak256`, `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, `sol_set_return_data`,
-     `sol_get_return_data`, `sol_create_program_address`, `sol_try_find_program_address`,
-     `sol_invoke_signed_c`).
+     for all syscalls that `SyscallSemantics` models.
   2. Bit-exact memory operation equivalence (checked by the kernel, without `bv_decide`):
      - `SvmState.readU8/U16/U32/U64` = `loadBytes` (`.b1/.b2/.b4/.b8`)
      - `SvmState.writeU8/U16/U32/U64` = `storeBytes` (`.b1/.b2/.b4/.b8`)

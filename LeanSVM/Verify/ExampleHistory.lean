@@ -15,7 +15,7 @@ run a program on a concrete chain, but that can take minutes and many GB for eac
 proved about the program instead: that such a call succeeds, and what it writes. The statements below turn this into
 the chain that the call leaves, `update` of the chain before, and the kernel only compares the written accounts.
 
-Say what a call does for ANY call of the handler, and use it at the concrete one: if the chain in a statement is
+Say what a call does for any call of the handler, and use it at the concrete one: if the chain in a statement is
 concrete, the kernel may run the program to compare two chains. `ExampleHistoryTest` shows the whole way.
 -/
 set_option autoImplicit false

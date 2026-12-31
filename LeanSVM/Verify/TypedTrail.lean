@@ -1,6 +1,6 @@
 /-
   LeanSVM.Verify.TypedTrail
-  Single-Pass Trailing-Account Unpackers & Bounded Trailing-Account Cursor Loops (Gap 3):
+  Single-Pass Trailing-Account Unpackers & Bounded Trailing-Account Cursor Loops:
     1. `IxData`, `nthCursorAt`, `isNonDupAcc`, and single-pass strict prefix+trail unpackers:
        `unpackTrailPrefix` and zero-allocation `@[inline] parseStrict{1,2,3,4,5,6,7}Trail`,
        returning `(a_0, ..., a_{k-1}, trailStart, trailCnt, ix, progId)` in a single cursor
@@ -14,9 +14,6 @@
        `findAccountInTrail_spec`, `findAccountInTrail_memStackOr_spec`) delivering
        `nthCursorAt specs (startIdx + step)` with `isNonDupAcc` / `readPubkey` / `dataPtr` / `dataLen`
        readback and `MemStackOr` framing.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.TypedAccounts
 import LeanSVM.Verify.LoopFrame
@@ -806,7 +803,7 @@ def findAccountInTrail (cur : AccountView) (rem : UInt64)
         let nxt ← AccountView.nextCursor cur
         findAccountInTrail nxt (rem - 1) pred fuel'
 
-/-- Exact ABI header byte length of an account slot (`8` for dup stubs, `88` for non-dup accounts). -/
+/-- ABI header byte length of an account slot (`8` for dup stubs, `88` for non-dup accounts). -/
 def accHeaderSize (spec : SerializedAccSpec) : UInt64 :=
   if spec.isDup then 8 else 88
 
@@ -834,7 +831,7 @@ theorem ValidSerializedInput.header_spanValid {s : SvmState} {input : Ptr}
 
 /-- Under `ValidSerializedInput` and `MemStackOr s0 st W` preserving the header of slot `idx`,
     `nextCursor` advances `nthCursorAt input specs idx` to `nthCursorAt input specs (idx + 1)` and
-    every header field (`isNonDupAcc`, `readPubkey`, `dataLen`, `dataPtr`, `SpanValid`) matches `s0`! -/
+    every header field (`isNonDupAcc`, `readPubkey`, `dataLen`, `dataPtr`, `SpanValid`) matches `s0`. -/
 theorem MemStackOr.validInput_cursor_readback {s0 st : SvmState} {input : Ptr}
     {specs : List SerializedAccSpec} {ixLen : UInt64} {W : Ptr → Prop}
     (hv : ValidSerializedInput s0 input specs ixLen) (hMem : MemStackOr s0 st W)

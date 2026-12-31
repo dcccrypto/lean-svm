@@ -153,8 +153,7 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
             hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
           have hlabel : s.irLoc.helperLabel? = parent := resolved_label hkind hfunc hparent
           have hj : fr.retNode ∈ ctx.succsOf n := by
-            have hlt := Array.getElem?_eq_some_iff.mp hs
-            exact ctx.mem_succsOf_any hedges hlt.1
+            exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
           have hkret : LowerHelperABI.abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
             change Frames ctx x (modeOf ctx s.irLoc.helperLabel?) k' ks cs
             rw [hlabel]
@@ -234,7 +233,7 @@ private theorem directBody_sound {ctx body}
     (h : checkDirectBody ctx body = true) {j : Nat} {t : LowerNode}
     (ht : ctx.cert.nodes[j]? = some t) (hb : t.srcCode = body) :
     t.kont = .direct none ∧ scalarizedOkLabel ctx t.irLoc.helperLabel? = false := by
-  have hm := Array.mem_toList_iff.mpr (Array.mem_of_getElem? ht)
+  have hm := NodeTable.mem_of_getElem? ht
   have hg := List.all_eq_true.mp h t hm
   simpa only [hb, ↓reduceIte, decide_eq_true_eq] using hg
 
@@ -389,8 +388,7 @@ theorem checkScalarReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
         have hj : fr.retNode ∈ ctx.succsOf n := by
-          have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact ctx.mem_succsOf_any hedges hlt.1
+          exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
           exact ABIFramesScoped.transport hkont (.call hguard hcall)
@@ -927,8 +925,7 @@ theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : 
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
         have hj : fr.retNode ∈ ctx.succsOf n := by
-          have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact ctx.mem_succsOf_any hedges hlt.1
+          exact ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hs)
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ce.st.mem ce.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
           exact ABIFramesScoped.transport hkont (.call hguard hcall)
@@ -1787,18 +1784,32 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
           exact JpEnvRel.nil _ _ _
   next => contradiction
 
-theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+/-- What `NodeSimulation` says about one related pair of states. -/
+def NodeStep (ctx : LowerCtx) (n : LowerNode) (x : Input) (ms : MonoState) (ic : IRCursor)
+    (cs : List IRCursor) : Prop :=
+  (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+    ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
+  (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+      StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs')
+
+/-- `unwind_sound` for one pair of states, so the caller can use what it knows about them. -/
+theorem unwind_step {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
     (hm : n.kont = .loop i ds) (hu : checkUnwind ctx n ds = true)
-    (base : NodeSimulation ctx {n with kont := .direct i}) : NodeSimulation ctx n := by
-  intro ks x ms ic cs hr hp
+    {ks : List CallFrameRel} {x : Input} {ms : MonoState} {ic : IRCursor} {cs : List IRCursor}
+    (hr : StateRelWith abiK ctx n ks x ms ic cs)
+    (base : StateRelWith abiK ctx {n with kont := .direct i} ks x ms ic cs →
+      NodeStep ctx {n with kont := .direct i} x ms ic cs) :
+    NodeStep ctx n x ms ic cs := by
   obtain ⟨code, env, k, mc, he, hc, hk, hd,
     hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ := hr
   change ABIFramesScoped ctx x _ _ n.irLoc.helperLabel? n.kont _ _ _ at hk
   rw [hm] at hk
   cases hk with
   | lift h =>
-    obtain ⟨h1, h2⟩ := base ks x ms ic cs
-      ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ hp
+    obtain ⟨h1, h2⟩ := base
+      ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩
     refine ⟨h1, fun c e k' m hm' => ?_⟩
     obtain ⟨j, hj, rest⟩ := h2 c e k' m hm'
     exact ⟨j, ctx.succsOf_mono hj rfl fun h => (LowerNode.anyNode_direct hm).symm.trans h, rest⟩
@@ -1840,6 +1851,10 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
             exact JpEnvRel.nil _ _ _
     next => contradiction
 
+theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+    (hm : n.kont = .loop i ds) (hu : checkUnwind ctx n ds = true)
+    (base : NodeSimulation ctx {n with kont := .direct i}) : NodeSimulation ctx n :=
+  fun ks x ms ic cs hr hp => unwind_step hm hu hr fun h => base ks x ms ic cs h hp
 
 /-- A constructor return materializes its tag and joins the caller's two block parameters. -/
 def checkJoinedStepReturnSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=

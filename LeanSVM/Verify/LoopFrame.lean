@@ -10,9 +10,6 @@
     3. Pure-Lean4 bind-peeling lemmas (`bind_loadU8/16/32/64_ok`, `bind_rawLoadU16/32/64_ok`,
        `bind_require_ok`, `bind_pureM_ok`, `bind_pureM_unit_ok`, `bind_pure_ok`,
        `bind_checkedAdd64/Sub64/Mul64_ok`) & head-dispatched `svm_peel` / `svm_peels` tactics.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import Lean
 import LeanSVM.Verify.TxUnpack

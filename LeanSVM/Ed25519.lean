@@ -64,8 +64,8 @@ def leBytesToNat : List UInt8 → Nat
     Matches `solana_pubkey::Pubkey::is_on_curve` (`CompressedEdwardsY::decompress().is_some()`):
     1. Mask off the top sign bit (bit 255) and reduce `y = (n % 2^255) % p`
        (matching `curve25519_dalek::field::FieldElement::from_bytes`, which reduces mod `p`).
-    2. Compute `u = (y^2 - 1) mod p` and `v = (d * y^2 + 1) mod p` (always nonzero since `-1/d`
-       is a non-square in `GF(p)`).
+    2. Compute `u = (y^2 - 1) mod p` and `v = (d * y^2 + 1) mod p` (assumed, not proved here:
+       `v` is never zero, since `-1/d` is not a square in `GF(p)`).
     3. Compute candidate root `x = u * v^3 * (u * v^7)^((p - 5) / 8) mod p` via `modPow`.
     4. Return `true` iff `v * x^2 ≡ u (mod p)` OR `v * x^2 ≡ -u (mod p)` (since `p ≡ 5 (mod 8)`,
        `u / v` is a square in `GF(p)` iff `v * x^2 ≡ ±u (mod p)`). -/

@@ -2,7 +2,7 @@
   LeanSVM.Verify.HandlerScaffolding
   Contract-agnostic SVM handler memory, cursor-advance, trace-invariant, and
   N-bucket conservation scaffolding for downstream Solana program proofs:
-    1. `SpanValid`: non-wrapping account-memory spans strictly above `STACK_MEM_HI`,
+    1. `SpanValid`: non-wrapping account-memory spans at or above `ACC_MEM_LO`,
        with `SpanValid.field_noWrap`, `SpanValid.subspan`, `SpanValid.inSpan_sub`,
        and `FieldSpan` / cross-span disjointness helpers.
     2. `MemStackOr` & `AccMemUnchanged`: stack-or-footprint write frames,
@@ -16,9 +16,6 @@
        `RelTrace.inv_of_guarded_step_inv`, `RelTrace.inv_rel_of_step`).
     5. Generic N-bucket conservation combinator `BucketConserved` and
        `BucketConserved.preserved_of_delta`.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.HandlerFootprintCore
 import LeanSVM.Verify.ProgramTrace
@@ -30,19 +27,31 @@ open LeanSVM
 open LeanSVM.Verify.DoStep
 
 /-! ===========================================================================
-    SECTION 1: NON-WRAPPING ACCOUNT-MEMORY SPANS (`SpanValid`)
+    1. Non-wrapping account-memory spans (`SpanValid`)
     =========================================================================== -/
 
-/-- Valid account-memory span `[base, base + sz)` strictly above stack memory without 64-bit wrap. -/
+/-- `[p, p + len)` lies in account or input memory (at or above `ACC_MEM_LO`) without wrap. -/
+def WireAuto.CpiBufAuto.inAccMem (p : Ptr) (len : Nat) : Prop :=
+  ACC_MEM_LO.toNat ≤ p.toNat ∧ p.toNat + len < 2 ^ 64
+
+/-- Account memory, `WireAuto.CpiBufAuto.inAccMem`, for a `UInt64` width. -/
 def SpanValid (base sz : UInt64) : Prop :=
-  STACK_MEM_HI.toNat ≤ base.toNat ∧ base.toNat + sz.toNat < 2 ^ 64
+  WireAuto.CpiBufAuto.inAccMem base sz.toNat
+
+/-- What is at or above `ACC_MEM_LO` is above the stack. -/
+theorem stackHi_le_of_accLo {n : Nat} (h : ACC_MEM_LO.toNat ≤ n) : STACK_MEM_HI.toNat ≤ n :=
+  Nat.le_trans (by decide) h
+
+/-- A valid span is above the stack. -/
+theorem SpanValid.aboveStack {base sz : UInt64} (hv : SpanValid base sz) : STACK_MEM_HI.toNat ≤ base.toNat :=
+  stackHi_le_of_accLo hv.1
 
 theorem SpanValid.mono {base sz1 sz2 : UInt64}
     (hle : sz1.toNat ≤ sz2.toNat) (hv : SpanValid base sz2) : SpanValid base sz1 :=
   ⟨hv.1, Nat.lt_of_le_of_lt (Nat.add_le_add_left hle base.toNat) hv.2⟩
 
 /-- Any fitting field `[base + off, base + off + w)` inside a `SpanValid` span
-    does not wrap 64-bit arithmetic and stays at or above `STACK_MEM_HI`. -/
+    does not wrap 64-bit arithmetic and stays above the stack. -/
 theorem SpanValid.field_noWrap {base sz off : UInt64} {w : Nat}
     (hv : SpanValid base sz) (hfit : off.toNat + w ≤ sz.toNat) :
     (base + off).toNat = base.toNat + off.toNat ∧
@@ -50,14 +59,14 @@ theorem SpanValid.field_noWrap {base sz off : UInt64} {w : Nat}
     STACK_MEM_HI.toNat ≤ (base + off).toNat := by
   have h1 : (base + off).toNat = base.toNat + off.toNat :=
     u64_add_toNat_noWrap (by have := hv.2; omega)
-  exact ⟨h1, by have := hv.2; omega, by have := hv.1; omega⟩
+  exact ⟨h1, by have := hv.2; omega, by have := hv.aboveStack; omega⟩
 
 /-- A fitting subspan `[base + off, base + off + subSz)` of a `SpanValid` span is `SpanValid`. -/
 theorem SpanValid.subspan {base sz off subSz : UInt64}
     (hv : SpanValid base sz) (hfit : off.toNat + subSz.toNat ≤ sz.toNat) :
     SpanValid (base + off) subSz := by
-  have ⟨hAdd, _, hSt⟩ := hv.field_noWrap hfit
-  exact ⟨hSt, by rw [hAdd]; have := hv.2; omega⟩
+  have ⟨hAdd, _, _⟩ := hv.field_noWrap hfit
+  exact ⟨by rw [hAdd]; have := hv.1; omega, by rw [hAdd]; have := hv.2; omega⟩
 
 theorem SpanValid.inSpan_sub {base sz off w x : UInt64}
     (hv : SpanValid base sz) (hfit : off.toNat + w.toNat ≤ sz.toNat)
@@ -117,7 +126,7 @@ theorem ValidSerializedInput.slot_dataSpanValid {s : SvmState} {input : Ptr}
   exact ⟨by rw [hDataAdd]; omega, by rw [hDataAdd]; omega⟩
 
 /-! ===========================================================================
-    SECTION 2: `MemStackOr`, `AccMemUnchanged`, FRAMING & READBACK AGREEMENT
+    2. `MemStackOr`, `AccMemUnchanged`, framing and readback agreement
     =========================================================================== -/
 
 /-- Region combining stack memory `[0, STACK_MEM_HI)` with a write-footprint predicate `writes`. -/
@@ -214,7 +223,7 @@ theorem MemStackOr.accMemUnchanged {s1 s2 : SvmState} {writes : Ptr → Prop} {b
     (hMem : MemStackOr s1 s2 writes) (hv : SpanValid base sz)
     (hDisj : ∀ x : Ptr, inSpan base sz x → ¬ writes x) :
     AccMemUnchanged s1 s2 base sz := fun x hx =>
-  (hMem x fun hor => hor.elim (fun hSt => by unfold inSpan at hx; have := hv.1; omega) (hDisj x hx)).symm
+  (hMem x fun hor => hor.elim (fun hSt => by unfold inSpan at hx; have := hv.aboveStack; omega) (hDisj x hx)).symm
 
 theorem AccMemUnchanged.refl (s : SvmState) (base sz : UInt64) : AccMemUnchanged s s base sz :=
   memEqRange_refl s.mem base sz
@@ -296,7 +305,7 @@ theorem MemStackOr.readPubkey_outside {s1 s2 : SvmState} {writes : Ptr → Prop}
     h.elim (fun hlt => by unfold inSpan at hx; omega) (hDisj x hx)
 
 /-! ===========================================================================
-    SECTION 3: CURSOR-ADVANCE COMBINATOR (`bind_nextCursor_at_ok`)
+    3. Cursor-advance combinator (`bind_nextCursor_at_ok`)
     =========================================================================== -/
 
 /-- One-step cursor-advance eliminator over `ValidSerializedInput`: replaces repeated
@@ -324,7 +333,7 @@ theorem bind_nextCursor_at_ok_iff {β : Type} {s s' : SvmState} {input : Ptr}
    fun hR => (bind_ok_iff ..).mpr ⟨_, s, hv.nextCursor_at hk, hR⟩⟩
 
 /-! ===========================================================================
-    SECTION 4: GENERIC `RelTrace` INVARIANT-LIFT & N-BUCKET CONSERVATION
+    4. `RelTrace` invariant lifts and N-bucket conservation
     =========================================================================== -/
 
 /-- Fold any single-step invariant preservation proof across an arbitrary-length `RelTrace`. -/

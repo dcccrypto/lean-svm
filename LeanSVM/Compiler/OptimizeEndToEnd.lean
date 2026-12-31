@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.OptimizeEndToEnd
-  Formally verified translation validator for `Optimize.forwardOptPass` (`checkForwardOptStep`,
-  `checkForwardOptStep_sound`) plus the top-level whole-program certified optimizer validator
+  Formally verified translation validator for `Optimize.forwardOptPass` (`checkForwardMaskStep`,
+  `checkForwardMaskStep_sound`) plus the top-level whole-program certified optimizer validator
   (`validateOptProgram`, `validateOptProgram_sound`) covering ALL 5 passes of
   `Optimize.optimizeFuncWithTrace` + `Optimize.removeDeadHelpers`, wired into `--certify`,
   with concrete non-vacuity witness theorems!
@@ -9,6 +9,7 @@
   Axiom footprint: strictly `[propext, Classical.choice, Quot.sound]` (0 `sorry`, 0 `bv_decide`, 0 warnings).
 -/
 import LeanSVM.Compiler.OptimizeForwardProofs
+import LeanSVM.Compiler.NatTrie
 
 namespace LeanSVM.Compiler.OptimizeProofs
 
@@ -19,9 +20,11 @@ open LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement
 
-/-! ## 9. Forward Dataflow Optimization Pass Validator (`checkForwardOptStep`, `checkForwardOptStep_sound`) -/
+/-! ## 9. Forward Dataflow Optimization Pass Validator (`checkForwardMaskStep`, `checkForwardMaskStep_sound`) -/
 
-/-- Symbolic value fact invariant over `IRState` verified by `checkForwardOptStep`. -/
+deriving instance Hashable for CmpOp
+
+/-- Symbolic value fact invariant over `IRState` verified by `checkForwardMaskStep`. -/
 inductive SymFact where
   | isConst    (r : VReg) (v : UInt64)
   | isAlias    (r src : VReg)
@@ -29,7 +32,7 @@ inductive SymFact where
   | isStackOff (r : VReg) (off : Int16)
   | isCmp      (r : VReg) (op : CmpOp) (l rhs : VReg)
   | inRange    (r : VReg) (rng : VRange)
-  deriving Repr, BEq
+  deriving Repr, DecidableEq, Hashable
 
 /-- Block-local memory-load / store-forwarding fact (invalidated on stores/calls/syscalls). -/
 inductive MemFact where
@@ -612,46 +615,216 @@ def lookupSymFacts (m : List (BlockId × List SymFact)) (bid : BlockId) : List S
   | some (_, fs) => fs
   | none => []
 
-/-- `checkForwardOptStep` with the set of reached blocks as a function. -/
-def checkForwardOptStepWith (reach : BlockId → Bool) (f f' : Func)
-    (factMap : List (BlockId × List SymFact)) : Bool :=
-  (f.params == f'.params) &&
-  checkBlocksCFG f.params f.blocks.toList &&
-  checkBlocksCFG f'.params f'.blocks.toList &&
-  (f.blocks.size == f'.blocks.size) &&
-  reach 0 &&
-  (lookupSymFacts factMap 0).isEmpty &&
-  (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
-    (b.id == b'.id) &&
-    (b.params == b'.params) &&
-    if !reach b.id then true
-    else
-      match checkForwardStmts (lookupSymFacts factMap b.id) [] b.stmts.toList b'.stmts.toList with
+/-- The facts of the table that mention one register: their numbers, or the mask of their numbers
+    when there are many. -/
+inductive Mentions where
+  | few (ids : List Nat)
+  | many (mask : Nat)
+  deriving Repr, Inhabited
+
+/-- Why a fact of an edge's target holds, when it is not inherited unchanged. -/
+inductive EdgeWitness where
+  /-- It is this fact of the source with the target parameters replaced. -/
+  | source (id : Nat)
+  /-- For an alias: the source facts that link its two registers after the replacement. With no chain
+      the fact is checked against all facts at the end of the source (`checkSymFactEdgeOne`). -/
+  | chain (ids : List Nat)
+  deriving Repr, Inhabited
+
+/-- The certificate of one block. A fact is named by its number in the table. -/
+structure MaskBlock where
+  /-- The facts that hold at the entry of the block. -/
+  ids : List Nat
+  /-- The same as a mask, `natMask ids`. -/
+  mask : Nat
+  /-- Per edge of the terminator, the facts of the target that are not inherited unchanged. -/
+  edges : List (List (Nat × EdgeWitness))
+  /-- Per argument of a `jmp`, the alias facts that link it to the argument that replaces it. -/
+  args : List (List Nat)
+  deriving Inhabited
+
+/-- Written as `⟨…⟩`: a certificate's text is wrapped anywhere, and inside braces a line that starts
+    at or left of a field's column ends the field. -/
+instance : Repr MaskBlock where
+  reprPrec e _ := Std.Format.bracket "⟨" (Std.Format.joinSep [repr e.ids, repr e.mask, repr e.edges, repr e.args]
+    ("," ++ Std.Format.line)) "⟩"
+
+/-- Certificate of one `forwardOpt` step: the facts of all blocks in one table, per register the facts
+    that mention it, and per reached block the facts at its entry. A block is reached exactly when it has
+    an entry in `blocks`, and only those are checked: that is sound because block `0` has one and every
+    edge of a checked block leads to a block that has one. -/
+structure ForwardMaskCert where
+  table : NatTrie SymFact
+  mentions : NatTrie Mentions
+  blocks : NatTrie MaskBlock
+  deriving Inhabited
+
+instance : Repr ForwardMaskCert where
+  reprPrec c _ := Std.Format.bracket "⟨" (Std.Format.joinSep [repr c.table, repr c.mentions, repr c.blocks]
+    ("," ++ Std.Format.line)) "⟩"
+
+def SymFact.regs : SymFact → List VReg
+  | .isConst r _ => [r]
+  | .isAlias r s => [r, s]
+  | .isAddOff r b _ => [r, b]
+  | .isStackOff r _ => [r]
+  | .isCmp r _ l rhs => [r, l, rhs]
+  | .inRange r _ => [r]
+
+/-- `fact` with every register `r` replaced by `s r`. -/
+def SymFact.rename (s : VReg → VReg) : SymFact → SymFact
+  | .isConst r v => .isConst (s r) v
+  | .isAlias r x => .isAlias (s r) (s x)
+  | .isAddOff r b o => .isAddOff (s r) (s b) o
+  | .isStackOff r o => .isStackOff (s r) o
+  | .isCmp r o l h => .isCmp (s r) o (s l) (s h)
+  | .inRange r g => .inRange (s r) g
+
+def mentionsFact (m : NatTrie Mentions) (r i : Nat) : Bool :=
+  match m.get r with
+  | some (.few ids) => ids.elem i
+  | some (.many k) => k.testBit i
+  | none => false
+
+/-- The mask of the facts that mention one of `regs`. -/
+def killMask (m : NatTrie Mentions) (regs : List Nat) : Nat :=
+  regs.foldl (fun k r => match m.get r with
+    | some (.few ids) => ids.foldl (fun k i => k ||| (1 <<< i)) k
+    | some (.many x) => k ||| x
+    | none => k) 0
+
+/-- `m` without the bits of `k`. -/
+def maskDiff (m k : Nat) : Nat := m ^^^ (m &&& k)
+
+def tableFacts (t : NatTrie SymFact) (ids : List Nat) : List SymFact := ids.filterMap t.get
+
+/-- The facts at the entry of block `b`. -/
+def ForwardMaskCert.entryFacts (c : ForwardMaskCert) (b : BlockId) : List SymFact :=
+  match c.blocks.get b with
+  | some e => tableFacts c.table e.ids
+  | none => []
+
+/-- From `r` along the alias facts `chain`, each of them still standing, one arrives at `goal`. -/
+def followAlias (t : NatTrie SymFact) (standing goal : Nat) : Nat → List Nat → Bool
+  | r, [] => r == goal
+  | r, i :: rest =>
+    standing.testBit i &&
+    match t.get i with
+    | some (.isAlias a b) =>
+      if a == r then followAlias t standing goal b rest else b == r && followAlias t standing goal a rest
+    | _ => false
+
+/-- The arguments of a `jmp` and the arguments that replace them are equal, pair by pair. -/
+def checkMaskArgs (t : NatTrie SymFact) (standing : Nat) (facts : List SymFact) :
+    List VReg → List VReg → List (List Nat) → Bool
+  | [], [], _ => true
+  | x :: xs, y :: ys, w =>
+    (match w.head?.getD [] with
+     | [] => factsEq facts x y
+     | chain => followAlias t standing y x chain) && checkMaskArgs t standing facts xs ys w.tail
+  | _, _, _ => false
+
+def checkMaskTerm (t : NatTrie SymFact) (standing : Nat) (facts : List SymFact)
+    (args : List (List Nat)) : Term → Term → Bool
+  | .jmp t1 a1, .jmp t2 a2 => t1 == t2 && checkMaskArgs t standing facts a1.toList a2.toList args
+  | t1, t2 => checkForwardTerm facts t1 t2
+
+/-- One fact of a target that is not inherited unchanged. -/
+def checkMaskExtra (t : NatTrie SymFact) (standing : Nat) (endFacts : List SymFact)
+    (ps args : List VReg) : Nat × EdgeWitness → Bool
+  | (i, w) =>
+    match t.get i with
+    | none => false
+    | some fact =>
+      match w with
+      | .source j =>
+        standing.testBit j &&
+        (match t.get j with
+         | some g => decide (g = fact.rename (substEdgeReg ps args))
+         | none => false)
+      | .chain [] => checkSymFactEdgeOne endFacts ps args fact
+      | .chain ids =>
+        match fact with
+        | .isAlias r src =>
+          followAlias t standing (substEdgeReg ps args src) (substEdgeReg ps args r) ids
+        | _ => false
+
+/-- One edge. `standing` are the entry facts of the source that still hold at its end. -/
+def checkMaskEdge (f : Func) (c : ForwardMaskCert) (standing : Nat) (endFacts : List SymFact)
+    (tgt : BlockId) (args : Array VReg) (extra : List (Nat × EdgeWitness)) : Bool :=
+  match findBlock? f.blocks.toList tgt, c.blocks.get tgt with
+  | some tb, some tc =>
+    listNoDup tb.params.toList &&
+    (tb.params.size == args.size) &&
+    (tc.mask &&& (maskDiff standing (killMask c.mentions tb.params.toList) ||| natMask (extra.map (·.1)))
+      == tc.mask) &&
+    extra.all (checkMaskExtra c.table standing endFacts tb.params.toList args.toList)
+  | _, _ => false
+
+def checkMaskEdges (f : Func) (c : ForwardMaskCert) (standing : Nat) (endFacts : List SymFact) :
+    List (BlockId × Array VReg) → List (List (Nat × EdgeWitness)) → Bool
+  | [], [] => true
+  | (tgt, args) :: es, extra :: xs =>
+    checkMaskEdge f c standing endFacts tgt args extra && checkMaskEdges f c standing endFacts es xs
+  | _, _ => false
+
+def checkMaskBlock (f : Func) (c : ForwardMaskCert) (b b' : Block) : Bool :=
+  (b.id == b'.id) &&
+  sameArr b.params b'.params &&
+  match c.blocks.get b.id with
+    | none => true
+    | some e =>
+      (e.mask == natMask e.ids) &&
+      match checkForwardStmts (tableFacts c.table e.ids) [] b.stmts.toList b'.stmts.toList with
       | none => false
       | some endFacts =>
-        checkForwardTerm endFacts b.term b'.term &&
-        b'.term.edges.all fun (tgt, args) =>
-          reach tgt &&
-          match findBlock? f.blocks.toList tgt with
-          | some tb =>
-            listNoDup tb.params.toList &&
-            (tb.params.size == args.size) &&
-            (lookupSymFacts factMap tgt).all (checkSymFactEdgeOne endFacts tb.params.toList args.toList)
-          | none => false
+        let standing := maskDiff e.mask (killMask c.mentions (b'.stmts.toList.flatMap Stmt.defRegs))
+        checkMaskTerm c.table standing endFacts e.args b.term b'.term &&
+        checkMaskEdges f c standing endFacts b'.term.edges e.edges
 
-/-- Pure, total translation validator for `Optimize.forwardOptPass` given candidate per-block
-    symbolic-fact map `factMap` and reachable-block set `reach`. -/
-def checkForwardOptStep (f f' : Func)
-    (factMap : List (BlockId × List SymFact)) (reach : List BlockId) : Bool :=
-  checkForwardOptStepWith (natMask reach).testBit f f' factMap
+/-- What is checked once per step, apart from the table. -/
+def checkForwardMaskHead (f f' : Func) (c : ForwardMaskCert) : Bool :=
+  (f.params == f'.params) &&
+  (f.blocks.size == f'.blocks.size) &&
+  (c.blocks.get 0).isSome &&
+  (c.entryFacts 0).isEmpty
 
-theorem checkForwardOptStep_eq (f f' : Func)
-    (factMap : List (BlockId × List SymFact)) (reach : List BlockId) :
-    checkForwardOptStep f f' factMap reach =
-      checkForwardOptStepWith (fun b => reach.contains b) f f' factMap := by
-  rw [checkForwardOptStep, testBit_natMask]
+/-- Every fact of the table stands among the facts of every register that it mentions. -/
+def checkForwardMaskTable (c : ForwardMaskCert) : Bool :=
+  c.table.all (fun i fact => fact.regs.all fun r => mentionsFact c.mentions r i) 0 1
 
-/-! ### Soundness Lemmas for `SymFact`, `MemFact`, and `checkForwardOptStep` -/
+/-- The blocks `first` to `first + count`. -/
+def checkForwardMaskBlocks (f f' : Func) (c : ForwardMaskCert) (first count : Nat) : Bool :=
+  (((f.blocks.toList.zip f'.blocks.toList).drop first).take count).all fun p => checkMaskBlock f c p.1 p.2
+
+/-- Translation validator for `Optimize.forwardOptPass`. A large step is proved in pieces:
+    `checkForwardMaskStep_of_pieces`. -/
+def checkForwardMaskStep (f f' : Func) (c : ForwardMaskCert) : Bool :=
+  checkForwardMaskHead f f' c && checkForwardMaskTable c &&
+  (f.blocks.toList.zip f'.blocks.toList).all fun p => checkMaskBlock f c p.1 p.2
+
+theorem checkForwardMaskBlocks_add (f f' : Func) (c : ForwardMaskCert) (k a b : Nat)
+    (h1 : checkForwardMaskBlocks f f' c k a = true)
+    (h2 : checkForwardMaskBlocks f f' c (k + a) b = true) :
+    checkForwardMaskBlocks f f' c k (a + b) = true := by
+  unfold checkForwardMaskBlocks at h1 h2 ⊢
+  rw [List.take_add, List.all_append, Bool.and_eq_true, List.drop_drop]
+  exact ⟨h1, h2⟩
+
+theorem checkForwardMaskStep_of_pieces (f f' : Func) (c : ForwardMaskCert) (n : Nat)
+    (hSize : f.blocks.size = n)
+    (hHead : checkForwardMaskHead f f' c = true) (hTable : checkForwardMaskTable c = true)
+    (hBlocks : checkForwardMaskBlocks f f' c 0 n = true) :
+    checkForwardMaskStep f f' c = true := by
+  subst hSize
+  unfold checkForwardMaskStep
+  rw [hHead, hTable]
+  unfold checkForwardMaskBlocks at hBlocks
+  rw [List.drop_zero, List.take_of_length_le] at hBlocks
+  · exact hBlocks
+  · rw [List.length_zip, Array.length_toList]; exact Nat.min_le_left ..
+
+/-! ### Soundness Lemmas for `SymFact`, `MemFact`, and `checkForwardMaskStep` -/
 
 private theorem resolveFactAlias_sound (facts : List SymFact) (st : IRState)
     (hSat : StSatisfiesSym facts st) :
@@ -2593,23 +2766,304 @@ private theorem checkSymFactEdgeOne_sound (endFacts : List SymFact) (tbParams ar
     have hRR := factsRange_sound endFacts st hSat (substEdgeReg tbParams.toList args.toList r)
     exact ⟨Nat.le_trans h.1 hRR.1, Nat.le_trans hRR.2 h.2⟩
 
-/-- **THEOREM (`checkForwardOptStep` Soundness)**:
-    Whenever `checkForwardOptStep f f' factMap reach = true` and `sys` satisfies
-    `MemsetSyscallSpec sys`, `f` and `f'` are bidirectionally semantically equivalent
-    (`FuncSameProgEquiv` with the EXACT SAME fuel!) across ALL host helper tables `P`! -/
-theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
-    (f f' : Func) (factMap : List (BlockId × List SymFact)) (reach : List BlockId)
-    (hCheck : checkForwardOptStep f f' factMap reach = true) :
+/-! ### Soundness of `checkForwardMaskStep` -/
+
+private theorem testBit_maskDiff (m k i : Nat) :
+    (maskDiff m k).testBit i = (m.testBit i && !k.testBit i) := by
+  unfold maskDiff
+  rw [Nat.testBit_xor, Nat.testBit_and]
+  cases m.testBit i <;> cases k.testBit i <;> rfl
+
+private theorem testBit_natMask_apply (l : List Nat) (i : Nat) : (natMask l).testBit i = l.contains i := by
+  rw [testBit_natMask]
+
+private theorem testBit_foldl_shift (l : List Nat) (m i : Nat) :
+    (l.foldl (fun k j => k ||| (1 <<< j)) m).testBit i = (m.testBit i || l.contains i) := by
+  induction l generalizing m with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih, Nat.testBit_or, List.contains_cons, Nat.one_shiftLeft, Nat.testBit_two_pow,
+      Bool.or_assoc]
+    congr 1
+    congr 1
+    rw [Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq]
+    exact eq_comm
+
+private theorem testBit_killMask (m : NatTrie Mentions) (regs : List Nat) (i r : Nat)
+    (hr : r ∈ regs) (hm : mentionsFact m r i = true) : (killMask m regs).testBit i = true := by
+  unfold killMask
+  generalize 0 = z
+  have mono : ∀ (rs : List Nat) (z : Nat), z.testBit i = true →
+      (rs.foldl (fun k r => match m.get r with
+        | some (.few ids) => ids.foldl (fun k i => k ||| (1 <<< i)) k
+        | some (.many x) => k ||| x
+        | none => k) z).testBit i = true := by
+    intro rs
+    induction rs with
+    | nil => intro z h; exact h
+    | cons a as ih =>
+      intro z h
+      rw [List.foldl_cons]
+      apply ih
+      split
+      · rw [testBit_foldl_shift, h, Bool.true_or]
+      · rw [Nat.testBit_or, h, Bool.true_or]
+      · exact h
+  induction regs generalizing z with
+  | nil => cases hr
+  | cons a as ih =>
+    rw [List.foldl_cons]
+    rcases List.mem_cons.mp hr with rfl | hr
+    · apply mono
+      unfold mentionsFact at hm
+      split at hm
+      · rename_i ids hg
+        rw [testBit_foldl_shift]
+        rw [List.elem_eq_contains] at hm
+        rw [hm, Bool.or_true]
+      · rename_i x hg
+        rw [Nat.testBit_or, hm, Bool.or_true]
+      · cases hm
+    · exact ih hr _
+
+private theorem SymFact.mentions_iff (d : VReg) (fact : SymFact) : fact.mentions d = true ↔ d ∈ fact.regs := by
+  cases fact <;> simp [SymFact.mentions, SymFact.regs, @eq_comm VReg d, or_assoc]
+
+/-- A fact of the table whose bit is not among those of `regs` mentions none of them. -/
+private theorem not_mentions_of_killMask (c : ForwardMaskCert) (hTable : checkForwardMaskTable c = true)
+    (regs : List Nat) (i : Nat) (fact : SymFact) (hGet : c.table.get i = some fact)
+    (hBit : (killMask c.mentions regs).testBit i = false) : ∀ d ∈ regs, fact.mentions d = false := by
+  intro d hd
+  cases hm : fact.mentions d with
+  | false => rfl
+  | true =>
+    have h := NatTrie.all_get c.table 0 1 i fact hTable hGet
+    rw [Nat.zero_add, Nat.one_mul, List.all_eq_true] at h
+    have h' := h d ((SymFact.mentions_iff d fact).mp hm)
+    rw [testBit_killMask c.mentions regs i d hd h'] at hBit
+    cases hBit
+
+private theorem mem_foldl_killSymReg (ds : List VReg) (facts : List SymFact) (fact : SymFact)
+    (hMem : fact ∈ facts) (hNot : ∀ d ∈ ds, fact.mentions d = false) :
+    fact ∈ ds.foldl (fun fs d => killSymReg d fs) facts := by
+  induction ds generalizing facts with
+  | nil => exact hMem
+  | cons d ds ih =>
+    rw [List.foldl_cons]
+    refine ih _ ?_ (fun d' hd' => hNot d' (List.mem_cons_of_mem _ hd'))
+    unfold killSymReg
+    rw [List.mem_filter, hNot d List.mem_cons_self]
+    exact ⟨hMem, rfl⟩
+
+/-- A fact that mentions no register which the new statements define is still there at the end. -/
+private theorem mem_checkForwardStmts (fact : SymFact) :
+    ∀ (ss ss' : List Stmt) (facts : List SymFact) (mFacts : List MemFact) (endFacts : List SymFact),
+      checkForwardStmts facts mFacts ss ss' = some endFacts →
+      fact ∈ facts → (∀ d ∈ ss'.flatMap Stmt.defRegs, fact.mentions d = false) → fact ∈ endFacts := by
+  intro ss
+  induction ss with
+  | nil =>
+    intro ss' facts mFacts endFacts hChk hMem _
+    cases ss' with
+    | nil => unfold checkForwardStmts at hChk; cases hChk; exact hMem
+    | cons _ _ => unfold checkForwardStmts at hChk; cases hChk
+  | cons s rest ih =>
+    intro ss' facts mFacts endFacts hChk hMem hNot
+    unfold checkForwardStmts at hChk
+    dsimp only at hChk
+    split at hChk
+    · rename_i endF hTry
+      cases hChk
+      split at hTry
+      · split at hTry
+        · split at hTry
+          · split at hTry
+            · exact ih ss' facts [] _ hTry hMem hNot
+            · split at hTry
+              · split at hTry
+                · refine ih _ facts [] _ hTry hMem (fun d hd => hNot d ?_)
+                  obtain ⟨x, hx, hdx⟩ := List.mem_flatMap.mp hd
+                  exact List.mem_flatMap.mpr ⟨x, List.mem_of_mem_drop hx, hdx⟩
+                · cases hTry
+              · cases hTry
+          · cases hTry
+        · cases hTry
+      · cases hTry
+    · cases ss' with
+      | nil => cases hChk
+      | cons s' rest' =>
+        dsimp only at hChk
+        split at hChk
+        · refine ih rest' _ _ _ hChk ?_ (fun d hd => hNot d (by rw [List.flatMap_cons]; exact List.mem_append_right _ hd))
+          unfold updateFactsPair
+          dsimp only
+          refine List.mem_append_right _ (mem_foldl_killSymReg _ _ _ hMem (fun d hd => hNot d ?_))
+          rw [List.flatMap_cons]; exact List.mem_append_left _ hd
+        · cases hChk
+
+private theorem followAlias_sound (t : NatTrie SymFact) (standing goal : Nat) (st : IRState)
+    (hHold : ∀ i fact, standing.testBit i = true → t.get i = some fact → fact.holds st) :
+    ∀ chain r, followAlias t standing goal r chain = true → st.vregs r = st.vregs goal := by
+  intro chain
+  induction chain with
+  | nil => intro r h; unfold followAlias at h; rw [beq_iff_eq.mp h]
+  | cons i rest ih =>
+    intro r h
+    unfold followAlias at h
+    rw [Bool.and_eq_true] at h
+    obtain ⟨hBit, h⟩ := h
+    split at h
+    · rename_i a b hg
+      have hab : st.vregs a = st.vregs b := hHold i _ hBit hg
+      split at h
+      · rename_i har
+        rw [← beq_iff_eq.mp har, hab]; exact ih b h
+      · rw [Bool.and_eq_true] at h
+        rw [← beq_iff_eq.mp h.1, ← hab]; exact ih a h.2
+    · cases h
+
+private theorem checkMaskArgs_sound (t : NatTrie SymFact) (standing : Nat) (facts : List SymFact)
+    (st : IRState) (hSat : StSatisfiesSym facts st)
+    (hHold : ∀ i fact, standing.testBit i = true → t.get i = some fact → fact.holds st) :
+    ∀ xs ys w, checkMaskArgs t standing facts xs ys w = true →
+      xs.length = ys.length ∧ xs.map st.vregs = ys.map st.vregs := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro ys w h
+    cases ys with
+    | nil => exact ⟨rfl, rfl⟩
+    | cons _ _ => unfold checkMaskArgs at h; cases h
+  | cons x xs ih =>
+    intro ys w h
+    cases ys with
+    | nil => unfold checkMaskArgs at h; cases h
+    | cons y ys =>
+      unfold checkMaskArgs at h
+      rw [Bool.and_eq_true] at h
+      obtain ⟨hL, hM⟩ := ih ys w.tail h.2
+      have hxy : st.vregs x = st.vregs y := by
+        have h1 := h.1
+        split at h1
+        · exact factsEq_sound facts st hSat x y h1
+        · exact (followAlias_sound t standing y st hHold _ x h1)
+      exact ⟨by rw [List.length_cons, List.length_cons, hL], by rw [List.map_cons, List.map_cons, hxy, hM]⟩
+
+private theorem checkMaskEdges_mem (f : Func) (c : ForwardMaskCert) (standing : Nat) (endFacts : List SymFact) :
+    ∀ es xs, checkMaskEdges f c standing endFacts es xs = true → ∀ tgt args, (tgt, args) ∈ es →
+      ∃ extra, checkMaskEdge f c standing endFacts tgt args extra = true := by
+  intro es
+  induction es with
+  | nil => intro _ _ _ _ h; cases h
+  | cons e es ih =>
+    intro xs h tgt args hMem
+    obtain ⟨t0, a0⟩ := e
+    cases xs with
+    | nil => unfold checkMaskEdges at h; cases h
+    | cons x xs =>
+      unfold checkMaskEdges at h
+      rw [Bool.and_eq_true] at h
+      rcases List.mem_cons.mp hMem with heq | hMem
+      · cases heq; exact ⟨x, h.1⟩
+      · exact ih xs h.2 tgt args hMem
+
+private theorem SymFact.holds_bind_of_rename (fact : SymFact) (tbParams args : Array VReg) (st : IRState)
+    (hNoDup : listNoDup tbParams.toList = true) (hLen : tbParams.size = args.size)
+    (h : (fact.rename (substEdgeReg tbParams.toList args.toList)).holds st) :
+    fact.holds (LowerProofs.bindBlockParams tbParams args st) := by
+  have hSub := substEdgeReg_bindBlockParams tbParams args st hNoDup hLen
+  have hSp : (LowerProofs.bindBlockParams tbParams args st).stackPtr = st.stackPtr := by
+    unfold LowerProofs.bindBlockParams; simp
+  cases fact <;> simp only [SymFact.rename, SymFact.holds] at h ⊢ <;> simp only [hSub, hSp] <;> exact h
+
+private theorem SymFact.holds_bind_of_not_mentions (fact : SymFact) (tbParams args : Array VReg)
+    (st : IRState) (hNot : ∀ d ∈ tbParams.toList, fact.mentions d = false) (h : fact.holds st) :
+    fact.holds (LowerProofs.bindBlockParams tbParams args st) := by
+  have hKeep : ∀ r ∈ fact.regs, (LowerProofs.bindBlockParams tbParams args st).vregs r = st.vregs r := by
+    intro r hr
+    unfold LowerProofs.bindBlockParams
+    refine LowerProofs.bindParallelVals_vregs_not_mem st _ r (fun p u hp he => ?_)
+    have hm := hNot p (List.of_mem_zip hp).1
+    rw [he, (SymFact.mentions_iff r fact).mpr hr] at hm
+    cases hm
+  have hSp : (LowerProofs.bindBlockParams tbParams args st).stackPtr = st.stackPtr := by
+    unfold LowerProofs.bindBlockParams; simp
+  cases fact <;> simp only [SymFact.regs, List.mem_cons, List.not_mem_nil, or_false] at hKeep <;>
+    simp only [SymFact.holds] at h ⊢
+  · rw [hKeep _ rfl]; exact h
+  · rw [hKeep _ (.inl rfl), hKeep _ (.inr rfl)]; exact h
+  · rw [hKeep _ (.inl rfl), hKeep _ (.inr rfl)]; exact h
+  · rw [hKeep _ rfl, hSp]; exact h
+  · rw [hKeep _ (.inl rfl), hKeep _ (.inr (.inl rfl)), hKeep _ (.inr (.inr rfl))]; exact h
+  · rw [hKeep _ rfl]; exact h
+
+/-- What an accepted edge gives: the entry facts of the target hold after its parameters are bound. -/
+private theorem checkMaskEdge_sound (c : ForwardMaskCert) (hTable : checkForwardMaskTable c = true)
+    (standing : Nat) (endFacts : List SymFact) (st : IRState) (hSat : StSatisfiesSym endFacts st)
+    (hHold : ∀ i fact, standing.testBit i = true → c.table.get i = some fact → fact.holds st)
+    (tbParams args : Array VReg) (hNoDup : listNoDup tbParams.toList = true)
+    (hLen : tbParams.size = args.size) (ids : List Nat) (extra : List (Nat × EdgeWitness))
+    (hSub : natMask ids &&& (maskDiff standing (killMask c.mentions tbParams.toList) |||
+        natMask (extra.map (·.1))) = natMask ids)
+    (hExtra : extra.all (checkMaskExtra c.table standing endFacts tbParams.toList args.toList) = true) :
+    StSatisfiesSym (tableFacts c.table ids) (LowerProofs.bindBlockParams tbParams args st) := by
+  intro fact hFact
+  obtain ⟨i, hi, hGet⟩ := List.mem_filterMap.mp hFact
+  have hBit : (natMask ids).testBit i = true := by
+    rw [testBit_natMask_apply]; exact List.contains_iff_mem.mpr hi
+  rw [← hSub, Nat.testBit_and, Bool.and_eq_true] at hBit
+  have hPass := hBit.2
+  rw [Nat.testBit_or, Bool.or_eq_true] at hPass
+  rcases hPass with hInh | hEx
+  · rw [testBit_maskDiff, Bool.and_eq_true, Bool.not_eq_true'] at hInh
+    exact fact.holds_bind_of_not_mentions tbParams args st
+      (not_mentions_of_killMask c hTable _ i fact hGet hInh.2) (hHold i fact hInh.1 hGet)
+  · rw [testBit_natMask_apply] at hEx
+    obtain ⟨⟨i', w⟩, hx, rfl⟩ := List.mem_map.mp (List.contains_iff_mem.mp hEx)
+    have h := List.all_eq_true.mp hExtra _ hx
+    unfold checkMaskExtra at h
+    dsimp only at h hGet
+    rw [hGet] at h
+    cases w with
+    | source j =>
+      dsimp only at h
+      rw [Bool.and_eq_true] at h
+      obtain ⟨hj, h⟩ := h
+      split at h
+      · rename_i g hg
+        rw [decide_eq_true_eq] at h
+        exact fact.holds_bind_of_rename tbParams args st hNoDup hLen (h ▸ hHold j g hj hg)
+      · cases h
+    | chain chainIds =>
+      cases chainIds with
+      | nil => exact checkSymFactEdgeOne_sound endFacts tbParams args st hSat hNoDup hLen fact h
+      | cons a rest =>
+        dsimp only at h
+        cases fact with
+        | isAlias r src =>
+          refine SymFact.holds_bind_of_rename _ tbParams args st hNoDup hLen ?_
+          exact followAlias_sound _ standing _ st hHold _ _ h
+        | _ => cases h
+
+/-- **THEOREM (`checkForwardMaskStep` Soundness)**: an accepted `forwardOpt` step is bidirectionally
+    equivalent (`FuncSameProgEquiv`, with the same fuel) for every helper table. -/
+theorem checkForwardMaskStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
+    (f f' : Func) (c : ForwardMaskCert) (hCheck : checkForwardMaskStep f f' c = true) :
     FuncSameProgEquiv sys f f' := by
-  rw [checkForwardOptStep_eq] at hCheck; unfold checkForwardOptStepWith at hCheck
+  unfold checkForwardMaskStep checkForwardMaskHead at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCheck
-  rcases hCheck with ⟨⟨⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, hSz⟩, h0Reach⟩, h0Empty⟩, hBlks⟩
+  obtain ⟨⟨⟨⟨⟨hPar, hSz⟩, h0Reach⟩, h0Empty⟩, hTable⟩, hBlks⟩ := hCheck
   have hLen : f.blocks.toList.length = f'.blocks.toList.length := by simpa using hSz
-  have hIds : ∀ p ∈ f.blocks.toList.zip f'.blocks.toList, p.1.id = p.2.id := fun p hp =>
-    (hBlks p hp).1.1
+  have hPair : ∀ p ∈ f.blocks.toList.zip f'.blocks.toList, p.1.id = p.2.id ∧ p.1.params = p.2.params := by
+    intro p hp
+    have h := hBlks p hp
+    unfold checkMaskBlock at h
+    simp only [Bool.and_eq_true, beq_iff_eq, sameArr_iff] at h
+    exact h.1
+  have hIds : ∀ p ∈ f.blocks.toList.zip f'.blocks.toList, p.1.id = p.2.id := fun p hp => (hPair p hp).1
   have hSim : ∀ (P : Program) (fuel : Nat) (bid : BlockId) (st : IRState) (env : σ),
-      reach.contains bid = true →
-      StSatisfiesSym (lookupSymFacts factMap bid) st →
+      (c.blocks.get bid).isSome = true →
+      StSatisfiesSym (c.entryFacts bid) st →
       runIRBlocks P sys f fuel bid st env = runIRBlocks P sys f' fuel bid st env := by
     intro P fuel
     induction fuel with
@@ -2619,79 +3073,138 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
       rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds bid with
         ⟨hn1, hn2⟩ | ⟨b1, b2, hMem, hf1, hf2⟩
       · unfold runIRBlocks; rw [hn1, hn2]
-      · have hP := hBlks (b1, b2) hMem
-        have hb1Id : b1.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf1)
-        rcases hP with ⟨⟨_, hBPar⟩, hBody⟩
-        rw [hb1Id, hReach] at hBody; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hBody
-        cases hStChk : checkForwardStmts (lookupSymFacts factMap bid) [] b1.stmts.toList b2.stmts.toList with
-        | none => rw [hStChk] at hBody; cases hBody
-        | some endFacts =>
-          rw [hStChk] at hBody
-          simp only [Bool.and_eq_true, List.all_eq_true] at hBody
-          rcases hBody with ⟨hTmChk, hEdges⟩
-          have ⟨hStmtsEq, hEndSat⟩ := checkForwardStmts_sound P sys hMemset k b1.stmts.toList b2.stmts.toList
-            (lookupSymFacts factMap bid) [] endFacts st env hSat (fun _ hm => by cases hm) hStChk
-          unfold runIRBlocks; rw [hf1, hf2]; dsimp only
-          rw [hStmtsEq]
-          cases hRun2 : runIRBlocks.runIRStmts P sys k b2.stmts.toList st env with
-          | refused => rfl
-          | stuck => rfl
-          | ok st1 env1 =>
-            have hRun1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st env = .ok st1 env1 := by
-              rw [hStmtsEq]; exact hRun2
-            have hSat1 := hEndSat st1 env1 hRun1
-            dsimp only
-            have hTmSim := checkForwardTerm_sound endFacts st1 hSat1 b1.term b2.term hTmChk
-            cases hT1 : evalIRTerm b1.term st1 with
-            | ret v1 =>
-              rw [hT1] at hTmSim
-              cases hT2 : evalIRTerm b2.term st1 with
-              | ret v2 => rw [hT2] at hTmSim; rw [hTmSim]
-              | retTagWord _ _ | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
-            | retTagWord a1 w1 =>
-              rw [hT1] at hTmSim
-              cases hT2 : evalIRTerm b2.term st1 with
-              | retTagWord a2 w2 => rw [hT2] at hTmSim; obtain ⟨rfl, rfl⟩ := hTmSim; rfl
-              | ret _ | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
-            | trap =>
-              rw [hT1] at hTmSim
-              cases hT2 : evalIRTerm b2.term st1 with
-              | trap => rfl
-              | ret _ | retTagWord _ _ | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
-            | jump tgt1 a1 =>
-              rw [hT1] at hTmSim
-              cases hT2 : evalIRTerm b2.term st1 with
-              | ret _ | retTagWord _ _ | trap => rw [hT2] at hTmSim; cases hTmSim
-              | jump tgt2 a2 =>
-                rw [hT2] at hTmSim
-                rcases hTmSim with ⟨rfl, hASz, hAMap, hEdge2⟩
-                dsimp only
-                have hE := hEdges (tgt1, a2) hEdge2
-                rcases hE with ⟨hTgtReach, hTgtF⟩
-                rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds tgt1 with
-                  ⟨htn1, htn2⟩ | ⟨tb1, tb2, hTMem, htf1, htf2⟩
-                · rw [htn1] at hTgtF; cases hTgtF
-                · rw [htf1] at hTgtF; rw [htf1, htf2]; dsimp only
-                  have hTbPar : tb1.params = tb2.params := (hBlks (tb1, tb2) hTMem).1.2
-                  simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hTgtF
-                  rcases hTgtF with ⟨⟨hND, hTbSz⟩, hFactEdge⟩
-                  rw [hASz, hTbPar]
-                  have hBindEq : LowerProofs.bindBlockParams tb1.params a1 st1 =
-                      LowerProofs.bindBlockParams tb2.params a2 st1 := by
-                    unfold LowerProofs.bindBlockParams; rw [hTbPar, hAMap]
-                  rw [hTbPar] at hBindEq
-                  split
-                  · rw [hBindEq]
-                    have hSatNext : StSatisfiesSym (lookupSymFacts factMap tgt1) (LowerProofs.bindBlockParams tb2.params a2 st1) := by
-                      intro fact hFMem
-                      rw [← hTbPar]
-                      exact checkSymFactEdgeOne_sound endFacts tb1.params a2 st1 hSat1 hND hTbSz fact (hFactEdge fact hFMem)
-                    exact ih tgt1 _ env1 hTgtReach hSatNext
-                  · rfl
-  have hSat0 : ∀ st, StSatisfiesSym (lookupSymFacts factMap 0) st := fun st f hf => by
-    cases h0 : lookupSymFacts factMap 0 with
-    | nil => rw [h0] at hf; cases hf
-    | cons _ _ => rw [h0] at h0Empty; cases h0Empty
+      · have hb1Id : b1.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf1)
+        have hBody := hBlks (b1, b2) hMem
+        unfold checkMaskBlock at hBody
+        rw [Bool.and_eq_true] at hBody
+        replace hBody := hBody.2
+        dsimp only at hBody
+        rw [hb1Id] at hBody
+        cases hE : c.blocks.get bid with
+        | none => rw [hE] at hReach; cases hReach
+        | some e =>
+          rw [hE] at hBody
+          dsimp only at hBody
+          rw [Bool.and_eq_true, beq_iff_eq] at hBody
+          obtain ⟨hMask, hBody⟩ := hBody
+          have hSatE : StSatisfiesSym (tableFacts c.table e.ids) st := by
+            have h := hSat
+            unfold ForwardMaskCert.entryFacts at h
+            rwa [hE] at h
+          cases hStChk : checkForwardStmts (tableFacts c.table e.ids) [] b1.stmts.toList b2.stmts.toList with
+          | none => rw [hStChk] at hBody; cases hBody
+          | some endFacts =>
+            rw [hStChk] at hBody
+            dsimp only at hBody
+            rw [Bool.and_eq_true] at hBody
+            obtain ⟨hTmChk, hEdges⟩ := hBody
+            have ⟨hStmtsEq, hEndSat⟩ := checkForwardStmts_sound P sys hMemset k b1.stmts.toList b2.stmts.toList
+              (tableFacts c.table e.ids) [] endFacts st env hSatE (fun _ hm => by cases hm) hStChk
+            unfold runIRBlocks; rw [hf1, hf2]; dsimp only
+            rw [hStmtsEq]
+            cases hRun2 : runIRBlocks.runIRStmts P sys k b2.stmts.toList st env with
+            | refused => rfl
+            | stuck => rfl
+            | ok st1 env1 =>
+              have hRun1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st env = .ok st1 env1 := by
+                rw [hStmtsEq]; exact hRun2
+              have hSat1 := hEndSat st1 env1 hRun1
+              dsimp only
+              have hHold : ∀ i fact,
+                  (maskDiff e.mask (killMask c.mentions (b2.stmts.toList.flatMap Stmt.defRegs))).testBit i = true →
+                  c.table.get i = some fact → fact.holds st1 := by
+                intro i fact hBit hGet
+                rw [testBit_maskDiff, Bool.and_eq_true, Bool.not_eq_true'] at hBit
+                rw [hMask, testBit_natMask_apply] at hBit
+                refine hSat1 fact (mem_checkForwardStmts fact _ _ _ _ _ hStChk ?_
+                  (not_mentions_of_killMask c hTable _ i fact hGet hBit.2))
+                exact List.mem_filterMap.mpr ⟨i, List.contains_iff_mem.mp hBit.1, hGet⟩
+              have hTmSim : match evalIRTerm b1.term st1, evalIRTerm b2.term st1 with
+                  | .ret v1, .ret v2 => v1 = v2
+                  | .retTagWord a1 w1, .retTagWord a2 w2 => a1 = a2 ∧ w1 = w2
+                  | .trap, .trap => True
+                  | .jump t1 a1, .jump t2 a2 => t1 = t2 ∧ a1.size = a2.size ∧
+                      a1.toList.map st1.vregs = a2.toList.map st1.vregs ∧ (t2, a2) ∈ b2.term.edges
+                  | _, _ => False := by
+                unfold checkMaskTerm at hTmChk
+                split at hTmChk
+                · rename_i t1 a1 t2 a2 h1 h2
+                  rw [Bool.and_eq_true, beq_iff_eq] at hTmChk
+                  obtain ⟨rfl, hArgs⟩ := hTmChk
+                  have ⟨hL, hM⟩ := checkMaskArgs_sound c.table _ endFacts st1 hSat1 hHold _ _ _ hArgs
+                  rw [h1, h2]
+                  unfold evalIRTerm
+                  refine ⟨rfl, by simpa using hL, hM, ?_⟩
+                  simp [Term.edges]
+                · exact checkForwardTerm_sound endFacts st1 hSat1 b1.term b2.term hTmChk
+              cases hT1 : evalIRTerm b1.term st1 with
+              | ret v1 =>
+                rw [hT1] at hTmSim
+                cases hT2 : evalIRTerm b2.term st1 with
+                | ret v2 => rw [hT2] at hTmSim; rw [hTmSim]
+                | retTagWord _ _ | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+              | retTagWord a1 w1 =>
+                rw [hT1] at hTmSim
+                cases hT2 : evalIRTerm b2.term st1 with
+                | retTagWord a2 w2 => rw [hT2] at hTmSim; obtain ⟨rfl, rfl⟩ := hTmSim; rfl
+                | ret _ | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+              | trap =>
+                rw [hT1] at hTmSim
+                cases hT2 : evalIRTerm b2.term st1 with
+                | trap => rfl
+                | ret _ | retTagWord _ _ | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+              | jump tgt1 a1 =>
+                rw [hT1] at hTmSim
+                cases hT2 : evalIRTerm b2.term st1 with
+                | ret _ | retTagWord _ _ | trap => rw [hT2] at hTmSim; cases hTmSim
+                | jump tgt2 a2 =>
+                  rw [hT2] at hTmSim
+                  obtain ⟨rfl, hASz, hAMap, hEdge2⟩ := hTmSim
+                  dsimp only
+                  obtain ⟨extra, hEdge⟩ := checkMaskEdges_mem f c _ endFacts _ _ hEdges tgt1 a2 hEdge2
+                  unfold checkMaskEdge at hEdge
+                  rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds tgt1 with
+                    ⟨htn1, htn2⟩ | ⟨tb1, tb2, hTMem, htf1, htf2⟩
+                  · rw [htn1] at hEdge; cases hEdge
+                  · rw [htf1] at hEdge; rw [htf1, htf2]; dsimp only
+                    have hTbPar : tb1.params = tb2.params := (hPair (tb1, tb2) hTMem).2
+                    cases hTc : c.blocks.get tgt1 with
+                    | none => rw [hTc] at hEdge; cases hEdge
+                    | some tc =>
+                      rw [hTc] at hEdge
+                      simp only [Bool.and_eq_true, beq_iff_eq] at hEdge
+                      obtain ⟨⟨⟨hND, hTbSz⟩, hSubM⟩, hExtra⟩ := hEdge
+                      have hTgtReach : (c.blocks.get tgt1).isSome = true := by rw [hTc]; rfl
+                      have hTb1Id : tb1.id = tgt1 :=
+                        beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == tgt1) htf1)
+                      have hTcMask : tc.mask = natMask tc.ids := by
+                        have h := hBlks (tb1, tb2) hTMem
+                        unfold checkMaskBlock at h
+                        rw [Bool.and_eq_true] at h
+                        replace h := h.2
+                        dsimp only at h
+                        rw [hTb1Id, hTc] at h
+                        dsimp only at h
+                        rw [Bool.and_eq_true, beq_iff_eq] at h
+                        exact h.1
+                      rw [hTcMask] at hSubM
+                      have hBindEq : LowerProofs.bindBlockParams tb1.params a1 st1 =
+                          LowerProofs.bindBlockParams tb2.params a2 st1 := by
+                        unfold LowerProofs.bindBlockParams; rw [hTbPar, hAMap]
+                      rw [hTbPar] at hBindEq
+                      rw [hASz, hTbPar]
+                      split
+                      · rw [hBindEq]
+                        have hSatNext : StSatisfiesSym (c.entryFacts tgt1)
+                            (LowerProofs.bindBlockParams tb2.params a2 st1) := by
+                          unfold ForwardMaskCert.entryFacts
+                          rw [hTc, ← hTbPar]
+                          exact checkMaskEdge_sound c hTable _ endFacts st1 hSat1 hHold tb1.params a2 hND
+                            hTbSz tc.ids extra hSubM hExtra
+                        exact ih tgt1 _ env1 hTgtReach hSatNext
+                      · rfl
+  have hSat0 : ∀ st, StSatisfiesSym (c.entryFacts 0) st := fun st x hx => by
+    rw [List.isEmpty_iff.mp h0Empty] at hx; cases hx
   intro P
   have hInitEq : ∀ args mem sp ro, initFuncIRState f args mem sp ro = initFuncIRState f' args mem sp ro := by
     intro args mem sp ro; unfold initFuncIRState; rw [hPar]
@@ -2716,7 +3229,7 @@ private def rootAliases (facts : List SymFact) : List SymFact :=
       .isAlias r (if resolveFactAlias facts 15 src == root then src else root)
     | fact => fact
 
-/-- Untrusted certificate producer for `checkForwardOptStep`: computes BFS reachability from
+/-- Untrusted certificate producer for `checkForwardMaskStep`: computes BFS reachability from
     block `0` over `f'.blocks` and a fixed-point per-block `SymFact` invariant by forward
     dataflow intersection across incoming edges. -/
 def computeForwardFactCert (f f' : Func) :
@@ -2962,16 +3475,120 @@ def computeForwardFactCert (f f' : Func) :
                       if joined != curF then
                         inMap := inMap.insert tgt (some joined)
                         dirty := dirty.insert tgt
-  let factMap : List (BlockId × List SymFact) :=
-    reach.map fun bid => (bid, (inMap.getD bid none).getD [])
+  -- Only what a block or a later one can read is written down: the facts about registers live at its start, and
+  -- about those such a fact names, each once.
+  let subject : SymFact → VReg
+    | .isConst r _ | .isAlias r _ | .isAddOff r _ _ | .isStackOff r _ | .isCmp r _ _ _ | .inRange r _ => r
+  let named : SymFact → List VReg
+    | .isAlias _ s => [s]
+    | .isAddOff _ b _ => [b]
+    | .isCmp _ _ l r => [l, r]
+    | _ => []
+  let mut refs : Std.HashMap VReg (Std.HashSet VReg) := {}
+  for (_, facts) in inMap.toList do
+    for fact in facts.getD [] do
+      for n in named fact do
+        refs := refs.insert (subject fact) ((refs.getD (subject fact) {}).insert n)
+  let mut live : Std.HashMap BlockId (Array VReg) := {}
+  for g in [f, f'] do
+    for (bid, regs) in (computeLivenessCert g g.blocks).1 do
+      live := live.insert bid (live.getD bid #[] ++ regs.toArray)
+  let mut factMap : List (BlockId × List SymFact) := []
+  for bid in reach.reverse do
+    let mut needed : Std.HashSet VReg := {}
+    let mut todo : Array VReg := live.getD bid #[] ++ (blkMap.get? bid).elim #[] (·.params)
+    while !todo.isEmpty do
+      let r := todo.back!
+      todo := todo.pop
+      unless needed.contains r do
+        needed := needed.insert r
+        todo := todo ++ (refs.getD r {}).toArray
+    factMap := (bid, (((inMap.getD bid none).getD []).filter (needed.contains <| subject ·)).eraseDups) :: factMap
   return (factMap, reach)
+
+/-- Untrusted producer of a `ForwardMaskCert` from the per-block facts and the reached blocks. -/
+def ForwardMaskCert.ofFacts (f f' : Func) (factMap : List (BlockId × List SymFact)) (reach : List BlockId) :
+    ForwardMaskCert := Id.run do
+  let mut num : Std.HashMap SymFact Nat := {}
+  let mut facts : Array SymFact := #[]
+  let mut factsAt : Std.HashMap BlockId (List SymFact) := {}
+  for (bid, fs) in factMap do
+    factsAt := factsAt.insertIfNew bid fs
+    for x in fs do
+      unless num.contains x do
+        num := num.insert x facts.size
+        facts := facts.push x
+  let mut byReg : Std.HashMap VReg (Array Nat) := {}
+  let mut table : NatTrie SymFact := .leaf
+  for h : i in [0:facts.size] do
+    table := table.insert facts[i] 64 i
+    for r in facts[i].regs.eraseDups do
+      byReg := byReg.alter r fun l => some ((l.getD #[]).push i)
+  let mentions : NatTrie Mentions := byReg.fold (init := .leaf) fun t r ids =>
+    t.insert (if ids.size ≤ 32 then .few ids.toList else .many (natMask ids.toList)) 64 r
+  let mut fBlocks : Std.HashMap BlockId Block := {}
+  for b in f.blocks do fBlocks := fBlocks.insertIfNew b.id b
+  let mut blocks : NatTrie MaskBlock := .leaf
+  let reached : Std.HashSet BlockId := Std.HashSet.ofList reach
+  for (b, b') in f.blocks.toList.zip f'.blocks.toList do
+    unless reached.contains b.id do continue
+    let entry := factsAt.getD b.id []
+    let ids := entry.filterMap (num[·]?)
+    let defs : Std.HashSet VReg := Std.HashSet.ofList (b'.stmts.toList.flatMap Stmt.defRegs)
+    let standing : Std.HashSet SymFact := Std.HashSet.ofList (entry.filter fun x => !x.regs.any defs.contains)
+    -- Per register, the first alias fact that still holds at the end of the block.
+    let mut alias : Std.HashMap VReg (VReg × Nat) := {}
+    for x in entry do
+      if standing.contains x then
+        if let .isAlias r src := x then
+          if let some i := num[x]? then alias := alias.insertIfNew r (src, i)
+    -- The alias facts from `x` up to the first register that `y` reaches too, then down to `y`.
+    let link (x y : VReg) : List Nat :=
+      let chain (r : VReg) : List VReg × List Nat := Id.run do
+        let mut regs := [r]
+        let mut used : List Nat := []
+        let mut cur := r
+        for _ in [0:16] do
+          match alias[cur]? with
+          | some (src, i) => cur := src; regs := src :: regs; used := i :: used
+          | none => break
+        return (regs.reverse, used.reverse)
+      if x == y then [] else
+      let (rx, fx) := chain x
+      let (ry, fy) := chain y
+      match rx.findIdx? ry.contains with
+      | some k => fx.take k ++ (fy.take (ry.idxOf rx[k]!)).reverse
+      | none => []
+    let edges := b'.term.edges.map fun (tgt, args) =>
+      let ps := ((fBlocks[tgt]?).map (·.params.toList)).getD []
+      (factsAt.getD tgt []).filterMap fun x => do
+        let i ← num[x]?
+        if standing.contains x && !x.regs.any ps.contains then none
+        else
+          let y := x.rename (substEdgeReg ps args.toList)
+          match (if standing.contains y then num[y]? else none) with
+          | some j => some (i, EdgeWitness.source j)
+          | none =>
+            match y with
+            | .isAlias r src => some (i, EdgeWitness.chain (link r src))
+            | _ => some (i, EdgeWitness.chain [])
+    let args : List (List Nat) :=
+      match b.term, b'.term with
+      | .jmp _ a1, .jmp _ a2 => (a1.toList.zip a2.toList).map fun (x, y) => link x y
+      | _, _ => []
+    blocks := blocks.insert { ids, mask := natMask ids, edges, args } 64 b.id
+  return { table, mentions, blocks }
+
+/-- The certificate of a step on a function of one block that returns: there is no fact to pass on. -/
+def ForwardMaskCert.oneBlock : ForwardMaskCert :=
+  { table := .leaf, mentions := .leaf, blocks := .node (some { ids := [], mask := 0, edges := [], args := [] }) .leaf .leaf }
 
 /-! ## 10. End-to-End Whole-Program Certified Optimizer Validator (`validateOptProgram`, `validateOptProgram_sound`) -/
 
 /-- Pure list-based certificate for a single optimization step (100% kernel-reducible via `decide`,
     ZERO `Std.HashMap` / `partial` loops inside the verified checker!). -/
 inductive OptStepCert where
-  | forwardOpt     (factMap : List (BlockId × List SymFact)) (reach : List BlockId)
+  | forwardMask    (c : ForwardMaskCert)
   | jumpThread     (constMap : List (BlockId × List (VReg × UInt64))) (dParams : List VReg)
   | dce            (live : List VReg)
   | cfgCleanup     (dead : List VReg)
@@ -2983,7 +3600,7 @@ def produceOptStepCert (step : OptStep) : OptStepCert :=
   match step.kind with
   | .forwardOpt =>
     let (factMap, reach) := computeForwardFactCert step.before step.after
-    .forwardOpt factMap reach
+    .forwardMask (.ofFacts step.before step.after factMap reach)
   | .jumpThread =>
     let (constMap, dParams) := computeJumpThreadCert step.before
     .jumpThread constMap dParams
@@ -2994,12 +3611,18 @@ def produceOptStepCert (step : OptStep) : OptStepCert :=
 /-- Pure kernel-verified validator for a single `(OptStep, OptStepCert)` pair! -/
 def validateOptStepWithCert (step : OptStep) (cert : OptStepCert) : Bool :=
   match step.kind, cert with
-  | .forwardOpt, .forwardOpt factMap reach => checkForwardOptStep step.before step.after factMap reach
+  | .forwardOpt, .forwardMask c => checkForwardMaskStep step.before step.after c
   | .jumpThread, .jumpThread constMap dParams => checkJumpThreadStep step.before step.after constMap dParams
   | .dce, .dce live => checkDceStep step.before step.after live
   | .cfgCleanup, .cfgCleanup dead => checkCfgCleanupStep step.before step.after dead
   | .switchDispatch, .switchDispatch => checkSwitchDispatchStep step.before step.after
   | _, _ => false
+
+/-- A `forwardOpt` step that is proved in pieces. -/
+theorem validateOptStepWithCert_of_mask (x : OptStep × OptStepCert) (f f' : Func) (c : ForwardMaskCert)
+    (hx : x = ({ kind := .forwardOpt, before := f, after := f' }, .forwardMask c))
+    (h : checkForwardMaskStep f f' c = true) : validateOptStepWithCert x.1 x.2 = true := by
+  subst hx; exact h
 
 /-- Convenience wrapper: auto-produce a certificate and validate `step`. -/
 def validateOptStep (step : OptStep) : Bool :=
@@ -3013,7 +3636,7 @@ theorem validateOptStepWithCert_sound {σ : Type} (sys : IRSyscallSem σ) (hMems
     FuncSameProgEquiv sys step.before step.after := by
   unfold validateOptStepWithCert at h
   cases hk : step.kind <;> rw [hk] at h <;> cases cert <;> simp at h
-  · exact checkForwardOptStep_sound sys hMemset step.before step.after _ _ h
+  · exact checkForwardMaskStep_sound sys hMemset step.before step.after _ h
   · exact checkJumpThreadStep_sound sys step.before step.after _ _ h
   · exact checkDceStep_sound sys step.before step.after _ h
   · exact checkCfgCleanupStep_sound sys step.before step.after _ h
@@ -3101,12 +3724,12 @@ theorem validateFuncOptTrace_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
     have hStepPar : s.before.params.size = s.after.params.size := by
       unfold validateOptStepWithCert at hStep
       cases hk : s.kind <;> rw [hk] at hStep <;> cases c <;> simp at hStep
-      · rw [checkForwardOptStep_eq] at hStep; unfold checkForwardOptStepWith at hStep
-        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1.1
-      · unfold checkJumpThreadStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
+      · unfold checkForwardMaskStep checkForwardMaskHead at hStep
+        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
+      · rw [checkJumpThreadStep_eq] at hStep; unfold checkJumpThreadStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · rw [checkDceStep_eq] at hStep; unfold checkDceStepWith at hStep
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
-      · unfold checkCfgCleanupStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
+      · rw [checkCfgCleanupStep_eq] at hStep; unfold checkCfgCleanupStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · unfold checkSwitchDispatchStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
     exact ⟨hL1.trans (hL2.trans hLRest), (congrArg Array.size hP).trans (hStepPar.trans hPRest),
            (hEq0.trans hEq1).trans hEqRest⟩
@@ -3439,10 +4062,18 @@ def witnessAfterCfg : Func :=
 def witnessOptProg : Program :=
   { entry := witnessAfterCfg, helpers := #[], rodata := ByteArray.empty }
 
+/-- The certificate of the `forwardOpt` step of the witness. -/
+def witnessFwdCert : ForwardMaskCert :=
+  { table := .leaf, mentions := .leaf, blocks := .node (some
+    { ids := [], mask := 0, edges := [[]], args := [] }) (.node none .leaf (.node (some
+    { ids := [], mask := 0, edges := [], args := [] }) .leaf .leaf)) (.node (some
+    { ids := [], mask := 0, edges := [[]], args := [] }) .leaf (.node (some
+    { ids := [], mask := 0, edges := [], args := [] }) .leaf .leaf)) }
+
 def witnessOptCert : OptProgramCert :=
   { entryTrace := [
       ({ kind := .forwardOpt, before := witnessRawProg.entry, after := witnessAfterFwd },
-       .forwardOpt [] [0, 1, 2, 3]),
+       .forwardMask witnessFwdCert),
       ({ kind := .dce,        before := witnessAfterFwd,      after := witnessAfterDce },
        .dce [0, 12, 13]),
       ({ kind := .cfgCleanup, before := witnessAfterDce,      after := witnessAfterCfg },
@@ -3529,26 +4160,34 @@ def witnessLoopDagAfter : Func :=
         term := .jmp 4 #[0, 15] }
     ] }
 
-def witnessLoopDagFacts : List (BlockId × List SymFact) :=
-  [ (0, []),
-    (1, [.isConst 3 3, .inRange 3 ⟨3, 3⟩]),
-    (2, [.isConst 4 5, .inRange 4 ⟨5, 5⟩]),
-    (3, [.inRange 5 ⟨3, 5⟩]),
-    (4, [.isAlias 9 0]),
-    (5, []),
-    (6, [.isAlias 9 0]) ]
+/-- The certificate: facts at the entries of blocks 1, 2, 3, 4 and 6. -/
+def witnessLoopDagCert : ForwardMaskCert :=
+  { table := .node (some (.isConst 3 3)) (.node none (.node none .leaf (.node (some (.inRange 5
+    { lo := 3, hi := 5 })) .leaf .leaf)) (.node (some (.isConst 4 5)) .leaf .leaf)) (.node (some (.inRange 3
+    { lo := 3, hi := 3 })) (.node none .leaf (.node (some (.isAlias 9 0)) .leaf .leaf)) (.node (some (.inRange 4
+    { lo := 5, hi := 5 })) .leaf .leaf)), mentions := .node (some (.few [5])) (.node none (.node none .leaf
+    (.node (some (.few [2, 3])) .leaf .leaf)) .leaf) (.node none (.node none (.node none .leaf (.node (some
+    (.few [5])) .leaf .leaf)) (.node (some (.few [4])) .leaf .leaf)) (.node (some (.few [0, 1])) .leaf .leaf)),
+    blocks := .node (some
+    { ids := [], mask := 0, edges := [[(0, .chain []), (1, .chain [])], [(2, .chain []), (3, .chain [])]], args := [] }) (.node none
+    (.node none .leaf (.node (some { ids := [5], mask := 32, edges := [[], []], args := [] }) .leaf .leaf))
+    (.node (some { ids := [2, 3], mask := 12, edges := [[(4, .chain [])]], args := [[]] }) .leaf (.node (some
+    { ids := [5], mask := 32, edges := [[(5, .chain [])]], args := [[5], []] }) .leaf .leaf))) (.node (some
+    { ids := [0, 1], mask := 3, edges := [[(4, .chain [])]], args := [[]] }) (.node none .leaf (.node (some
+    { ids := [], mask := 0, edges := [], args := [] }) .leaf .leaf)) (.node (some
+    { ids := [4], mask := 16, edges := [[(5, .chain [])]], args := [] }) .leaf .leaf)) }
 
-/-- Kernel-verified `checkForwardOptStep` acceptance of `witnessLoopDagBefore → witnessLoopDagAfter`
+/-- Kernel-verified `checkForwardMaskStep` acceptance of `witnessLoopDagBefore → witnessLoopDagAfter`
     (preserves DAG range `v5 ∈ [3, 5]` while loop header `4` carries only the true invariant `v9 = v0`). -/
 theorem witnessLoopDag_checkForwardOpt :
-    checkForwardOptStep witnessLoopDagBefore witnessLoopDagAfter witnessLoopDagFacts [0, 1, 2, 3, 4, 5, 6] = true := by
+    checkForwardMaskStep witnessLoopDagBefore witnessLoopDagAfter witnessLoopDagCert = true := by
   decide
 
 /-- Concrete end-to-end single-function semantic equivalence on `witnessLoopDagBefore → witnessLoopDagAfter`. -/
 theorem witnessLoopDag_opt_equiv :
     FuncSameProgEquiv CompileProofs.solanaSyscallSem witnessLoopDagBefore witnessLoopDagAfter :=
-  checkForwardOptStep_sound CompileProofs.solanaSyscallSem solanaSyscallSem_memsetSpec
-    witnessLoopDagBefore witnessLoopDagAfter witnessLoopDagFacts [0, 1, 2, 3, 4, 5, 6]
+  checkForwardMaskStep_sound CompileProofs.solanaSyscallSem solanaSyscallSem_memsetSpec
+    witnessLoopDagBefore witnessLoopDagAfter witnessLoopDagCert
     witnessLoopDag_checkForwardOpt
 
 -- Compile-time guard verifying `computeForwardFactCert` itself (the untrusted certificate producer!)

@@ -11,7 +11,7 @@ Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF cer
    spoof `err_iff`, and runtime out-of-bounds `oob_rejects` (short ix rejects at unchanged state `s0`).
 2. Real off-curve PDA with `.u64Const` seed and `.const` bump (`[tag, mkt, u64Const, const_bump]`).
 3. Real off-curve PDA with TWO 8B `u64` seeds (`u64Ix` + `u64Field`) and dynamic `.field` bump
-   (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`), matching Insurance pool derivation.
+   (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`).
 4. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
 -/
 set_option autoImplicit false
@@ -104,7 +104,7 @@ def epochPdaCheck : VerifiedPdaCheckExt (Fin 3) where
   expected := .account 1
   err      := Err.invalidSeeds
 
-/-- Declarative `VerifiedPdaCheckExt` for Insurance pool:
+/-- A `VerifiedPdaCheckExt` with two `u64` seeds and a bump read from account data:
     `[tag, key 0, u64Ix 9 (cooldown), u64Field 0 0 (delay), field 0 8 (bump)]`. -/
 @[inline] def insPdaCheck : VerifiedPdaCheckExt (Fin 3) where
   spec :=
@@ -317,7 +317,7 @@ theorem serializeTx_epochPda_accepts :
   obtain ⟨_, hFrame, hMeta, _⟩ := epochPdaCheck.ok_frame hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs hOk
   exact ⟨s', hOk, hFrame, hMeta⟩
 
-/-- End-to-end `serializeTx` ACCEPT witness for Insurance-pool multi-`u64` + dynamic `.field` bump. -/
+/-- End-to-end `serializeTx` ACCEPT witness for two `u64` seeds and a `.field` bump. -/
 theorem serializeTx_insPda_accepts :
     let b := mkDemoBundle insPdaKey keys_ne_ins 16 1000 (by decide)
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }

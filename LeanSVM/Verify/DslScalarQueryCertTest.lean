@@ -8,17 +8,17 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslScalarQueryCertTest
 
-Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`): compiles all 5 Percolator `Scalar` / `Query`
-shapes as they are,
+Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`): compiles five shapes of `Scalar` /
+`Query` code as they are,
 with no hand-written `SolanaM` twin, no `Scalar.specialize` and no `Query.specialize`, via
 `dsl_entry`:
-1. Shape 1 (Core Withdraw-like): nested `Scalar` do-block with mid-chain `Scalar.require`,
+1. Shape 1: nested `Scalar` do-block with mid-chain `Scalar.require`,
    checked arithmetic, and conditional branch returning a 2-tuple.
-2. Shape 2 (Vault-like): multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
+2. Shape 2: multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
    `Scalar.require`, and nested branch returning a 3-tuple.
-3. Shape 3 (Insurance-like): doubly-nested `Scalar` branches with mid-chain `Scalar.require`
+3. Shape 3: doubly-nested `Scalar` branches with mid-chain `Scalar.require`
    in both arms followed by shared post-join arithmetic returning a 3-tuple.
-4. Shape 4 (Insurance Op 4-like): `Query.branch` over `Query.word` reads with per-arm
+4. Shape 4: `Query.branch` over `Query.word` reads with per-arm
    `Query.check` returning a tuple (no `Query.specialize`).
 5. Shape 5 (Record-valued plan + `Scalar.when` + `Scalar.ite` + nested `Query.branch`):
    custom structure output (`PlanOut`) returned from `Scalar.ite`/`Scalar.when` over a doubly
@@ -37,7 +37,7 @@ private def spec0 : AccountSpec (Fin 2) :=
 private def spec1 : AccountSpec (Fin 2) :=
   { writable := true, owner := .program, minSize := 64 }
 
-/-- Shape 1 (Core Withdraw-like): nested `Scalar` do-block with mid-chain `Scalar.require`,
+/-- Shape 1: nested `Scalar` do-block with mid-chain `Scalar.require`,
     `Scalar.sub`, and conditional branch returning a 2-tuple. -/
 def withdrawScalarCompute (cash locked reqAmt minReserve : UInt64) :
     Scalar (UInt64 × UInt64) := do
@@ -78,7 +78,7 @@ theorem shape1Entry_eq (input : Ptr) :
   unfold shape1Entry
   exact verifiedBody_eq ..
 
-/-- Shape 2 (Vault-like): multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
+/-- Shape 2: multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
     `Scalar.require`, and nested conditional returning a 3-tuple. -/
 def vaultScalarCompute (nav totalShares amt feeBps : UInt64) :
     Scalar (UInt64 × UInt64 × UInt64) := do
@@ -124,7 +124,7 @@ theorem shape2Entry_eq (input : Ptr) :
   unfold shape2Entry
   exact verifiedBody_eq ..
 
-/-- Shape 3 (Insurance-like): doubly-nested `Scalar.bind` with multiple conditional
+/-- Shape 3: doubly-nested `Scalar.bind` with multiple conditional
     `Scalar.require` guards inside both arms followed by shared post-join arithmetic. -/
 def insuranceScalarCompute (pool debt claim cap : UInt64) :
     Scalar (UInt64 × UInt64 × UInt64) := do
@@ -171,7 +171,7 @@ theorem shape3Entry_eq (input : Ptr) :
   unfold shape3Entry
   exact verifiedBody_eq ..
 
-/-- Shape 4 (Insurance Op 4-like): `Query.branch` over `Query.word` reads (no `Query.specialize`),
+/-- Shape 4: `Query.branch` over `Query.word` reads (no `Query.specialize`),
     reading different offsets/accounts in each branch and checking a guard in each arm. -/
 def shape4Handler (_ : UInt64) : Handler 1 (Fin 2) 8
     (UInt64 × UInt64) UInt64 :=

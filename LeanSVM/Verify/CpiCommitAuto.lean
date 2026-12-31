@@ -88,7 +88,7 @@ theorem infoSlotShape_of_expected {s : SvmState} {p : Ptr} {a : AccountView}
       MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
     InfoSlotShape (expectedCpiInfo s p a) a := by
   have dp : a.dataPtr.toNat = a.toNat + 88 := dataPtr_toNat_of_lt ma.2
-  exact ⟨rfl, rfl, rfl, rfl, hp, ma.1, by
+  exact ⟨rfl, rfl, rfl, rfl, hp, (stackHi_le_of_accLo ma.1), by
     change a.toNat + 88 + ((s.readU64 (a + ABI.accDataLenOffset)).toNat +
       MAX_PERMITTED_DATA_INCREASE.toNat) < 2 ^ 64
     omega⟩
@@ -890,9 +890,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       cpiMetaAllowsWrite origMem inv (resolved[i]'hi) = true →
       let slot := accPtr ACC_MEM_LO (cpiCalleeAccSpecs origMem inv) i
       cs'.readU64 (slot + ABI.accLamportsOffset) = memReadU64 origMem (resolved[i]'hi).lamportsPtr ∧
-      cs'.readU64 (slot + ABI.accDataLenOffset) = (resolved[i]'hi).dataLen)
-    (hRec : ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+      cs'.readU64 (slot + ABI.accDataLenOffset) = (resolved[i]'hi).dataLen) :
     let prop := commitCpiCalleeWritable origMem inv cs'
     cpiDataLensValid origMem prop inv inv.infos = true ∧
     cpiLamportsBalanced origMem prop inv = true ∧
@@ -920,14 +918,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       rw [hInvInfos] at hMem
       obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hMem
       exact (hOrigLen i hi).1
-    have recorded : (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-        | none => true
-        | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
-          true := by
-      cases found : cpiSlotAt inv.callerSlots info.lamportsPtr with
-      | none => rfl
-      | some cs => exact decide_eq_true (hRec info hMem cs found)
-    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by simp [← len], recorded⟩, ?_⟩
+    refine Bool.and_eq_true_iff.mpr ⟨by simp [← len], ?_⟩
     cases hW : cpiMetaAllowsWrite origMem inv info
     · simp
     · obtain ⟨-, r2, r3, r5, r6⟩ := hInfoPt info hMem hW

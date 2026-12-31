@@ -47,7 +47,13 @@ private def branches (left right : Int32) : Program :=
 #guard checkAllocBound (branches 4088 4088) 62
 #guard !checkAllocBound (branches 8 4096) 62
 #guard explainAllocBound (branches 8 4096) 62 ==
-  some "`entry` may take 4089 bytes of stack buffers or more; 4088 are free"
+  some ("`entry` may take 4096 bytes of stack buffers, 4088 are free: buffers start above the frames of 62 " ++
+    "nested calls, so that a pointer into one reaches no frame")
+
+-- A shallower program leaves the frames of 32 calls free as well.
+#guard room 1 == 126968
+#guard explainAllocBound (twice 65000) 1 == some ("`entry` may take 130000 bytes of stack buffers, 126968 are " ++
+  "free: buffers start above the frames of 32 nested calls, so that a pointer into one reaches no frame")
 #guard !checkAllocBound (branches 8 (-8)) 62
 
 /-! The gate takes the depth from the program, and leaves a program without `alloc` to the other checks. -/

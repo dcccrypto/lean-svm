@@ -1,11 +1,11 @@
 /-
-  LeanSVM.Verify.TypedProgram
+  LeanSVM.Verify.TypedCodec
   End-to-End Typed DeFi Program Bridges (`TypedStructCodec`, `TypedStructArray`,
   `readIx*` + `svm_dispatch`, and Typed SPL-CPI + `svm_struct`/`svm_accounts` Lifters):
     1. `TypedStructCodec` + `svm_codec`: uniform pure-record codec packaging any
        `svm_struct`-generated `size`, `read`, `readBytes`, and frame/readback proofs.
     2. `TypedStructArray`: header `svm_struct` + trailing `N`-slot `svm_struct` array
-       inside ONE account, with automatic header-vs-slot and slot-vs-slot disjointness,
+       inside one account, with automatic header-vs-slot and slot-vs-slot disjointness,
        1-line `header_read_after_slot_write`, `slot_read_after_header_write`,
        `slot_read_after_other_slot_write`, `slotView_after_slot_write`, `TypedArraySlot`
        bridge, and `ByteArray` pre/post `commitTx` readback.
@@ -16,9 +16,6 @@
        `splTransferCheckedSigned_bundle_preserves_structArray`,
        `splTransfer_bundle_preserves_slot`, `splTransfer_bundle_preserves_struct_read`,
        `splTransfer_bundle_preserves_structArray`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import Lean
 import LeanSVM.Verify.TypedAccounts

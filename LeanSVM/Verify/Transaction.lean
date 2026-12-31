@@ -110,13 +110,14 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     * SPL Token `FreezeAccount`: the token rule keeps an initialized account unfrozen.
     * The rent check at the end of a transaction is not applied, so some transactions that Solana rejects are
       steps here.
-    * A call whose account info states an old length for a writable account of the calling program:
-      the runtime accepts it, the model refuses it, so no transaction with such a call is covered.
+    * A call that the runtime accepts and the model refuses, so that no transaction with it is covered: an account
+      info resizes an account that the caller hands to another owner in the same call; an account info that is not
+      among the metas states a length more than 10240 bytes over the recorded one; the called program adds lamports
+      to a program account passed writable. The DSL makes none of these calls (`lean-svm#267`).
 
     Also not covered (`lean-svm#197`):
     * Programs that make the same call twice with identical memory: here they get the same answer twice.
     * SPL Token transfers authorized by the members of a multisig.
-    * Calls that pass a writable executable account fail here.
     * Programs that use secp256k1 recovery: it always fails here.
     * Programs that read the rent-epoch bytes of a serialized account: they are 0 here. -/
 inductive EntryStep (d : Deployment) : Chain → TxEntry → Chain → Prop where

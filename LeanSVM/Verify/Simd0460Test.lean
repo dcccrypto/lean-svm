@@ -8,23 +8,23 @@ import LeanSVM.Verify.Hygiene
 Distinguishing witnesses and `VerifiedHandlerN` bridge tests for
 Agave SIMD-0460 strict `data_len` read bounds (`percolator-lean#235`):
 
-1. **Concrete distinguishing handlers:**
+1. Concrete distinguishing handlers:
    - `unguardedReadHandler`: reads `u64` at byte offset `8` without checking `dataLen >= 16`.
    - `guardedReadHandler`: checks `dataLen >= 16` (`Err.accountDataTooSmall`) before reading offset `8`.
-2. **Distinguishing theorems on a concrete 8-byte serialized account (`serializeTx`):**
-   - `unguardedReadHandler_faults_on_8byte`: faults with `.err .accessViolation` AND `¬ StrictDataReadSafe`.
+2. Distinguishing theorems on a concrete 8-byte serialized account (`serializeTx`):
+   - `unguardedReadHandler_faults_on_8byte`: faults with `.err .accessViolation` and `¬ StrictDataReadSafe`.
    - `unguardedReadQuery_not_bounded_on_8byte`: `¬ unguardedReadQuery.toQuery.bounded x`.
    - `guardedReadHandler_rejects_cleanly_on_8byte`: cleanly returns `.err (.programError Err.accountDataTooSmall)`
      and satisfies `StrictDataReadSafe`.
    - `guardedReadHandler_succeeds_on_16byte`: returns `.ok 42` on a 16-byte account and satisfies `StrictDataReadSafe`.
-   - `guardedReadHandler_safe_all_sizes`: universally `StrictDataReadSafe` for ANY chain and account size.
-3. **Grow-on-store contrast (`MAX_PERMITTED_DATA_INCREASE = 10240`):**
+   - `guardedReadHandler_safe_all_sizes`: universally `StrictDataReadSafe` for any chain and account size.
+3. Grow-on-store contrast (`MAX_PERMITTED_DATA_INCREASE = 10240`):
    - Writable program-owned 8-byte account grows on store at offset `8` and reads back `0xCAFEBABE`.
    - Read-only and foreign-owned 8-byte accounts fault with `.err .accessViolation` on store at offset `8`.
-4. **`VerifiedHandlerN` SIMD-0460 bridge witnesses:**
+4. `VerifiedHandlerN` SIMD-0460 bridge witnesses:
    - `sampleHandler : VerifiedHandlerN 1` (enforcing `minSize := 16`) automatically satisfies
      `StrictDataReadSafe` (via `StrictQuery.runGuarded_strictDataReadSafe` +
-     `StrictDecodes.ofTxSlotBundle`) AND `GrowthReserveIndependent` (verified on concrete growth-reserve
+     `StrictDecodes.ofTxSlotBundle`) and `GrowthReserveIndependent` (verified on concrete growth-reserve
      poisoning `poisonSlotGrowthReserve`, contrasted with an unguarded `SolanaM` reader whose output
      changes from `0` to `0xAAAAAAAAAAAAAAAA` when bytes `[8, 16)` are poisoned with `0xAA`).
 -/
@@ -156,10 +156,10 @@ def fullCursor : Query.Cursor (Fin 1) := Query.slotCursor fullBundle id1
 
 /-! ### 3. Main Distinguishing Theorems (`percolator-lean#235`) -/
 
-/-- **Distinguishing Theorem 1a (Unguarded Faults on 8-Byte Account)**:
+/-- Distinguishing Theorem 1a (Unguarded Faults on 8-Byte Account):
     Under Agave SIMD-0460 direct mapping, reading a `u64` at byte offset `8` on an 8-byte
-    serialized account faults with `StrictError.accessViolation` (NOT `.ok 0`) and violates
-    `StrictDataReadSafe`! -/
+    serialized account faults with `StrictError.accessViolation` (not `.ok 0`) and violates
+    `StrictDataReadSafe`. -/
 theorem unguardedReadHandler_faults_on_8byte :
     let st := StrictState.ofSerializeTx shortChain writableMetas [] ByteArray.empty testProgId 0
     runStrictDataReads (unguardedReadHandler shortCursor)
@@ -204,7 +204,7 @@ theorem unguardedReadHandler_faults_on_8byte :
     exact loadU64_accessViolation_of_past_end hMem hNoWrap hInRes hPast
   exact ⟨hFault, not_strictDataReadSafe_of_accessViolation hFault⟩
 
-/-- **Distinguishing Theorem 1b (Declarative `Query.bounded` Rejects Unguarded Read)**:
+/-- Distinguishing Theorem 1b (Declarative `Query.bounded` Rejects Unguarded Read):
     On the 8-byte account, `unguardedReadQuery` fails `Query.bounded`. -/
 theorem unguardedReadQuery_not_bounded_on_8byte :
     ¬ unguardedReadQuery.toQuery.bounded
@@ -215,8 +215,8 @@ theorem unguardedReadQuery_not_bounded_on_8byte :
     singleChain_acctOrEmpty, mkAcct, shortData8_size]
   decide
 
-/-- **Universal `guardedReadQuery.bounded`**: `guardedReadQuery` is unconditionally bounded on
-    EVERY `Query.Inputs`, regardless of account size. -/
+/-- Universal `guardedReadQuery.bounded`: `guardedReadQuery` is unconditionally bounded on
+    every `Query.Inputs`, regardless of account size. -/
 theorem guardedReadQuery_bounded (x : Query.Inputs (Fin 1)) :
     guardedReadQuery.toQuery.bounded x := by
   refine ⟨trivial, fun sz hSz => ⟨trivial, fun _ hChk => ?_⟩⟩
@@ -239,9 +239,9 @@ theorem guardedReadQuery_bounded (x : Query.Inputs (Fin 1)) :
     have h8 : (8 : UInt64).toNat = 8 := rfl
     omega
 
-/-- **Distinguishing Theorem 2a (Guarded Cleanly Rejects on 8-Byte Account, Never Faults)**:
+/-- Distinguishing Theorem 2a (Guarded Cleanly Rejects on 8-Byte Account, Never Faults):
     On the exact same 8-byte serialized account, `guardedReadHandler` returns
-    `.err (.programError Err.accountDataTooSmall)` and satisfies `StrictDataReadSafe`! -/
+    `.err (.programError Err.accountDataTooSmall)` and satisfies `StrictDataReadSafe`. -/
 theorem guardedReadHandler_rejects_cleanly_on_8byte :
     let st := StrictState.ofSerializeTx shortChain writableMetas [] ByteArray.empty testProgId 0
     runStrictDataReads (guardedReadHandler shortCursor)
@@ -266,9 +266,9 @@ theorem guardedReadHandler_rejects_cleanly_on_8byte :
   rw [hEv] at hRun
   exact ⟨hRun, strictDataReadSafe_of_programError hRun⟩
 
-/-- **Distinguishing Theorem 2b (Guarded Succeeds on 16-Byte Account)**:
+/-- Distinguishing Theorem 2b (Guarded Succeeds on 16-Byte Account):
     On a 16-byte account storing `42` at offset `8`, `guardedReadHandler` returns `.ok 42`
-    and satisfies `StrictDataReadSafe`! -/
+    and satisfies `StrictDataReadSafe`. -/
 theorem guardedReadHandler_succeeds_on_16byte :
     let st := StrictState.ofSerializeTx fullChain writableMetas [] ByteArray.empty testProgId 0
     runStrictDataReads (guardedReadHandler fullCursor)
@@ -292,8 +292,8 @@ theorem guardedReadHandler_succeeds_on_16byte :
   rw [hEv] at hRun
   exact ⟨hRun, strictDataReadSafe_of_ok hRun⟩
 
-/-- **Universal Theorem (Guarded Handler Never Faults on ANY Account Size)**:
-    For EVERY chain `c`, metadata `ms`, signers `sg`, instruction `ix`, program `pid`, and
+/-- Universal Theorem (Guarded Handler Never Faults on any Account Size):
+    For every chain `c`, metadata `ms`, signers `sg`, instruction `ix`, program `pid`, and
     non-duplicate slot `idx`, `guardedReadHandler` satisfies `StrictDataReadSafe`. -/
 theorem guardedReadHandler_safe_all_sizes {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -308,7 +308,7 @@ theorem guardedReadHandler_safe_all_sizes {c : Chain} {ms : List TxAccMeta}
 /-! ### 4. Grow-on-Store Preservation (`MAX_PERMITTED_DATA_INCREASE = 10240`) -/
 
 /-- Writable program-owned 8-byte account: storing `0xCAFEBABE` at offset `8` inside the 10 KiB
-    growth reserve succeeds, grows `mapped`, and makes offset `8` immediately readable! -/
+    growth reserve succeeds, grows `mapped`, and makes offset `8` immediately readable. -/
 theorem grow_on_store_writable_owned_ok :
     let reg := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true 0
     ∃ reg' : AccountRegion,
@@ -364,14 +364,14 @@ theorem grow_on_store_foreign_faults :
     decide
   · decide
 
-/-- **Shared Transaction-Wide Resize Budget (2-Account Witness)**:
+/-- Shared Transaction-Wide Resize Budget (2-Account Witness):
     Starting with exactly `10240` bytes remaining in the 20 MiB transaction resize budget
     (`d0 := MAX_TX_DATA_ALLOC - 10240`), two disjoint 8-byte writable owned accounts A and B
     share `StrictState.txDelta`:
     1. Storing `0xCAFEBABE` at offset `8` of account A grows A by `10240` bytes and exhausts the
        shared tx budget (`st'.txDelta = MAX_TX_DATA_ALLOC`),
     2. Immediately storing `0xDEADBEEF` at offset `8` of account B on `st'` faults with
-       `StrictError.accessViolation` (even though B alone would have succeeded before A grew)! -/
+       `StrictError.accessViolation` (even though B alone would have succeeded before A grew). -/
 theorem shared_txDelta_exhaustion_faults_second_account :
     let d0 : Int := Int.ofNat MAX_TX_DATA_ALLOC.toNat - 10240
     let regA := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true d0
@@ -488,8 +488,8 @@ private theorem sampleRead_bounded :
   exact h0.fits (by decide) (by decide)
 
 /-- Every `VerifiedHandlerN` whose `AccountSpec` enforces `minSize := 16` automatically satisfies
-    `StrictDataReadSafe` under `StrictM` for ALL serialized transactions (including short accounts)
-    AND `GrowthReserveIndependent`! -/
+    `StrictDataReadSafe` under `StrictM` for all serialized transactions (including short accounts)
+    and `GrowthReserveIndependent`. -/
 theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : Fin 1 → Fin ms.length)
@@ -506,9 +506,9 @@ theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
       _ _ _ (Nat.zero_le _)⟩
 
 /-- Concrete growth-reserve poisoning contrast on the 8-byte account:
-    - `sampleHandler.toUpdateN.read.run` returns the EXACT error `.err Err.accountDataTooSmall`
-      on BOTH `shortBundle.sPre` and the `0xAA`-poisoned state (`poisonSlotGrowthReserve`),
-    - whereas raw `unguardedRawReader` changes its return value from `0` to `0xAAAAAAAAAAAAAAAA`! -/
+    - `sampleHandler.toUpdateN.read.run` returns the exact error `.err Err.accountDataTooSmall`
+      on both `shortBundle.sPre` and the `0xAA`-poisoned state (`poisonSlotGrowthReserve`),
+    - whereas raw `unguardedRawReader` changes its return value from `0` to `0xAAAAAAAAAAAAAAAA`. -/
 theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     let sClean := shortBundle.sPre
     let sPoison := poisonSlotGrowthReserve sClean (shortBundle.dataPtr 0) 8 (fun _ => 0xAA)

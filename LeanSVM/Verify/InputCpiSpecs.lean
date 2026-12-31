@@ -705,7 +705,8 @@ theorem sysInvokeSignedC_ok0_elim
         cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
           s.cpiBaselineSlots = true) := by
   unfold sysInvokeSignedC at h
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfosBelowInput infosPtr infosLen || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
@@ -769,7 +770,7 @@ theorem sysInvokeSignedC_ok0_elim
                   cases h
                 · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h
                   injection h with _ hs'
-                  refine ⟨hBad.1.1, UInt64.not_lt.mp hBad.2, hPrivT, proposedMem, hCall,
+                  refine ⟨hBad.1.1.1.1, UInt64.not_lt.mp hBad.1.1.2, hPrivT, proposedMem, hCall,
                     by rw [← hs'], by rw [← hs'], by rw [← hs'], by rw [← hs'], fun a => ?_, hComOk,
                     hBaseOk⟩
                   rw [← hs']
@@ -822,7 +823,8 @@ theorem sysInvokeSignedC_swap_handler
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiHandler := h2 } =
       .ok rc { s' with cpiHandler := h2 } := by
   unfold sysInvokeSignedC at h ⊢
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfosBelowInput infosPtr infosLen || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp only [hBad, ↓reduceIte] at h ⊢
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
@@ -893,7 +895,8 @@ theorem sysInvokeSignedC_swap_returnDataHandler
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiReturnDataHandler := hRet2 } =
       .ok rc { s' with cpiReturnDataHandler := hRet2 } := by
   unfold sysInvokeSignedC at h ⊢
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfosBelowInput infosPtr infosLen || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp only [hBad, ↓reduceIte] at h ⊢
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
@@ -1103,7 +1106,8 @@ theorem writeMeta_ok_spec (metaPtr : Ptr) (acc : AccountView) (w sg : UInt8) (s 
     s'.callerProgramId = s.callerProgramId ∧ s'.txDataAllocated = s.txDataAllocated ∧
     s'.readU64 metaPtr = AccountView.keyPtr acc ∧ s'.mem (metaPtr + 8) = w ∧ s'.mem (metaPtr + 9) = sg ∧
     (∀ x : UInt64, ¬ inSpanNat metaPtr 10 x → s'.mem x = s.mem x) := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  replace h := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   simp only [Bind.bind, SolanaM.bind] at h; cases h
   have h8 : (8 : UInt64).toNat = 8 := rfl; have h9 : (9 : UInt64).toNat = 9 := rfl
   have hp8 : (metaPtr + 8).toNat = metaPtr.toNat + 8 := by rw [u64_add_toNat_noWrap (by omega), h8]

@@ -194,6 +194,8 @@ theorem presents : Presents mem inv program data accounts chain := by
     have one := List.all_eq_true.mp all info listed
     rw [found] at one
     exact of_decide_eq_true one
+  case written => exact fun _ _ _ _ _ _ => cpiNoProgramRecord_nil _ _
+  case records => exact fun _ _ _ among => nomatch among
 
 /-- What a successful call of `program` returns is the accounts of its run, written back. -/
 theorem commits {m m' : UInt64 → UInt8} {i : CpiInvocation} (here : memReadPubkey m i.progKeyPtr = program)

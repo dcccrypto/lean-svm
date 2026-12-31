@@ -151,13 +151,12 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | Symbol | Purpose |
 |---|---|
 | `cpi_preserves_other_slots`, `TxSlotBundle.hdr_unchanged_of_inDirtyDataSlots`, `TxSlotBundle.slot_unchanged_of_memStackOr`, `TxSlotBundle.arraySnapshot_of_unchanged` | Callee-writable slots confined to `dirty` ⟹ every other slot (header + data) byte-identical. |
-| `splTransferCheckedSigned_{preserves_struct,preserves_array,bundle_frame,bundle_preserves_struct}`, `splTransfer_{preserves_struct,preserves_array}`, `systemTransfer_{ok,preserves_struct,preserves_array}` | SPL `TransferChecked` (± PDA seeds) and `SystemProgram::Transfer` frames over structs/arrays/bundles. |
+| `systemTransfer_ok_of_model` | `SystemProgram::Transfer` state spec: balances, caller privileges, frame. |
 | `checkSystemProgWithErr`, `checkTokenProgWithErr` (+ `TxSlotBundle.lift_checkTokenProgWithErr` / `lift_checkTokenProg_ext` lifters) | Pin canonical System / SPL Token program IDs with custom error. |
 | `getClockSlotWithErr`, `getClockSlotWithErr_ok_iff`, `getClockSlotWithErr_preserves_bundle` | Typed `Clock.slot`. |
-| `TxSlotBundle.{systemAllocateSigned,systemAssignSigned,tokenInitializeAccount3}_bundle_frame` (+ `_preserves_struct/_array`) | Vault-creation CPI frames (namespace `TxSlotBundle.`). |
 | `callExternalSigned`, `callExternalSigned1/2/3`, `TxSlotBundle.callExternalSigned_bundle_preserves_other_slots` | Arbitrary external callee (matcher) with writable mask; discharges `hWrtConfined`. |
 
-## 12. `TypedIx` / `TypedTrail` / `TypedMath` / `TypedProgram`
+## 12. `TypedIx` / `TypedTrail` / `TypedMath`
 
 | Symbol | Purpose |
 |---|---|
@@ -167,7 +166,6 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | `mulDivFloor64`, `mulDivCeil64`, `bpsFloor64`, `bpsCeil64`, `clampMove64`, `kAddClamped64`, `kSubClamped64`, `kUpdate64`, `biasedDelta64` | Pro-rata/bps (`bpsFloor ≤ bpsCeil ≤ bpsFloor + 1`), biased index (`K_ZERO = 2^62`), clamped moves (`\|newP-oldP\| ≤ oldP*maxBps/10000`); waterfall conservation lemmas. |
 | `TypedStructCodec`, `svm_codec S`, `TypedStructArray` (header + N slots in one account) | Uniform pure-record codec; header/slot/cross-slot disjointness + readback. |
 | `readIxTag`, `readIxU8`, `readIxU64`, `dispatch2..dispatch6`, `svm_dispatch op with \| t => h …` | Opcode dispatch (unknown tag → `Err.invalidInstructionData`). |
-| `splTransferCheckedSigned_bundle_preserves_{struct_read,structArray}`, `splTransfer_bundle_preserves_{slot,struct_read,structArray}`, `splTransfer_bundle_commitTx`, `lift_checkTokenProg` (root-level) | SPL-CPI ⟷ `svm_struct` bridges. |
 
 ## 13. `TxCommitFrame` & `SvmPeel`
 
@@ -176,7 +174,7 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | `TxSlotBundle`, `TxCommitFrame.{dirtyKeys,dirtyData,CoversAbsentWritable,WritableSlot,SlotDisjoint,slotDisjoint}` | Serialized-slot bundle + dirty-set vocabulary. |
 | `TxCommitFrame.{Frame,DataFrame,SlotReadback,readback_of_header,of_memStackOr,accts_unchanged_of_memStackOr}` | Account-DB frame (`Frame.acct_unchanged/slot_unchanged/metadata_unchanged`) and exact committed-slot readback. |
 | `handler_lift_cpiFree`, `handler_lift_cpiFree_withCpi` | CPI-free handler memory spec ⟹ `DataFrame`. |
-| `TransferSlots`, `TransferFrame`, `splTransfer_of_memStackOr`, `splTransferSigned_of_memStackOr`, `handler_lift_splTransfer` | Handler with one SPL `TransferChecked` ⟹ exact source/destination amounts + `authority ∈ signers`. |
+| `TransferSlots`, `TransferFrame` | The accounts of one SPL `TransferChecked` and what its commit means. |
 | `AgaveConstructiveStep.{ofBounds,ofChainDataBounded}` | Build bundles from chain bounds. |
 | `SvmPeel.PureOp` (+ `instBind/instIte/instDite/inst<Prim>`) | Instance-resolved purity of `do`-prefixes. `svm_struct` provides an instance for each generated `get_f`. |
 | `SvmPeel.bind_pureM_ok`, `bind_require_ok`, `bind_{load,rawLoad,store,rawStore}U{8,16,32,64}_ok`, `bind_{dataLen,isSigner,isWritable,pubkeyEq}_ok`, `bind_checked{Add,Sub}64_ok`, `bind_ite_{require,pureM,unit}_ok`, `ite_jp_{require,pureM,unit}_ok` | One-step peel lemmas; `ite_jp_*` = do-notation join-point `if`. |
@@ -233,7 +231,6 @@ Standalone import (not in `import LeanSVM.Verify`); imports `TxCommitFrame` + `H
 | `CommitCoverage b dirty`, `CommitCoverage.covers`, `CommitCoverage.{fullBundle,materialized,materialized_facts,full_nonDup}` | Dirty keys cover absent-writable slots `commitTx` materializes ⟹ `CoversAbsentWritable`. |
 | `CleanAccounts b dirty sPost` | `commitTx` leaves `accts key` unchanged for `key ∉ dirtyKeys b dirty`. |
 | `lift_data_commit` | `MemStackOr sPre sPost (dirtyData b dirty)` + `hw` + `CommitCoverage` ⟹ `CleanAccounts ∧ ∀ i ∈ dirty, SlotReadback b sPost i`. |
-| `lift_spl_commit` | Handler with one `CPI.tokenTransferChecked` ⟹ `TransferFrame ∧ b.key slots.authority ∈ signers`; `CommitCoverage b (source :: destination :: dirty)`, source/dest `∉ dirty`. |
 | `slotSize`, `WithinSlot`, `slots_disjoint`, `slot_base_span`, `slot_subspan`, `slot_data_subspan`, `slot_data_span`, `slot_spanValid`, `account_stack_disjoint`, `fields_disjoint`, `base_field_disjoint`, `header_end_lt`, `not_dirtyData_of_clean_slot` | Serialized-slot span geometry. |
 | `keyPtr_noWrap`, `ownerPtr_noWrap`, `dataPtr_noWrap`, `lamportsOffset_noWrap`, `dataLenOffset_noWrap` | Header pointer arithmetic does not wrap (`a.toNat + 88 < 2^64`). |
 | `MemStackOr.{trans_union,weaken_or,readU8_disjoint,readU64_disjoint,readPubkey_disjoint,readStruct_disjoint}` | Framing reads through `MemStackOr` (re-exported to `LeanSVM.Verify.MemStackOr`). |
@@ -644,7 +641,7 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 - `LocalTxSetup`, `SlotFacts`, `svm_chain_fwd`, `svm_slots_writable`, `svm_dirty_frame`, `svm_raw_close`.
 
 ## §35 `CpiInvokeAuto` (`import LeanSVM.Verify.CpiInvokeAuto`)
-- Key-resolved CPI account metas, `ixData` reads, PDA signer-seed extraction, `invokeSigned_spec` (831 hb), `createAccount_pda_spec` (244 hb), `allocateWithSeeds_pda_spec`.
+- Key-resolved CPI account metas, `ixData` reads, PDA signer-seed extraction, `invokeSigned_spec` (831 hb).
 
 ## §36 `HandlerStepAuto` (`import LeanSVM.Verify.HandlerStepAuto`)
 - `svm_peel_body`, `svm_step_one`, `@[svm_step_spec]`: single-pass straight-line symbolic stepper for guards, loads/writes, checked math (`checkedDiv64`), syscalls, `StackRoom`, and `MemStackOr` (226 hb 15-step).

@@ -140,7 +140,7 @@ theorem mem_regionsOfTx_of_nonDup {c : Chain} {ms : List TxAccMeta}
   · rw [hPair]
     simp only [hND, Bool.false_eq_true, ↓reduceIte]
 
-/-- Exact characterization of `StrictState.regionsOfTx`: an entry belongs to `regionsOfTx`
+/-- Characterization of `StrictState.regionsOfTx`: an entry belongs to `regionsOfTx`
     if and only if it is the `(dataPtr, AccountRegion.initial ...)` of a non-duplicate slot `k`. -/
 theorem mem_regionsOfTx_iff {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {pid : Pubkey}
@@ -573,7 +573,7 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
 
-/-- **Universal `VerifiedHandlerN` SIMD-0460 Bridge**:
+/-- Universal `VerifiedHandlerN` SIMD-0460 Bridge:
     Every `VerifiedHandlerN` whose `AccountSpec`s are `WellFormed` and whose `read` query is bounded
     from `AccountSpec.Sat` automatically satisfies `Bounded`, `AccountRegion.load = true` for all
     fields within `minSize`, and `GrowthReserveIndependent`. -/
@@ -592,10 +592,10 @@ theorem VerifiedHandlerN.simd0460_read_safe {k : Nat} {ι α β : Type} {len : U
   exact ⟨hBound, fun _ _ _ _ _ delta hSat hw hFit => Query.Fits.load (hSat.fits hw hFit) delta,
     fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdateN.read (hBound _ hLen)⟩
 
-/-- **Generic `VerifiedHandlerN` `StrictDataReadSafe` Bridge**:
-    For ANY `VerifiedHandlerN` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
+/-- Generic `VerifiedHandlerN` `StrictDataReadSafe` Bridge:
+    For any `VerifiedHandlerN` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
     with `WellFormed` specs and bounded `read`, its SIMD-0460 strict execution (`StrictQuery.runGuarded`)
-    unconditionally satisfies `StrictDataReadSafe` on EVERY serialized transaction (`serializeTx`),
+    unconditionally satisfies `StrictDataReadSafe` on every serialized transaction (`serializeTx`),
     regardless of account sizes (including 0-byte or short accounts). -/
 theorem VerifiedHandlerN.strictDataReadSafe_of_strictQuery {k : Nat} {ι α β : Type} {len : UInt64}
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}

@@ -11,8 +11,8 @@ open LeanSVM.Compiler.ExecutionContract
 /-- The nested calls of which the region holds the stack frames. -/
 def callDepthCpi : Nat := 32
 
-/-- The stack frames of up to `callDepthCpi` (32) nested calls, and the count of allocated bytes. A program that
-calls another and whose frames go deeper is refused by `certify`. -/
+/-- The stack frames of up to `callDepthCpi` (32) nested calls, and the count of allocated bytes. `certify` refuses
+a program whose calls nest deeper. -/
 def cpiPriv (a : Ptr) : Prop :=
   (STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < AllocBound.frameTop callDepthCpi) ∨ CellByte true a
 

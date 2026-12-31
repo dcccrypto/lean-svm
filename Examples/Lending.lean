@@ -755,7 +755,7 @@ private theorem readCurrentSlot_frame {s t : SvmState} {slot : UInt64} {k : Nat}
     (room : MathSpecs.StackRoom s k) (run : readCurrentSlot s = .ok slot t) :
     StepFrame (fun _ => False) 40 s t ∧ MathSpecs.StackRoom t (k - 40) ∧
       t.stackSp = s.stackSp - 40 ∧ slot = s.slot ∧
-      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId := by
+      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧ t.callerSlots = s.callerSlots := by
   unfold MathSpecs.StackRoom at room
   have hClk : getClockSlot s = .ok slot t := by
     simpa only [readCurrentSlot, getClockSlot, loadU64, UInt64.add_zero] using run
@@ -775,7 +775,8 @@ private theorem readCurrentSlot_frame {s t : SvmState} {slot : UInt64} {k : Nat}
     SvmMetaPres.cpiHandler SvmMetaPres.getClockSlot hClk
   have hCaller : t.callerProgramId = s.callerProgramId :=
     SvmMetaPres.callerProgramId SvmMetaPres.getClockSlot hClk
-  exact ⟨hFrame, hFrame.room_of_le room (by omega), hSp, rfl, hHandler, hCaller⟩
+  have hSlots : t.callerSlots = s.callerSlots := by rw [getClockSlot_frame hClk]
+  exact ⟨hFrame, hFrame.room_of_le room (by omega), hSp, rfl, hHandler, hCaller, hSlots⟩
 
 private theorem accrueInterest_frame {market : AccountView} {s t : SvmState} {idx : UInt64}
     {k : Nat} (hk : 49 ≤ k) (room : MathSpecs.StackRoom s k)
@@ -783,10 +784,10 @@ private theorem accrueInterest_frame {market : AccountView} {s t : SvmState} {id
     (run : accrueInterest market s = .ok idx t) :
     StepFrame (inSpan (AccountView.dataPtr market) mSize) 48 s t ∧
       MathSpecs.StackRoom t (k - 48) ∧
-      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId := by
+      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧ t.callerSlots = s.callerSlots := by
   unfold accrueInterest at run
   obtain ⟨curSlot, sClk, hClk, hRest⟩ := (bind_ok_iff ..).mp run
-  obtain ⟨hfClk, hClkRoom, _, _, hClkHand, hClkCall⟩ :=
+  obtain ⟨hfClk, hClkRoom, _, _, hClkHand, hClkCall, hClkSlots⟩ :=
     readCurrentSlot_frame (by omega) room hClk
   iterate 2 replace hRest := PeelFrameAuto.bind_readDataU64_ok hRest
   split at hRest
@@ -824,13 +825,14 @@ private theorem accrueInterest_frame {market : AccountView} {s t : SvmState} {id
         (by omega)
     exact ⟨hfFin, hfFin.room_of_le room (by omega),
       (SvmMetaPres.cpiHandler (SvmMetaPres.md _ _ _) hMul).trans hClkHand,
-      (SvmMetaPres.callerProgramId (SvmMetaPres.md _ _ _) hMul).trans hClkCall⟩
+      (SvmMetaPres.callerProgramId (SvmMetaPres.md _ _ _) hMul).trans hClkCall, by
+        rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul with rfl | rfl <;> exact hClkSlots⟩
   · obtain ⟨_, hEq⟩ := (pure_ok_iff ..).mp hRest
     subst hEq
     have hfFin : StepFrame (inSpan (AccountView.dataPtr market) mSize) 48 s t :=
       hfClk.mono (W₂ := inSpan (AccountView.dataPtr market) mSize) (k₂ := 48)
         (fun _ => False.elim) (by omega)
-    exact ⟨hfFin, hfFin.room_of_le room (by omega), hClkHand, hClkCall⟩
+    exact ⟨hfFin, hfFin.room_of_le room (by omega), hClkHand, hClkCall, hClkSlots⟩
 
 private theorem refreshDebt_frame {obl : AccountView} {idx debt : UInt64} {s t : SvmState}
     {k : Nat} (hk : 8 ≤ k) (room : MathSpecs.StackRoom s k)
@@ -839,7 +841,7 @@ private theorem refreshDebt_frame {obl : AccountView} {idx debt : UInt64} {s t :
     StepFrame (inSpan (AccountView.dataPtr obl + 40) 16) 8 s t ∧
       MathSpecs.StackRoom t (k - 8) ∧
       t.readU64 (AccountView.dataPtr obl + oDebt) = debt ∧
-      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId := by
+      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧ t.callerSlots = s.callerSlots := by
   unfold refreshDebt at run
   iterate 2 replace run := PeelFrameAuto.bind_readDataU64_ok run
   have hoSize : oSize.toNat = 64 := rfl
@@ -876,7 +878,7 @@ private theorem refreshDebt_frame {obl : AccountView} {idx debt : UInt64} {s t :
         s.readU64 (AccountView.dataPtr obl + oDebt) :=
       readU64_writeU64_disjoint_span _ _ _ _
         (by have := hvIdx.2; omega) (by have := hvDebt.2; omega) hDisj
-    exact ⟨hfW, hfW.room_of_le room (by omega), hDebtEq, rfl, rfl⟩
+    exact ⟨hfW, hfW.room_of_le room (by omega), hDebtEq, rfl, rfl, rfl⟩
   · have hRoom8 : 8 ≤ s.stackSp.toNat := by have := room.1; omega
     obtain ⟨accrued, sMul, hMul, _, _, hSymM, hStkM, run⟩ :=
       SymExec.step_mulDiv64 hRoom8 run
@@ -912,7 +914,9 @@ private theorem refreshDebt_frame {obl : AccountView} {idx debt : UInt64} {s t :
       have hm : sMul.callerProgramId = s.callerProgramId :=
         SvmMetaPres.callerProgramId (SvmMetaPres.md _ _ _) hMul
       exact hm
-    exact ⟨hfFin, hfFin.room_of_le room (by omega), hDebtEq, hHand, hCall⟩
+    exact ⟨hfFin, hfFin.room_of_le room (by omega), hDebtEq, hHand, hCall, by
+      rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul with rfl | rfl
+      all_goals rfl⟩
 
 private theorem initMarket_zero_flag {marketData : Ptr} {s post : SvmState}
     (hvM : SpanValid marketData mSize)
@@ -1138,23 +1142,23 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
     u64_add_toNat_noWrap (by have := hvM.2; omega)
   have hInit2 : sC.readU8 (marketData + 0) = 1 := by
     have hEq := hf2.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : sC.mem (marketData + 0) = sF.mem (marketData + 0)).trans hInit1
   have hInit3 : sT.readU8 (marketData + 0) = 1 := by
     have hEq := hf3.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : sT.mem (marketData + 0) = sC.mem (marketData + 0)).trans hInit2
   have hInitPost : post.readU8 (marketData + 0) = 1 := by
     have hEq := hf4.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : post.mem (marketData + 0) = sT.mem (marketData + 0)).trans hInit3
   have hTDPost : post.readU64 (marketData + 32) = 0 := by
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 32)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hTD3
   have hTBPost : post.readU64 (marketData + 40) = 0 := by
@@ -1163,7 +1167,7 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
       u64_add_toNat_noWrap (by have := hvM.2; omega)
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 40)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hTB3
   have hCIPost : post.readU64 (marketData + 48) = indexBase := by
@@ -1172,7 +1176,7 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
       u64_add_toNat_noWrap (by have := hvM.2; omega)
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 48)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hCI3
   svm_step_compose [hf1, hf2, hf3, hf4] => hfAll
@@ -1425,9 +1429,17 @@ private theorem transferGeometry_of_slot_agree {c : Chain} {metas : List TxAccMe
     (hAgreeS : ∀ x, (b.slotPtr iSrc.val).toNat ≤ x.toNat →
       x.toNat < (b.slotPtr iSrc.val).toNat + 88 → s.mem x = b.sPre.mem x)
     (hAgreeD : ∀ x, (b.slotPtr iDst.val).toNat ≤ x.toNat →
-      x.toNat < (b.slotPtr iDst.val).toNat + 88 → s.mem x = b.sPre.mem x) :
+      x.toNat < (b.slotPtr iDst.val).toNat + 88 → s.mem x = b.sPre.mem x)
+    (lens : s.callerSlots = b.sPre.callerSlots)
+    (hAgreeA : ∀ x, (b.slotPtr iAuth.val).toNat ≤ x.toNat →
+      x.toNat < (b.slotPtr iAuth.val).toNat + 88 → s.mem x = b.sPre.mem x) :
     TransferGeometry s (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
       (b.slotPtr iDst.val) (b.slotPtr iAuth.val) := by
+  have own (i : Fin n) (nd : b.nonDup i = true)
+      (agree : ∀ x, (b.slotPtr i.val).toNat ≤ x.toNat → x.toNat < (b.slotPtr i.val).toNat + 88 →
+        s.mem x = b.sPre.mem x) : OwnRecord s (b.slotPtr i.val) :=
+    (OwnRecord.of_bundle b nd).of_header lens (by have := (b.slot_info nd).2.1; omega)
+      fun x from_ to_ _ => agree x from_ to_
   have hT := b.slot_info hNdT
   have hS := b.slot_info hNdS
   have hM := b.slot_info hNdM
@@ -1480,7 +1492,8 @@ private theorem transferGeometry_of_slot_agree {c : Chain} {metas : List TxAccMe
     intro hEq
     apply b.key_ne hNeSD hNdS hNdD
     exact (hS.2.2.2.1.symm.trans hKS.symm).trans (hEq.trans (hKD.trans hD.2.2.2.1))
-  refine ⟨hT.1, by omega, hTokKey, hS.1, ?_, hD.1, ?_, hM.1, by omega, hA.1, by omega, fun h => absurd h hNeKey⟩
+  refine ⟨hT.1, by omega, hTokKey, hS.1, ?_, hD.1, ?_, hM.1, by omega, hA.1, by omega, fun h => absurd h hNeKey,
+    own iSrc hNdS hAgreeS, own iDst hNdD hAgreeD, own iAuth hNdA hAgreeA⟩
   · rw [hLenS, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
   · rw [hLenD, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; omega
 
@@ -1618,9 +1631,9 @@ theorem entrypoint_repay_spl_v2
     have := (b.slot_info nd2).1
     dsimp only [oblSlot] at *
     exact ⟨by omega, by omega⟩
-  obtain ⟨hfAccFrame, hfAccRoom, hfAccHand, hfAccCall⟩ :=
+  obtain ⟨hfAccFrame, hfAccRoom, hfAccHand, hfAccCall, hfAccSlots⟩ :=
     accrueInterest_frame (by omega) hStack0 fitM hAccrue
-  obtain ⟨hfRefFrame, hfRefRoom, hfRefDebt, hfRefHand, hfRefCall⟩ :=
+  obtain ⟨hfRefFrame, hfRefRoom, hfRefDebt, hfRefHand, hfRefCall, hfRefSlots⟩ :=
     refreshDebt_frame (by omega) hfAccRoom fitO hRefresh
   svm_step_compose [hfAccFrame, hfRefFrame] => hfPreCpi
   have hRefRoom : MathSpecs.StackRoom refreshed 376 := hfRefRoom.mono (by omega)
@@ -1669,7 +1682,8 @@ theorem entrypoint_repay_spl_v2
     · unfold inSpan at ho; rcases hDJ2 with h | h <;> omega
   have hGeo : TransferGeometry refreshed (b.slotPtr 6) (b.slotPtr 5) (b.slotPtr 3)
       (b.slotPtr 4) (b.slotPtr 0) :=
-    transferGeometry_of_slot_agree b tokSlot userDebtSlot mintSlot vaultSlot userSlot
+    transferGeometry_of_slot_agree b
+      tokSlot userDebtSlot mintSlot vaultSlot userSlot
       nd6 nd5 nd3 nd4 nd0 (Fin.ne_of_val_ne (show (5 : Nat) ≠ 4 from by decide)) (hTok (by omega))
       (fun x hx1 hx2 => slotAgree tokSlot nd6
         (Fin.ne_of_val_ne (show (6 : Nat) ≠ 1 from by decide))
@@ -1680,6 +1694,10 @@ theorem entrypoint_repay_spl_v2
       (fun x hx1 hx2 => slotAgree vaultSlot nd4
         (Fin.ne_of_val_ne (show (4 : Nat) ≠ 1 from by decide))
         (Fin.ne_of_val_ne (show (4 : Nat) ≠ 2 from by decide)) x hx1 (by dsimp only [vaultSlot] at hx2 ⊢; omega))
+      (hfRefSlots.trans (hfAccSlots.trans rfl))
+      (fun x hx1 hx2 => slotAgree userSlot nd0
+        (Fin.ne_of_val_ne (show (0 : Nat) ≠ 1 from by decide))
+        (Fin.ne_of_val_ne (show (0 : Nat) ≠ 2 from by decide)) x hx1 (by dsimp only [userSlot] at hx2 ⊢; omega))
   have hDisj54 : spansDisjoint (b.slotPtr 5) 253 (b.slotPtr 4) 253 := by
     have hD := TxCommitFrame.slotDisjoint (b := b)
       (Fin.ne_of_val_ne (show (5 : Nat) ≠ 4 from by decide)) nd5 nd4

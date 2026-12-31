@@ -106,7 +106,7 @@ private theorem token_accepts (c : Chain) (mintSame : c.acctOrEmpty mint = chain
     · refine (declared 2 _ a' rfl ?_).2 rfl
       rw [infos]
       rfl
-  have writes := (SplMintTo.inverted s apart accepted).2.2
+  have writes := (SplMintTo.inverted s shown apart accepted).2
   have member : m ∈ inv.infos ∧ d ∈ inv.infos := by
     rw [s.infos]
     exact ⟨List.mem_cons_self, List.mem_cons_of_mem _ List.mem_cons_self⟩

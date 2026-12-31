@@ -34,6 +34,31 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
 
+private theorem reads_requireNonDup (cur : AccountView) (err : UInt64) : Reads (AccountView.requireNonDup cur err) :=
+  Reads.bind (Reads.of_run fun _ _ => rfl) fun _ => Reads.require _ _
+
+private theorem reads_pubkeyEq (a b : Ptr) : Reads (pubkeyEq a b) := by
+  unfold pubkeyEq
+  query_reads
+
+private theorem reads_nextCursor (cur : AccountView) : Reads (AccountView.nextCursor cur) := by
+  unfold AccountView.nextCursor
+  query_reads
+
+/-- The walk by key only loads. -/
+theorem reads_findRun (key : Ptr) (missing dupErr : UInt64) (cur : AccountView) (rem : UInt64) :
+    Reads (findRun key missing dupErr cur rem) := by
+  induction cur, rem using findRun.induct with
+  | case1 cur =>
+    unfold findRun
+    rw [dite_eq_left rfl]
+    exact Reads.fail _
+  | case2 cur rem more ih =>
+    unfold findRun
+    rw [dite_eq_right more]
+    refine Reads.bind (reads_requireNonDup _ _) fun _ => Reads.bind (reads_pubkeyEq _ _) fun hit => ?_
+    exact Reads.ite (Reads.pure _) (Reads.bind (reads_nextCursor _) fun next => ih next)
+
 /-- The lookup by key in the list of trailing accounts. Declared accounts are not in the list: a transaction
 that repeats a declared account after them has a `dup` entry, so the account is never found here, and a handler
 that wants it must compare with its declared accounts first. -/
@@ -325,13 +350,23 @@ first. -/
       rw [found] at spec
       obtain ⟨_, acc, run, view⟩ := spec
       simp only [Bind.bind, SolanaM.bind, run]
-      exact q.valid (h.extend view) (bound.2 e found)⟩
+      exact q.valid (h.extend view) (bound.2 e found),
+      fun p => Reads.bind (reads_findRun _ _ _ _ _) fun acc => q.onlyReads (p.extend acc)⟩
 
 /-- `withTrailing`, then the standard account check on the account found. `spec` refers to it as `none`.
 As with `withTrailing`, a declared account is never found here: compare with the declared accounts first. -/
 @[inline, dsl_unroll] def findTrailing (key : Key ι) (missing dupErr : UInt64)
     (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
   withTrailing key missing dupErr (spec.check none >>= fun _ => q)
+
+/-- The reads of `findTrailing`: the key, then the check of the account found, then `q`, which knows that the account
+passed the check. -/
+theorem findTrailing_bounded {key : Key ι} {missing dupErr : UInt64}
+    {spec : VerifiedHandler.AccountSpec (Option ι)} {q : Query (Option ι) l α} {x : Inputs ι}
+    (fit : key.fits x) (formed : spec.WellFormed) (rest : ∀ e, spec.Sat (x.extend e) none → q.bounded (x.extend e)) :
+    (findTrailing key missing dupErr spec q).bounded x :=
+  ⟨fit, fun e _ => ⟨VerifiedHandler.AccountSpec.check_bounded none spec formed _, fun _ checked =>
+    rest e ((VerifiedHandler.AccountSpec.check_eval_ok_iff none spec _).mp checked)⟩⟩
 
 /-! ### By owner and one field -/
 
@@ -360,6 +395,25 @@ decreasing_by
   have h1 : (1 : UInt64).toNat = 1 := rfl
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
+
+private theorem reads_ownedField (owner value : Ptr) (off minSize : UInt64) (acc : AccountView) :
+    Reads (ownedField owner value off minSize acc) :=
+  Reads.bind (reads_pubkeyEq _ _) fun _ => Reads.ite
+    (Reads.bind (Reads.of_run fun _ _ => rfl) fun _ => Reads.ite (Reads.pure _) (reads_pubkeyEq _ _)) (Reads.pure _)
+
+/-- The walk by owner and field only loads. -/
+theorem reads_findOwnedRun (owner value : Ptr) (off minSize missing dupErr : UInt64) (cur : AccountView)
+    (rem : UInt64) : Reads (findOwnedRun owner value off minSize missing dupErr cur rem) := by
+  induction cur, rem using findOwnedRun.induct with
+  | case1 cur =>
+    unfold findOwnedRun
+    rw [dite_eq_left rfl]
+    exact Reads.fail _
+  | case2 cur rem more ih =>
+    unfold findOwnedRun
+    rw [dite_eq_right more]
+    refine Reads.bind (reads_requireNonDup _ _) fun _ => Reads.bind (reads_ownedField _ _ _ _ _) fun hit => ?_
+    exact Reads.ite (Reads.pure _) (Reads.bind (reads_nextCursor _) fun next => ih next)
 
 /-- What `ownedField` decides. -/
 def ownedHit (owner value : Pubkey) (off minSize : UInt64) (e : TrailEntry) : Bool :=
@@ -462,7 +516,8 @@ inductive Wanted (ι : Type) where
       rw [found] at spec
       obtain ⟨acc, run, view⟩ := spec
       simp only [Bind.bind, SolanaM.bind, run]
-      exact q.valid (h.extend view) (bound.2 e found)⟩
+      exact q.valid (h.extend view) (bound.2 e found),
+      fun p => Reads.bind (reads_findOwnedRun _ _ _ _ _ _ _ _) fun acc => q.onlyReads (p.extend acc)⟩
 
 /-- Run `q` with the first passed account that is `wanted` as role `none`, after the standard account check `spec` on
 it. Other accounts are skipped. Fails with `missing` if there is none, and with `dupErr` on reaching an account that

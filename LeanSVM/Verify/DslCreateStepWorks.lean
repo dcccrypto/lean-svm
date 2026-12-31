@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCreateStep
+import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.DslCreateRecordWorks
 import LeanSVM.Verify.DslCreateTokenAccepted
 import LeanSVM.Verify.DslPdaSignerApart
@@ -426,7 +427,8 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
       (b.slotPtr (idx address.account).val) owner) =>
     allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
     payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (DslCreateRecord.records_of_frame b memory' ready.lens (full
+          payer))
     (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
       exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
@@ -573,7 +575,10 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
   have R := allocateRecord_ok (by
         rw [handler]
         exact policy) rfl ⟨by omega, topR⟩
-    { layout_of_slots b (full create.system) P T different with ownerSafe := safe } allocate
+    { layout_of_slots b (full create.system) P T different with ownerSafe := safe }
+    (DslCreateRecord.records_of_frame b memoryR ready.lens (full create.payer))
+    (DslCreateRecord.records_of_frame b memoryR ready.lens (full create.address.account))
+    allocate
   have stack := R.stack
   have footprint (x : Ptr) (here : ACC_MEM_LO.toNat ≤ x.toNat)
       (h : createFootprint (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val) 165 x) :
@@ -715,6 +720,14 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
         rw [show (64 : UInt64) = UInt64.ofNat 64 from rfl, u64_add_assoc, ← UInt64.ofNat_add]
         exact blank _ (by omega),
       funded⟩
+  have mintRec : OwnRecord t' (b.slotPtr (idx create.mint).val) := by
+    refine (OwnRecord.of_bundle b M).of_header readyT.lens (by omega) fun x from_ to_ header => ?_
+    rcases header with low | high
+    · refine readyT.keys x (.inr ⟨(idx create.mint).val, (txAccSpecs_length c ms sg).symm ▸ (idx create.mint).isLt, ?_⟩)
+      rw [ite_eq_right (by simp [show (b.specs[(idx create.mint).val]'_).isDup = false from b.hNonDup _ M])]
+      unfold inSpanNat
+      exact ⟨from_, low⟩
+    · exact untouched x (by omega) (by omega) (by omega) (headerClean x (by omega) (by omega))
   have growth := same.grown
   obtain ⟨done, init⟩ := initialize_works (owner := AccountView.keyPtr (b.slotPtr (idx create.authority).val))
     readyT K ((readyT.slot K).1.trans can.tokenProgram)
@@ -722,7 +735,7 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
     ⟨T, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _), fun _ => ⟨can.writable.2, can.unused.2.2⟩, nofun⟩
     ⟨M, by
           rw [mintSize]
-          decide, nofun, nofun⟩ (fun h => mintNew (by
+          decide, nofun, nofun⟩ mintRec (fun h => mintNew (by
       have keys := (readyT.slot T).1.trans (h.trans (readyT.slot M).1.symm)
       have owners : (b.acct (idx create.address.account)).owner = (b.acct (idx create.mint)).owner := by
         rw [show b.acct (idx create.address.account) = b.acct (idx create.mint) from congrArg c.acctOrEmpty h]

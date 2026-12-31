@@ -12,7 +12,7 @@
     3. the tactics `svm_peel h` (one step, may split a general one-armed `if`) and
        `svm_peel_all h` (all linear steps, stops at a branch / CPI / custom helper).
 
-  Strictly `[propext, Classical.choice, Quot.sound]`; no `sorry`, no heartbeat overrides.
+
 -/
 import Lean
 import LeanSVM.Verify.DoStep
@@ -79,7 +79,7 @@ end PureOp
 
 /-! ### 2. One-step peel lemmas -/
 
-/-- Peel ANY pure prefix in one step; the intermediate state is already identified with `s`. -/
+/-- Peel any pure prefix in one step; the intermediate state is already identified with `s`. -/
 theorem bind_pureM_ok {α β : Type} {m : SolanaM α} {f : α → SolanaM β} {r : β} {s s' : SvmState}
     [hm : PureOp m] (h : (m >>= f) s = .ok r s') :
     ∃ a, m s = .ok a s ∧ f a s = .ok r s' := by
@@ -372,7 +372,7 @@ macro_rules
 /-- Peel every linear leading step of `h`; stops at a branch, CPI or custom helper. -/
 macro "svm_peel_all " h:ident : tactic => `(tactic| repeat svm_peel_step $h)
 
-/-! ### 4. Self-test: a realistic 15-step handler peeled by ONE tactic call -/
+/-! ### 4. Self-test: a realistic 15-step handler peeled by one tactic call -/
 
 /-- A deposit-style handler: header checks, instruction decode, guarded amount, checked add, store. -/
 private def demoHandler (acc other : AccountView) (ix : Ptr) : SolanaM Unit := do

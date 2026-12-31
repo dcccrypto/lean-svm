@@ -874,7 +874,7 @@ theorem transfer_prefix {mem : UInt64 → UInt8} {inv : CpiInvocation}
           exact dstDisj off 8 (by omega) hLeLen
         · cases hWith
 
-/-- Exact write-footprint classification of `transferPatches` on distinct accounts (`src ≠ dst`):
+/-- Write-footprint classification of `transferPatches` on distinct accounts (`src ≠ dst`):
     only `src[64..128]` (excluding state byte `108`), `dst[64..71]`, and (when `fee ≠ 0`)
     `dst[off..off+7]` with `170 ≤ off` can ever be written. All other bytes in `0..164` and
     `165..len-1` (including 170-byte `ImmutableOwner` ATA TLV suffixes) remain untouched. -/
@@ -1017,7 +1017,7 @@ structure Transfer22Pre (mem : UInt64 → UInt8) (inv : CpiInvocation) where
   checks : Token2022Cpi.transferChecks mem inv src mint dst auth = true
   safe : (Token2022Cpi.transferPatches mem inv src mint dst auth).all (Token2022Cpi.safePatch mem inv) = true
 
-/-- Exact natural-number debit/credit (accounting for `TransferFeeConfig` and complete-noop
+/-- Natural-number debit/credit (accounting for `TransferFeeConfig` and complete-noop
     `src == dst` self-transfers) and the complete snapshot update. Every other byte is framed,
     including account owner, length, mint and token owner. -/
 def Transfer22Post (mem : UInt64 → UInt8) (inv : CpiInvocation) (mem' : UInt64 → UInt8) : Prop :=
@@ -1146,7 +1146,7 @@ theorem token2022_transferChecked_effect {mem mem' : UInt64 → UInt8} {inv : Cp
   next => cases hok
 
 /-- Fee-aware exact-delta theorem for `token2022CpiHandler` on distinct accounts (`src ≠ dst`)
-    of ANY valid Token-2022 size (`165B` base or `≥ 166B` TLV, including 170-byte mainnet
+    of any valid Token-2022 size (`165B` base or `≥ 166B` TLV, including 170-byte mainnet
     `ImmutableOwner` ATAs). Explicitly preserves `src` bytes `0..63`, `108`, `129..src.dataLen-1`
     and `dst` bytes `0..63`, `72..min(170, dst.dataLen)-1` (including `165..169`). -/
 theorem token2022_transferChecked_fee_delta {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
@@ -1186,10 +1186,10 @@ theorem token2022_transferChecked_fee_delta {mem mem' : UInt64 → UInt8} {inv :
   rw [← hMemEq] at hBytes
   exact ⟨hGeom.1, hGeom.2.1, hLe, hBal.1, hBal.2.1, hBal.2.2, hBytes.1, hBytes.2, hMeta⟩
 
-/-- Exact-delta theorem for zero-fee `token2022CpiHandler` `TransferChecked` on BOTH 165-byte base
-    Token-2022 accounts AND `≥ 166`-byte extended accounts (including standard mainnet 170-byte
+/-- Exact-delta theorem for zero-fee `token2022CpiHandler` `TransferChecked` on both 165-byte base
+    Token-2022 accounts and `≥ 166`-byte extended accounts (including standard mainnet 170-byte
     `ImmutableOwner` (`ty = 7`) ATAs), proving exact `src -= amt`, `dst += amt`, and verbatim
-    preservation of base metadata (`0..63`, `108`, `129..164` / `72..164`) AND all TLV bytes
+    preservation of base metadata (`0..63`, `108`, `129..164` / `72..164`) and all TLV bytes
     `165..len-1` on both `src` and `dst`. -/
 theorem token2022_transferChecked_exact_delta {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
     {src mint dst auth : CpiAccountInfo}

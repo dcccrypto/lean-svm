@@ -19,7 +19,7 @@ theorem minted_of_answered {c c' : Chain} {mem mem' : UInt64 → UInt8} {inv : C
     (answered : Answered mem' inv splTokenProgId (accounts mint dst auth) c c') :
     Minted c c' mint dst auth amount := by
   obtain ⟨m, d, a, s⟩ := shown presents
-  obtain ⟨-, ready, writes⟩ := inverted s apart accepted
+  obtain ⟨ready, writes⟩ := inverted s presents apart accepted
   have mMember : m ∈ inv.infos := by
     rw [s.infos]
     exact List.mem_cons_self

@@ -195,7 +195,7 @@ def counterOptProg : Program :=
 def counterOptCert : OptProgramCert :=
   { entryTrace := [
       ({ kind := .forwardOpt, before := counterRawEntry, after := counterAfterFwd },
-       .forwardOpt [(0, [])] [0]),
+       .forwardMask .oneBlock),
       ({ kind := .dce, before := counterAfterFwd, after := counterOptEntry },
        .dce [0, 1, 3, 4])
     ]

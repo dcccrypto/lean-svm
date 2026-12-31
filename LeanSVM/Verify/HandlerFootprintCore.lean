@@ -1,7 +1,7 @@
 /-
   LeanSVM.Verify.HandlerFootprint
   Generic Handler-Footprint → `commitTx` Bridge Library:
-  Eliminates repeated per-program `not_prog_of_splOwner`, `memEqOutside_read*`,
+  Replaces per-program `not_prog_of_splOwner`, `memEqOutside_read*`,
   `dirtyWithNew`, `serializeTx_*`, and `commitTx_*` boilerplate across downstream
   program proofs:
     1. Owner-Disjointness Helpers (`ne_of_owner_ne`, `not_owned_by_of_owner_eq`,
@@ -15,7 +15,7 @@
        `commitTx_eq_of_not_dirtyKeysWithNew`, `commitTx_not_dirtyKey_pos_size_pre`,
        `commitTx_noNoneToLive_of_all_writable_some`, `commitTx_noNoneToLive_of_header_preserved`,
        `commitTx_noNoneToLive_of_not_dirtyKey`, `commitTx_noNoneToLive_of_not_in_dirtySlots`).
-    4. Direct One-Line `commitTx` Slot Field Readback Lemmas (`commitTx_slot_owner`,
+    4. `commitTx` Slot Field Readback Lemmas (`commitTx_slot_owner`,
        `commitTx_slot_lamports`, `commitTx_slot_data_size`, `commitTx_slot_readU8`,
        `commitTx_slot_readU16`, `commitTx_slot_readU32`, `commitTx_slot_readU64`,
        `commitTx_slot_readI64`, `commitTx_slot_readPubkey`).
@@ -24,9 +24,6 @@
        `commitTx_slot_unchanged_readU8/U16/U32/U64/I64/Pubkey_of_writesWithin`,
        `commitTx_slot_unchanged_field_of_writesWithin`,
        `commitTx_frozenSpans_preserved`, `commitTx_frozenSpans_preserved_of_writesWithin`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.DoStep
@@ -37,7 +34,7 @@ open LeanSVM
 open LeanSVM.Verify.DoStep
 
 /-! ===========================================================================
-    SECTION 1: OWNER-DISJOINTNESS HELPERS
+    1. Owner-disjointness helpers
     =========================================================================== -/
 
 /-- Two `ChainAcct`s with distinct owners are distinct accounts. -/
@@ -78,7 +75,7 @@ theorem not_owned_by_of_isInitSplTokenV1 {progId : Pubkey} {a : ChainAcct}
   not_owned_by_of_splOwner hNe hInit.1
 
 /-! ===========================================================================
-    SECTION 2: SIGNED 64-BIT (`Int64`) READBACK HELPERS
+    2. Signed 64-bit (`Int64`) readback helpers
     =========================================================================== -/
 
 /-- Little-endian two's-complement signed `Int64` read from a `ByteArray` at byte offset `off`. -/
@@ -139,7 +136,7 @@ theorem frozen_bytes_preserve_i64 {a a' : ChainAcct} {FrozenOff : Nat → Prop} 
   byteArrayReadI64_eq_of_bytes (fun i hi => hF (off + i) (hCov i hi))
 
 /-! ===========================================================================
-    SECTION 3: DIRTY-SLOT / DIRTY-KEY `commitTx` FRAME & `noNoneToLive` LEMMAS
+    3. Dirty-slot and dirty-key `commitTx` frame and `noNoneToLive` lemmas
     =========================================================================== -/
 
 theorem ptr_add_nat {b : UInt64} (c : UInt64) (n : Nat) (h : b.toNat + n < 2 ^ 64)
@@ -151,9 +148,9 @@ def dirtyKeysWithNew (c : Chain) (metas : List TxAccMeta) (DirtyKeys : Pubkey �
     (k : Pubkey) : Prop :=
   DirtyKeys k ∨ (c.accts k = none ∧ metaIsWritable metas k = true)
 
-/-- **Multi-Slot Dirty-List `commitTx` Frame (`commitTx_untouched_of_not_in_dirty`)**:
+/-- Multi-Slot Dirty-List `commitTx` Frame (`commitTx_untouched_of_not_in_dirty`):
     For any existing account `k` (`c.accts k = some a`) whose non-duplicate slot (if present)
-    is NOT in `dirtySlots : List Nat`, if every non-dirty slot either is read-only OR has
+    is not in `dirtySlots : List Nat`, if every non-dirty slot either is read-only OR has
     `sPost.mem` agreeing with `(serializeTx ...).mem` on its `[+40 .. +88 + data.size)` header
     (owner, lamports, dataLen) and data bytes, then `(commitTx c metas signers sPost).accts k = c.accts k`. -/
 theorem commitTx_untouched_of_not_in_dirty
@@ -186,10 +183,10 @@ theorem commitTx_untouched_of_not_in_dirty
       exact hCleanMem j hj (hNotDirty j hj hnd hkj) hnd (hkj ▸ hWrt) x (by rw [hOr]; exact hx)
     · rw [commitTx_readOnly_eq c metas signers sPost (Bool.eq_false_iff.mpr hWrt), hC]
 
-/-- **Slot-Disjoint Dirty-List `commitTx` Frame (`commitTx_untouched_of_not_in_dirtySlots_full`)**:
+/-- Slot-Disjoint Dirty-List `commitTx` Frame (`commitTx_untouched_of_not_in_dirtySlots_full`):
     When `sPost.mem` agrees with `(serializeTx ...).mem` above `ACC_MEM_LO` outside `inSlotFull`
     of slots in `dirtySlots`, every key `k` not appearing at a non-dup slot in `dirtySlots`
-    (and not a newly writable `none` account) is 100% preserved across `commitTx`! -/
+    (and not a newly writable `none` account) is 100% preserved across `commitTx`. -/
 theorem commitTx_untouched_of_not_in_dirtySlots_full
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
     (sPost : SvmState) (dirtySlots : List Nat)
@@ -221,7 +218,7 @@ theorem commitTx_untouched_of_not_in_dirtySlots_full
   exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
     (fun hEq => hjClean (hEq ▸ hiDirty)) hndi hnd hInJ
 
-/-- **Dirty-Key `commitTx` Frame for Existing Accounts (`commitTx_unchanged_of_not_dirtyKey_some`)**:
+/-- Dirty-Key `commitTx` Frame for Existing Accounts (`commitTx_unchanged_of_not_dirtyKey_some`):
     When `sPost.mem` agrees with `(serializeTx ...).mem` above `ACC_MEM_LO` outside `inSlotFull`
     of `DirtyKeys` slots, any existing account `k` with `¬ DirtyKeys k` is completely unchanged
     (including `lamports`, `owner`, `data`, `executable`) after `commitTx`. -/
@@ -254,9 +251,9 @@ theorem commitTx_unchanged_of_not_dirtyKey_some
   exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
     (fun hEq => by subst hEq; exact hNotDirty (hkj ▸ hDirtyI)) hndi hnd hInJ
 
-/-- **Dirty-Key-With-New `commitTx` Frame (`commitTx_eq_of_not_dirtyKeysWithNew`)**:
-    For ANY key `k` with `¬ dirtyKeysWithNew c metas DirtyKeys k` (whether `some` or `none`),
-    `(commitTx c metas signers sPost).accts k = c.accts k`! -/
+/-- Dirty-Key-With-New `commitTx` Frame (`commitTx_eq_of_not_dirtyKeysWithNew`):
+    For any key `k` with `¬ dirtyKeysWithNew c metas DirtyKeys k` (whether `some` or `none`),
+    `(commitTx c metas signers sPost).accts k = c.accts k`. -/
 theorem commitTx_eq_of_not_dirtyKeysWithNew
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
     (sPost : SvmState) (DirtyKeys : Pubkey → Prop)
@@ -282,7 +279,7 @@ theorem commitTx_eq_of_not_dirtyKeysWithNew
       | true => exact absurd (Or.inr ⟨hC, hw⟩) hClean
     rw [commitTx_readOnly_eq c metas signers sPost hRO, hC]
 
-/-- **`commitTx_noNoneToLive_of_all_writable_some`**:
+/-- `commitTx_noNoneToLive_of_all_writable_some`:
     If every writable account in `metas` already exists in `c`, then NO absent (`none`)
     account can become `some` after `commitTx` (`c.accts k = none → (commitTx ...).accts k = none`). -/
 theorem commitTx_noNoneToLive_of_all_writable_some
@@ -299,7 +296,7 @@ theorem commitTx_noNoneToLive_of_all_writable_some
       exact absurd (hc.1 ▸ hNone) (hAllSome m hm hc.2)
   rw [commitTx_readOnly_eq c metas signers sPost hRO, hNone]
 
-/-- **`commitTx_noNoneToLive_of_header_preserved`**:
+/-- `commitTx_noNoneToLive_of_header_preserved`:
     If `c.accts k = none` and `dataLen` is preserved at every non-dup slot matching `k`,
     then any post-commit account `a'` at `k` has `a'.data.size = 0` (so no live/initialized
     account with `0 < data.size` can materialize out of `none`). -/
@@ -315,10 +312,10 @@ theorem commitTx_noNoneToLive_of_header_preserved
     a'.data.size = 0 :=
   commitTx_none_implies_dataLen_zero_of_header_preserved c metas signers ix progId sPost hB hNone hPost hLenPres
 
-/-- **`commitTx_noNoneToLive_of_not_dirtyKey`**:
+/-- `commitTx_noNoneToLive_of_not_dirtyKey`:
     If `¬ DirtyKeys k` and `sPost` only mutates inside `inSlotFull` of `DirtyKeys` slots,
     then `c.accts k = none` implies any committed `a'` at `k` has `a'.data.size = 0`, and
-    hence fails ANY predicate `Live : ChainAcct → Prop` requiring `0 < a.data.size`. -/
+    hence fails any predicate `Live : ChainAcct → Prop` requiring `0 < a.data.size`. -/
 theorem commitTx_noNoneToLive_of_not_dirtyKey
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
     (sPost : SvmState) (DirtyKeys : Pubkey → Prop)
@@ -349,7 +346,7 @@ theorem commitTx_noNoneToLive_of_not_dirtyKey
           (fun hEq => by subst hEq; exact hNotDirty (hkj ▸ hDirtyI)) hndi hnd hInJ
   exact ⟨hSz0, fun Live hPos hL => by have := hPos a' hL; omega⟩
 
-/-- **`commitTx_noNoneToLive_of_not_in_dirtySlots`**:
+/-- `commitTx_noNoneToLive_of_not_in_dirtySlots`:
     Slot-list variant of `commitTx_noNoneToLive_of_not_dirtyKey`. -/
 theorem commitTx_noNoneToLive_of_not_in_dirtySlots
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
@@ -428,7 +425,7 @@ theorem commitTx_not_dirtyKey_pos_size_pre
     omega
 
 /-! ===========================================================================
-    SECTION 4: ONE-LINE `commitTx` SLOT FIELD READBACK LEMMAS
+    4. `commitTx` slot field readback lemmas
     =========================================================================== -/
 
 /-- Resolve the committed `ChainAcct` at writable non-dup slot `j` to `readChainAcctFromSlot`. -/
@@ -566,7 +563,7 @@ theorem commitTx_slot_readPubkey
   exact readChainAcctFromSlot_readPubkey sPost k _ _ off (by omega) (by rw [← hLen]; exact hNW)
 
 /-! ===========================================================================
-    SECTION 5: `FieldSpan` & `WritesWithin` UNCHANGED-FIELD & FROZEN-SPANS LIFT
+    5. `FieldSpan` and `WritesWithin`: unchanged fields and frozen spans
     =========================================================================== -/
 
 /-- Memory predicate for a single `FieldSpan` rooted at `base`. -/
@@ -601,7 +598,7 @@ theorem fieldSpan_not_in_writtenSpans {base : Ptr} {f : FieldSpan} {written : Li
 def inFieldSpansOff (fs : List FieldSpan) (i : Nat) : Prop :=
   ∃ f ∈ fs, f.off.toNat ≤ i ∧ i < f.off.toNat + f.size.toNat
 
-/-- **General `WritesWithin` Unchanged Byte-Span Lemma (`commitTx_slot_unchanged_field_of_writesWithin`)**:
+/-- General `WritesWithin` Unchanged Byte-Span Lemma (`commitTx_slot_unchanged_field_of_writesWithin`):
     If `WritesWithin W m`, `m sPre = .ok () sPost`, and `W` is disjoint from slot `j`'s
     `dataLen` and byte span `[off .. off + width)` at `dataPtr(slot_j)`, then every byte in
     `[off .. off + width)` is preserved verbatim from `c.accts k = some a` to `commitTx`. -/
@@ -755,14 +752,14 @@ theorem commitTx_slot_unchanged_readPubkey_of_writesWithin
   commitTx_readPubkey_eq_of_mem_eq_outside c metas signers ix progId sPost W off hfit
     hB hOld hPost (hw (serializeTxWithCpi c metas signers ix progId hCpi) () sPost hOk) hLenDisj hFieldDisj
 
-/-- **ONE-SHOT FROZEN `FieldSpan`s PRESERVATION (`commitTx_frozenSpans_preserved`)**:
+/-- Preservation of frozen `FieldSpan`s (`commitTx_frozenSpans_preserved`):
     Given a list of `frozen : List FieldSpan` and a list of `written : List FieldSpan` on
     account `k` (`c.accts k = some a`), if `FieldSpan.allDisjoint frozen written = true`
-    (discharged by `by decide`!) and all writes on slot `j` stay inside `inFieldSpans (dataPtr p) written`
-    (leaving `owner` and `dataLen` unchanged), then in ONE lemma call `commitTx` preserves:
+    (discharged by `by decide`) and all writes on slot `j` stay inside `inFieldSpans (dataPtr p) written`
+    (leaving `owner` and `dataLen` unchanged), then `commitTx` preserves:
     - `owner`, `data.size`, `executable`,
-    - EVERY byte in `frozen` (`inFieldSpansOff frozen i`),
-    - EVERY `readU8`, `readU16`, `readU32`, `readU64`, `readI64`, and `readPubkey` on every span in `frozen`! -/
+    - every byte in `frozen` (`inFieldSpansOff frozen i`),
+    - every `readU8`, `readU16`, `readU32`, `readU64`, `readI64`, and `readPubkey` on every span in `frozen`. -/
 theorem commitTx_frozenSpans_preserved
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
     (hCpi : VerifyCpiHandler) (sPost : SvmState)

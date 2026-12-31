@@ -1,3 +1,4 @@
+import LeanSVM.Verify.WalkKeepTest
 import LeanSVM.Verify.DslArithTest
 import LeanSVM.Verify.DslCertifyDiagTest
 import LeanSVM.Verify.DslAccountsMacroTest
@@ -20,9 +21,11 @@ import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.MeaningArithTest
 import LeanSVM.Verify.MeaningHelperTest
+import LeanSVM.Verify.MeaningJoinTest
 import LeanSVM.Verify.MeaningLoopTest
 import LeanSVM.Verify.MeaningMemTest
 import LeanSVM.Verify.MeaningRefusalTest
+import LeanSVM.Verify.RootReturnTest
 import LeanSVM.Verify.DslPassedTest
 import LeanSVM.Verify.CallOursTest
 import LeanSVM.Verify.HandlerMeetsCreateTest
@@ -45,9 +48,7 @@ import LeanSVM.Svm.ChainTest
 import LeanSVM.Svm.RealBytesChainTest
 import LeanSVM.Svm.RealBytesChainShortTest
 import LeanSVM.Svm.CertDumpHelperTest
-import LeanSVM.Compiler.SourceSimExecTest
-import LeanSVM.Svm.SourceSimExecChainTest
-import LeanSVM.Svm.FrontendDischargeTest
+import LeanSVM.Svm.ElfCarriesTest
 import LeanSVM.Svm.ElfStepExample
 import LeanSVM.Svm.CertScaleProg
 import LeanSVM.Svm.CertSyscallProg
@@ -138,3 +139,4 @@ import LeanSVM.Compiler.SpillAllocTest
 import LeanSVM.Compiler.InputAddrTest
 import LeanSVM.Compiler.SpillSafeRegionTest
 import LeanSVM.Verify.CreateTokenHandlerTest
+import LeanSVM.Verify.CpiSafeTest

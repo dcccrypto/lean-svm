@@ -2,9 +2,6 @@
   LeanSVM.Verify.SharePool
   Reusable ERC-4626 / Solana LP Share-Pool Verification & `Nodup` Finite-Sum
   Receipt-Bounding Toolkit (for vaults, insurance funds, staking pools, and LP programs).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  zero `sorry`, zero `bv_decide`, zero `native_decide`, zero warnings.
 -/
 import LeanSVM.Verify.World
 import LeanSVM.Verify.ProRata
@@ -47,8 +44,7 @@ theorem redemptionOf_le_nav (shares totShares nav : Nat)
     redemptionOf shares totShares nav ≤ nav :=
   Nat.div_le_of_le_mul (Nat.mul_le_mul_right nav hLe)
 
-/-- **Zero-Profit Deposit-Then-Redeem Round-Trip (`lp_roundtrip_no_profit`)**:
-    Depositing `amt` into `(totSh, nav)` (`0 < totSh`, `0 < nav`) and immediately
+/-- Depositing `amt` into `(totSh, nav)` (`0 < totSh`, `0 < nav`) and immediately
     redeeming all newly minted shares never yields more than `amt`. -/
 theorem lp_roundtrip_no_profit (amt totSh nav : Nat)
     (_hTot : 0 < totSh) (_hNav : 0 < nav) :
@@ -61,8 +57,7 @@ theorem lp_roundtrip_no_profit (amt totSh nav : Nat)
   rw [Nat.mul_comm (totSh + sharesOf amt totSh nav) amt]
   exact h1
 
-/-- **First-Deposit Donation Lock & Dead-Shares (`first_deposit_locks_donation`)**:
-    On an empty pool with pre-existing donation `don` and initial deposit `amt > deadSh`,
+/-- On an empty pool with pre-existing donation `don` and initial deposit `amt > deadSh`,
     setting `newTotSh = don + amt` ensures zero donated tokens are captured under both
     `mintSh = amt` and `mintSh = amt - deadSh`. -/
 theorem first_deposit_locks_donation (don amt deadSh : Nat) (hAmt : deadSh < amt) :
@@ -79,14 +74,12 @@ theorem first_deposit_locks_donation_redemption (don amt deadSh : Nat) (hAmt : d
   have ⟨h1, h2⟩ := first_deposit_locks_donation don amt deadSh hAmt
   exact ⟨h1, h2, by unfold redemptionOf; rw [h2]; omega⟩
 
-/-- **Donation NAV Monotonicity (`donate_nav_monotone`)**:
-    Adding `don` to `nav` with `totSh` unchanged preserves/increases per-share NAV. -/
+/-- Adding `don` to `nav` with `totSh` unchanged preserves/increases per-share NAV. -/
 theorem donate_nav_monotone (nav don totSh : Nat) :
     nav * totSh ≤ (nav + don) * totSh :=
   Nat.mul_le_mul_right totSh (Nat.le_add_right nav don)
 
-/-- **Dead-Shares Anti-Inflation (`dead_shares_anti_inflation`)**:
-    With `0 < deadSh ≤ totSh`, any donation `don` preserves/increases per-share NAV and
+/-- With `0 < deadSh ≤ totSh`, any donation `don` preserves/increases per-share NAV and
     any subsequent deposit-then-redeem round-trip never profits from rounding. -/
 theorem dead_shares_anti_inflation (deadSh totSh nav don amt : Nat)
     (hDeadPos : 0 < deadSh) (hDeadLe : deadSh ≤ totSh) :
@@ -100,8 +93,7 @@ theorem dead_shares_anti_inflation (deadSh totSh nav don amt : Nat)
   · rw [hZero]; simp [sharesOf, redemptionOf]
   · exact lp_roundtrip_no_profit amt totSh (nav + don) hTotPos hPos
 
-/-- **Mint NAV Monotonicity (`mint_nav_monotone`)**:
-    Minting `newSh = sharesOf amt totSh nav` (`0 < totSh`, `0 < nav`) preserves/increases
+/-- Minting `newSh = sharesOf amt totSh nav` (`0 < totSh`, `0 < nav`) preserves/increases
     per-share NAV: `nav * (totSh + newSh) ≤ (nav + amt) * totSh`. -/
 theorem mint_nav_monotone (amt totSh nav : Nat)
     (_hTot : 0 < totSh) (_hNav : 0 < nav) :
@@ -109,8 +101,7 @@ theorem mint_nav_monotone (amt totSh nav : Nat)
   rw [Nat.mul_add, Nat.add_mul, Nat.mul_comm nav (sharesOf amt totSh nav)]
   exact Nat.add_le_add_left (sharesOf_mul_le amt totSh nav) (nav * totSh)
 
-/-- **Burn NAV Monotonicity (`burn_nav_monotone`)**:
-    Burning `sh ≤ totSh` (`0 < totSh`) paying `payout = redemptionOf sh totSh nav`
+/-- Burning `sh ≤ totSh` (`0 < totSh`) paying `payout = redemptionOf sh totSh nav`
     preserves/increases per-share NAV: `nav * (totSh - sh) ≤ (nav - payout) * totSh`. -/
 theorem burn_nav_monotone (sh totSh nav : Nat)
     (hShLe : sh ≤ totSh) (hTot : 0 < totSh) :
@@ -124,8 +115,7 @@ theorem burn_nav_monotone (sh totSh nav : Nat)
     rw [← Nat.add_mul, Nat.sub_add_cancel hPayLe]
   omega
 
-/-- **Per-Share NAV Transitivity (`nav_monotone_trans`)**:
-    Chains `nav0 * totSh1 ≤ nav1 * totSh0` and `nav1 * totSh2 ≤ nav2 * totSh1` when `0 < totSh1`. -/
+/-- Chains `nav0 * totSh1 ≤ nav1 * totSh0` and `nav1 * totSh2 ≤ nav2 * totSh1` when `0 < totSh1`. -/
 theorem nav_monotone_trans {nav0 totSh0 nav1 totSh1 nav2 totSh2 : Nat}
     (h01 : nav0 * totSh1 ≤ nav1 * totSh0)
     (h12 : nav1 * totSh2 ≤ nav2 * totSh1)
@@ -149,8 +139,7 @@ theorem nav_monotone_pos_nav {nav0 totSh0 nav1 totSh1 : Nat}
   · simp [h0] at hLt
   · exact hp
 
-/-- **Redemption Monotonicity (`nav_monotone_implies_redemption_monotone`)**:
-    Non-decreasing per-share NAV (`nav0 * totSh1 ≤ nav1 * totSh0`) with `0 < totSh0`, `0 < totSh1`
+/-- Non-decreasing per-share NAV (`nav0 * totSh1 ≤ nav1 * totSh0`) with `0 < totSh0`, `0 < totSh1`
     implies non-decreasing floored redemption for any fixed share count `sh`. -/
 theorem nav_monotone_implies_redemption_monotone {nav0 totSh0 nav1 totSh1 : Nat} (sh : Nat)
     (hTot0 : 0 < totSh0) (hTot1 : 0 < totSh1)
@@ -454,7 +443,7 @@ theorem redemptionOf_sum_le_nav (shs : List Nat) (totSh nav : Nat)
 
 /-! ### 3. Parametric `Chain` `Nodup` Receipt-Pool Bounding Toolkit -/
 
-/-- **Parametric `Nodup` Receipt-Pool Boundedness Invariant (`ReceiptPoolBounded`)**:
+/-- Parametric `Nodup` Receipt-Pool Boundedness Invariant (`ReceiptPoolBounded`):
     1. Every live receipt for `poolKey` with `0 < receiptShares r` implies `c.accts poolKey = some pAcct`
        satisfying `isPoolOrClosed pAcct` (pass `isPool` when pools cannot be closed).
     2. Whenever `c.accts poolKey = some pAcct` satisfies `isPool pAcct`, for every `Nodup` list
@@ -478,7 +467,7 @@ def ReceiptPoolBounded
     (∀ rKey ∈ rKeys, ∃ rAcct, c.accts rKey = some rAcct ∧ isReceipt poolKey rAcct) →
     (rKeys.map (fun k => receiptShares (c.acctOrEmpty k))).sum ≤ poolTotalShares pAcct)
 
-/-- Universal `ReceiptPoolBounded` across every `poolKey : Pubkey` on `Chain` `c`. -/
+/-- `ReceiptPoolBounded` across every `poolKey : Pubkey` on `Chain` `c`. -/
 def AllReceiptPoolsBounded
     (isPool isPoolOrClosed : ChainAcct → Prop) (poolTotalShares : ChainAcct → Nat)
     (isReceipt : Pubkey → ChainAcct → Prop) (receiptShares : ChainAcct → Nat) (c : Chain) : Prop :=
@@ -517,8 +506,7 @@ theorem receiptPoolBounded_of_no_receipts {poolKey : Pubkey} {c : Chain}
     obtain ⟨rAcct, hGet, hRec⟩ := hAll k (by simp)
     exact absurd hRec (hNone k rAcct hGet)
 
-/-- **Single-Receipt Corollary (`receiptPoolBounded_implies_single_le_total`)**:
-    Any live receipt `rAcct` for live pool `pAcct` satisfies `receiptShares rAcct ≤ poolTotalShares pAcct`,
+/-- Any live receipt `rAcct` for live pool `pAcct` satisfies `receiptShares rAcct ≤ poolTotalShares pAcct`,
     and hence `0 < receiptShares rAcct → 0 < poolTotalShares pAcct`. -/
 theorem receiptPoolBounded_implies_single_le_total
     {poolKey rKey : Pubkey} {c : Chain} {pAcct rAcct : ChainAcct}
@@ -533,8 +521,7 @@ theorem receiptPoolBounded_implies_single_le_total
     simpa [Chain.acctOrEmpty, hRec] using hSingle
   exact ⟨hLe, fun hPos => Nat.lt_of_lt_of_le hPos hLe⟩
 
-/-- **1-Call Preservation: Untouched (`receiptPoolBounded_of_untouched`)**:
-    Preserved whenever `poolKey` is unchanged and all live receipts in `c2` existed identically in `c1`. -/
+/-- Preserved whenever `poolKey` is unchanged and all live receipts in `c2` existed identically in `c1`. -/
 theorem receiptPoolBounded_of_untouched {poolKey : Pubkey} {c1 c2 : Chain}
     (hBnd : ReceiptPoolBounded isPool isPoolOrClosed poolTotalShares isReceipt receiptShares poolKey c1)
     (hPoolSame : c2.accts poolKey = c1.accts poolKey)
@@ -550,8 +537,7 @@ theorem receiptPoolBounded_of_untouched {poolKey : Pubkey} {c1 c2 : Chain}
     rw [hSumEq]
     exact hBnd.2 rKeys pAcct hNodup (hPoolSame.symm.trans hp2) hLiveP hAll1
 
-/-- **1-Call Preservation: Monotone Pool Shares (`receiptPoolBounded_of_pool_shares_mono`)**:
-    Preserved when receipts are unchanged, `isPoolOrClosed` is preserved, and `poolTotalShares`
+/-- Preserved when receipts are unchanged, `isPoolOrClosed` is preserved, and `poolTotalShares`
     is non-decreasing (covers yield/donations, fee updates, dead shares, and pool closing). -/
 theorem receiptPoolBounded_of_pool_shares_mono {poolKey : Pubkey} {c1 c2 : Chain}
     (hBnd : ReceiptPoolBounded isPool isPoolOrClosed poolTotalShares isReceipt receiptShares poolKey c1)
@@ -572,8 +558,7 @@ theorem receiptPoolBounded_of_pool_shares_mono {poolKey : Pubkey} {c1 c2 : Chain
     rw [hSumEq]
     exact Nat.le_trans (hBnd.2 rKeys p1 hNodup hp1 hLiveP1 hAll1) hTotLe
 
-/-- **1-Call Preservation: Mint / Top-Up / Brand-New Receipt Init (`receiptPoolBounded_of_mint`)**:
-    Handles BOTH existing receipt top-up (`Or.inl`) and brand-new receipt initialization (`Or.inr`)
+/-- Handles both existing receipt top-up (`Or.inl`) and brand-new receipt initialization (`Or.inr`)
     when `poolTotalShares pPre + delta ≤ poolTotalShares pPost` and all other receipts are unchanged. -/
 theorem receiptPoolBounded_of_mint
     {poolKey targetKey : Pubkey} {c1 c2 : Chain} {pPre pPost rPost : ChainAcct} {delta : Nat}
@@ -620,8 +605,7 @@ theorem receiptPoolBounded_of_mint
     have hPreLe := hBnd.2 rKeys pPre hNodup hPoolPre hPoolPreLive hAll1
     rw [hSumEq]; omega
 
-/-- **1-Call Preservation: Burn / Redeem (`receiptPoolBounded_of_burn`)**:
-    Handles both partial/full burn (`receiptShares rPost + delta ≤ receiptShares rPre`) and
+/-- Handles both partial/full burn (`receiptShares rPost + delta ≤ receiptShares rPre`) and
     burn-and-close when `poolTotalShares pPre - delta ≤ poolTotalShares pPost` and all other
     receipts are unchanged. -/
 theorem receiptPoolBounded_of_burn
@@ -669,8 +653,7 @@ theorem receiptPoolBounded_of_burn
     rw [hAtPre] at hPreLe
     rw [hSumEq]; omega
 
-/-- **1-Call Preservation: Close Zero-Share Receipt (`receiptPoolBounded_of_close_zero_receipt`)**:
-    Preserved when a (zero-share) receipt `targetKey` transitions to a closed/non-receipt account
+/-- Preserved when a (zero-share) receipt `targetKey` transitions to a closed/non-receipt account
     while `poolKey` and all other receipts are unchanged. -/
 theorem receiptPoolBounded_of_close_zero_receipt {poolKey targetKey : Pubkey} {c1 c2 : Chain}
     (hBnd : ReceiptPoolBounded isPool isPoolOrClosed poolTotalShares isReceipt receiptShares poolKey c1)
@@ -682,8 +665,7 @@ theorem receiptPoolBounded_of_close_zero_receipt {poolKey targetKey : Pubkey} {c
   receiptPoolBounded_of_untouched hBnd hPoolSame fun rKey r2 hr2 hRec =>
     hOtherRecSame rKey r2 (fun hEq => hNotRecPost r2 (hEq ▸ hr2) hRec) hr2 hRec
 
-/-- **1-Call Preservation: Brand-New Pool Init (`receiptPoolBounded_of_init_pool`)**:
-    When `poolKey` was not `isPoolOrClosed` in `c1` and is initialized in `c2`, Clause 1 forces
+/-- When `poolKey` was not `isPoolOrClosed` in `c1` and is initialized in `c2`, Clause 1 forces
     every pre-existing live receipt for `poolKey` to have `0` shares, preserving the bound. -/
 theorem receiptPoolBounded_of_init_pool {poolKey : Pubkey} {c1 c2 : Chain} {pPost : ChainAcct}
     (hBnd : ReceiptPoolBounded isPool isPoolOrClosed poolTotalShares isReceipt receiptShares poolKey c1)
@@ -705,9 +687,8 @@ theorem receiptPoolBounded_of_init_pool {poolKey : Pubkey} {c1 c2 : Chain} {pPos
 
 /-! ### 4. Global Share-Pool Solvency Bridge -/
 
-/-- **Global Share-Pool Solvency (`receiptPoolBounded_proRata_solvency`)**:
-    For any live pool `pAcct` (`0 < poolTotalShares pAcct`) and any `Nodup` list of live receipts,
-    the sum of individual floored redemptions NEVER exceeds `nav`. -/
+/-- For any live pool `pAcct` (`0 < poolTotalShares pAcct`) and any `Nodup` list of live receipts,
+    the sum of individual floored redemptions never exceeds `nav`. -/
 theorem receiptPoolBounded_proRata_solvency
     {poolKey : Pubkey} {c : Chain} {pAcct : ChainAcct}
     (rKeys : List Pubkey) (nav : Nat)

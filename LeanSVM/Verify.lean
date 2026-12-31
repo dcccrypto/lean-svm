@@ -46,7 +46,6 @@ import LeanSVM.Verify.TypedArray
 import LeanSVM.Verify.TypedCpi
 import LeanSVM.Verify.TypedCodec
 import LeanSVM.Verify.TypedProgramCore
-import LeanSVM.Verify.TypedProgram
 import LeanSVM.Verify.TxCommitFrameCore
 import LeanSVM.Verify.TxCommitFrame
 import LeanSVM.Verify.FrameAutoCore
@@ -89,6 +88,7 @@ import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.PassedWalkCommand
 import LeanSVM.Verify.PassedWalkAttempt
 import LeanSVM.Verify.StepHandler
+import LeanSVM.Verify.StepHandlerAnswers
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TypedRecord
 import LeanSVM.Verify.TransactionHandlerWorks
@@ -153,7 +153,6 @@ import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.ReadBytesInverse
 import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.SlotFrameAuto
-import LeanSVM.Verify.TokenTransferAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.DispatchFrameTactic
 import LeanSVM.Verify.CpiStageTactic

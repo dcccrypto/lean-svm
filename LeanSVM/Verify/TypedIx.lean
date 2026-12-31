@@ -1,6 +1,6 @@
 /-
   LeanSVM.Verify.TypedIx
-  Zero-Overhead Typed Instruction-Data Decoders & `TxSlotBundle` / `serializeTx` Readback (`Gap 8`):
+  Typed instruction-data decoders & `TxSlotBundle` / `serializeTx` Readback:
     1. `@[inline]` wraparound-free decoders: `ixRequireMinLen`, `ixReadU8`, `ixReadU16`,
        `ixReadU32`, `ixReadU64`, `ixReadOptU8`, `ixReadOptU64`, `ixReadPubkey`
        (all accepting optional `err : UInt64 := Err.invalidInstructionData`).
@@ -9,9 +9,6 @@
     3. Direct `serializeTx` & `TxSlotBundle` readback lemmas bridging directly to
        `ixData : ByteArray` (both at `b.sPre` and across `MemStackOr` / `AccMemUnchanged`).
     4. Self-contained pure-kernel smoke test (`smoke_typed_ix_decode`).
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.TxUnpack
 import LeanSVM.Verify.MonadPres
@@ -507,11 +504,10 @@ theorem ixSlice_len_toNat : b.ixSlice.len.toNat = ixData.size := by
 
 theorem ixSpanValid : SpanValid b.ixSlice.ptr b.ixSlice.len := by
   have hNoWrap := b.hB.2.2
-  have hSt : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hBase := afterAccsPtr_add8_toNat b.hB
   change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat = _ at hBase
   rw [SpanValid, b.ixSlice_len_toNat]
-  change STACK_MEM_HI.toNat ≤ (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat ∧
+  change ACC_MEM_LO.toNat ≤ (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat ∧
     (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat + ixData.size < 2 ^ 64
   exact ⟨by omega, by omega⟩
 

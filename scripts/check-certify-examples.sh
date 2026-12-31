@@ -39,8 +39,8 @@ for name in shapeADirect shapeA shapeB shapeBClock parseIxRead parseIxNextAccWri
   lake env .lake/build/bin/lean-svm build Examples.HelperWalkReplay "$decl" -o "$elf" --certify
   lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
     --check-frame-layout "$elf" >"$elf.frame.log"
-  # The spill check does not yet follow these two (lean-svm#266): the refusal is expected.
-  if [[ $name == callerBoxSlotsShape || $name == dataWriteHelperWalkShape ]]; then
+  # The spill check does not yet follow values through a stack buffer (lean-svm#266): the refusal is expected.
+  if [[ $name == callerBoxSlotsShape ]]; then
     if lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
         --check-spill "$elf" >"$elf.spill.log" 2>&1; then
       echo "$name now passes --check-spill: remove it from the expected refusals" >&2

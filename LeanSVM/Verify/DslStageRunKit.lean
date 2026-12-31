@@ -164,7 +164,7 @@ private theorem ixProg_unchanged_of_dirtyData (b : TxSlotBundle c ms sg ix pid m
   have prog := ixProg_spanValid b
   intro x hx
   unfold inSpan at hx
-  have hStack : STACK_MEM_HI.toNat ≤ x.toNat := Nat.le_trans prog.1.1 hx.1
+  have hStack : STACK_MEM_HI.toNat ≤ x.toNat := Nat.le_trans (stackHi_le_of_accLo prog.1.1) hx.1
   have hAfter : (afterAccsPtr ACC_MEM_LO b.specs).toNat =
       ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
     b.validInput.accPtr_toNat (Nat.le_refl _)
@@ -205,8 +205,8 @@ private theorem ixProg_unchanged_of_dirtyData (b : TxSlotBundle c ms sg ix pid m
     unfold inSpanNat at span
     omega
 
-/-- **Zero-Obligation Mid-Pipeline `Query.Decodes`**:
-    For ANY `MemStackOr b.sPre sMid (dirtyData b preDirty)`, immediately reconstructs
+/-- `Query.Decodes` in the middle of a pipeline, with nothing to prove: for any
+    `MemStackOr b.sPre sMid (dirtyData b preDirty)`, reconstructs
     `Query.Decodes l (midInputs b index sMid) (slotCursor b index) sMid`. -/
 theorem decodeSlots_dirty (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ i, b.nonDup (index i) = true)

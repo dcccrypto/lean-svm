@@ -100,18 +100,12 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
       (memReadU64 prop (info.infoPtr + 16)).toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∧
       memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN ∧
       (memReadU64 prop (info.infoPtr + 16) ≤ info.dataLen ∨
-        (memReadU64 prop (info.infoPtr + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat))
-    (recorded : ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+        (memReadU64 prop (info.infoPtr + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)) :
     cpiDataLensValid mem prop inv (cpiActiveInfos mem inv) = true := by
   refine List.all_eq_true.mpr fun info listed => ?_
   obtain ⟨now, size, both, grows, max, small⟩ := same info (cpiActiveInfos_mem listed)
   have kept := cpiGrowthOk_of_small inv info _ small
   rw [← now, beq_self_eq_true, Bool.true_or, Bool.true_and]
-  refine Bool.and_eq_true_iff.mpr ⟨?_, ?_⟩
-  · split
-    · rfl
-    · exact decide_eq_true (recorded info (cpiActiveInfos_mem listed) _ (by assumption))
   split
   · rfl
   · simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -121,16 +115,6 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
         simp only [cpiLensAgree, both, beq_self_eq_true, Bool.true_or]
       simp only [Bool.and_eq_true, decide_eq_true_eq]
       exact ⟨⟨⟨size, agree⟩, grows⟩, max⟩
-
-/-- Infos of caller accounts are within the growth bound of the recorded lengths. -/
-theorem recorded_of {s : SvmState} (slots : inv.callerSlots = s.callerSlots)
-    (caller : ∀ info ∈ inv.infos, ∃ q a, info = expectedCpiInfo s q a ∧ CallerAccount s a) :
-    ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
-  intro info listed cs found
-  obtain ⟨q, a, rfl, account⟩ := caller info listed
-  rw [slots] at found
-  exact account.2.2.2.length found
 
 /-- A group that signs for a key is a valid group. -/
 theorem seeds_valid {key group : Ptr} (one : inv.seedsLen = 1) (at_ : inv.seedsPtr = group)
@@ -261,12 +245,13 @@ private theorem asked_one (R : Ready b s) (full : b.nonDup j = true)
     rw [wire.metas]
     rfl
   have h56 := ptr_add (b := s.stackSp) 56 56 (by omega)
+  have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have h72 : (s.stackSp + 56 + 16).toNat = s.stackSp.toNat + 72 := by
     rw [ptr_add 16 16 (by omega), h56]
   refine ⟨infos, fun x hx => wire.above x (Nat.le_trans (Nat.le_of_eq at_) hx),
     system_of (es := es) (groups := group) (count := 1) R full system fit' wire, wire.dataPtr, wire.dataLen, ?_,
     ?_, ?_, scratch.txAlloc, h56, ?_⟩
-  · refine resolveDefaultCpiInfos_metas1 u.mem inv info [] infos len_ ptr ?_
+  · refine resolveDefaultCpiInfos_metas1 u.mem inv info [] infos len_ ptr ?_ ?_
     have key : memReadU64 u.mem inv.metasPtr = AccountView.keyPtr (b.slotPtr i.val) := by
       have h := wire.metas
       change decodeCpiMetas u.mem inv.metasPtr inv.metasLen.toNat = _ at h
@@ -274,6 +259,21 @@ private theorem asked_one (R : Ready b s) (full : b.nonDup j = true)
       exact congrArg CpiAccountMeta.pubkeyPtr (List.cons.inj h).1
     rw [key]
     exact memEq32_self ..
+    have table : inv.callerSlots = s.callerSlots := wire.origDataLens
+    have key : memReadU64 u.mem inv.metasPtr = AccountView.keyPtr (b.slotPtr i.val) := by
+      have h := wire.metas
+      change decodeCpiMetas u.mem inv.metasPtr inv.metasLen.toNat = _ at h
+      rw [len_] at h
+      exact congrArg CpiAccountMeta.pubkeyPtr (List.cons.inj h).1
+    have bytes : memReadBytes u.mem (AccountView.keyPtr (b.slotPtr i.val)) 32 =
+        memReadBytes s.mem (AccountView.keyPtr (b.slotPtr i.val)) 32 := by
+      have := DslCreateRecord.slot_bounds b G.full
+      refine SplTokenSpecs.keyBytes_of_above (by omega) (by omega) fun x hx => ?_
+      exact wire.above x (Nat.le_trans (Nat.le_of_eq at_) (Nat.le_trans fit (Nat.le_trans high hx)))
+    have none_ := (R.rights G).1.plain.2
+    unfold cpiNoProgramRecord at none_ ⊢
+    rw [table, key, bytes]
+    exact none_
   · exact callee_signer some_ ptr first rfl rfl (.inr signed)
   · refine callee_writable some_ ptr first rfl rfl ?_
     exact (congrArg Prod.snd rights).trans (G.write rfl).1
@@ -346,12 +346,7 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
         rw [infos] at h
         obtain rfl := List.mem_singleton.mp h
         exact lamports
-      have recorded := recorded_of (s := s) (inv := (layoutOf b s es group 1).call.inv u) wire.origDataLens
-        (fun info h => by
-          rw [infos] at h
-          obtain rfl := List.mem_singleton.mp h
-          exact ⟨_, _, rfl, (R.slot G.full).2.1⟩)
-      refine ⟨prop, lens_valid (fun i' h => ?_) recorded, answered, balanced⟩
+      refine ⟨prop, lens_valid (fun i' h => ?_), answered, balanced⟩
       rw [infos] at h
       obtain rfl := List.mem_singleton.mp h
       have h80 := ptr_add (b := b.slotPtr i.val) ABI.accDataLenOffset 80 (by omega)

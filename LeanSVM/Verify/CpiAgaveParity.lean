@@ -402,7 +402,7 @@ theorem case4a_onCurve_seed_rejected_and_offCurve_succeeds :
       unfold sysInvokeSignedC
       have hG : (ixPtr == 0 || ((2 : UInt64) != 0 && infosPtr == 0) ||
           decide ((2 : UInt64) > 255)) = false := by decide
-      simp only [hG, Bool.false_eq_true, ↓reduceIte]
+      simp only [hG]
       have hInv : decodeCpiInvocation (prepState .onCurve).mem ixPtr infosPtr 2 signerSeedsPtr 1
           (prepState .onCurve).callerProgramId (prepState .onCurve).txDataAllocated
           (prepState .onCurve).callerSlotPrivileges (prepState .onCurve).slot
@@ -557,18 +557,15 @@ theorem case8_nonempty_callerSlots_escalation_rejection_inhabited :
         cases hAll
     have hSlotsW : invEscW.callerSlots = [] ∨
         ∀ cs, cpiCallerSlotLookup sEscW.mem invEscW mEscW.pubkeyPtr = some cs →
-          ((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 &&
-            !cs.isExecutable) = false := by
+          (cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 = false := by
       right
       intro cs hLk
       have hAll : (cpiCallerSlotLookup sEscW.mem invEscW mEscW.pubkeyPtr).all
-          (fun c => !((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem c.info).2 &&
-            !c.isExecutable)) = true := by
+          (fun c => !(cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem c.info).2) = true := by
         decide +kernel
       rw [hLk] at hAll
       simp only [Option.all_some] at hAll
-      cases hB : ((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 &&
-          !cs.isExecutable)
+      cases hB : (cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2
       · rfl
       · rw [hB] at hAll
         cases hAll

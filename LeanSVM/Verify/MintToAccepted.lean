@@ -206,27 +206,20 @@ theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint d
       exact ⟨m, d, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length, op, value,
         ⟨m₀, m₁, m₂, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1⟩, three⟩
 
-/-- Each account of the instruction is found by its key. -/
+/-- Each account of the instruction is found by its key. The authority may be a program: the runtime then takes its
+own record of it, which has the same key and signs the same. -/
 theorem resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey} {amount : UInt64}
-    {m d a : CpiAccountInfo} (s : Shown mem inv c mint dst auth amount m d a) (apart : [mint, dst, auth].Nodup)
-    (pointer : inv.metasPtr ≠ 0) : resolveDefaultCpiInfos mem inv = some [m, d, a] := by
+    {m d a : CpiAccountInfo} (s : Shown mem inv c mint dst auth amount m d a)
+    (at_ : Presents mem inv splTokenProgId (data amount) (accounts mint dst auth) c) (apart : [mint, dst, auth].Nodup)
+    (pointer : inv.metasPtr ≠ 0) :
+      ∃ r, resolveDefaultCpiInfos mem inv = some [m, d, r] ∧ memReadPubkey mem r.keyPtr = auth ∧
+        ∀ i, cpiCalleeIsSigner mem inv i r = cpiCalleeIsSigner mem inv i a := by
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, not_false_eq_true, List.nodup_nil,
     and_true] at apart
   obtain ⟨⟨md, ma⟩, da⟩ := apart
-  obtain ⟨m₀, m₁, m₂, metas, k₀, k₁, k₂⟩ := s.metas
-  have eq (p q : UInt64) (j k : Pubkey) (hp : memReadPubkey mem p = j) (hq : memReadPubkey mem q = k) :
-      memEq32 mem p q = decide (j = k) := by
-    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, hp, hq, decide_eq_true_iff]
-  unfold resolveDefaultCpiInfos
-  rw [metas, s.infos, s.count]
-  have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-    rw [beq_eq_false_iff_ne.mpr pointer]
-    decide
-  rw [no]
-  simp only [Bool.false_eq_true, ↓reduceIte, resolveCpiMetaInfos, List.find?_cons,
-    eq _ _ _ _ s.mintAt.key k₀, eq _ _ _ _ s.mintAt.key k₁, eq _ _ _ _ s.dstAt.key k₁, eq _ _ _ _ s.mintAt.key k₂,
-    eq _ _ _ _ s.dstAt.key k₂, eq _ _ _ _ s.authAt.key k₂, decide_true, decide_eq_false md, decide_eq_false ma,
-    decide_eq_false da]
+  obtain ⟨r, found, key, -, signs⟩ := at_.resolve_written_pair s.infos ⟨s.mintAt.key, s.dstAt.key, s.authAt.key⟩
+    s.metas s.count pointer md da
+  exact ⟨r, found, key, signs ma⟩
 
 /-! ### Accepted and ready -/
 
@@ -253,8 +246,9 @@ private theorem room {a b : UInt64} (h : decide (a + b < a) = false) : a.toNat +
 /-- What an accepted call passed, at the level of the memory, and what it wrote. -/
 theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
     {amount : UInt64} {m d a : CpiAccountInfo} (s : Shown mem inv c mint dst auth amount m d a)
+    (at_ : Presents mem inv splTokenProgId (data amount) (accounts mint dst auth) c)
     (apart : [mint, dst, auth].Nodup) (accepted : defaultCpiHandler mem inv = (0, mem')) :
-    resolveDefaultCpiInfos mem inv = some [m, d, a] ∧ MintReady c mint dst auth amount ∧
+    MintReady c mint dst auth amount ∧
     mem' = memWriteU64 (memWriteU64 mem (m.dataPtr + 36) (memReadU64 mem (m.dataPtr + 36) + amount))
       (d.dataPtr + 64) (memReadU64 mem (d.dataPtr + 64) + amount) := by
   have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr (by
@@ -274,8 +268,7 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     unfold defaultCpiHandler at accepted
     rw [none_] at accepted
     exact absurd (Prod.mk.inj accepted).1 (by decide)
-  have found := resolved s apart pointer
-  refine ⟨found, ?_⟩
+  obtain ⟨r, found, keyR, -⟩ := resolved s at_ apart pointer
   unfold defaultCpiHandler at accepted
   simp only [notSystem, isToken, one, nine, s.op, s.amount, found, Bool.false_eq_true, ↓reduceIte,
     show ((7 : UInt8) == 3) = false by decide, show ((7 : UInt8) == 12) = false by decide,
@@ -316,7 +309,7 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
         rw [← wmint, (memEq32_iff_memReadPubkey ..).mp dstMint]
         exact s.mintAt.key
       · rw [← w4, (memEq32_iff_memReadPubkey ..).mp authKey]
-        exact s.authAt.key
+        exact keyR
 
 /-- If the token program accepts, the mint and the destination were as it asks. -/
 theorem ready_of_accepted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
@@ -324,7 +317,7 @@ theorem ready_of_accepted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c
     (apart : [mint, dst, auth].Nodup) (accepted : defaultCpiHandler mem inv = (0, mem')) :
     MintReady c mint dst auth amount := by
   obtain ⟨m, d, a, s⟩ := shown at_
-  exact (inverted s apart accepted).2.1
+  exact (inverted s at_ apart accepted).1
 
 /-- With the accounts ready and the privileges of the instruction, the token program accepts. -/
 theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
@@ -343,15 +336,16 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
   obtain ⟨⟨dstOwned, dstSize, dstMint⟩, ⟨mintOwned, mintSize⟩, ⟨authSome, authIs⟩, ⟨mintInit, dstInit⟩,
     ⟨supply, credit⟩⟩ := ready
   obtain ⟨w45, w0, w4, w36, w108, wmint, w64⟩ := ready_words s.mintAt s.dstAt mintSize dstSize
+  obtain ⟨r, found, keyR, signsR⟩ := resolved s at_ apart pointer
   exact ⟨_, ConstructiveTokenOpsAuto.mintTo_handler_succeeds s.token (UInt64.le_iff_toNat_le.mpr (by
       rw [s.length]
-      decide)) s.op (resolved s apart pointer) writeMint writeDst signs
+      decide)) s.op found writeMint writeDst ((signsR 2).trans signs)
     ((memEq32_iff_memReadPubkey ..).mpr (by rw [s.mintAt.owner, program, mintOwned]))
     ((memEq32_iff_memReadPubkey ..).mpr (by rw [s.dstAt.owner, program, dstOwned]))
     (UInt64.toNat_inj.mp (by rw [s.mintAt.size, mintSize]; rfl))
     (UInt64.toNat_inj.mp (by rw [s.dstAt.size, dstSize]; rfl))
     (w45.trans mintInit) (w0.trans authSome)
-    ((memEq32_iff_memReadPubkey ..).mpr (by rw [w4, authIs, s.authAt.key]))
+    ((memEq32_iff_memReadPubkey ..).mpr (by rw [w4, authIs, keyR]))
     (w108.trans dstInit)
     ((memEq32_iff_memReadPubkey ..).mpr (by
       rw [wmint, s.mintAt.key]
@@ -403,7 +397,7 @@ theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {mi
     · exact (declared 0 _ m' rfl (by rw [infos]; rfl)).1 rfl
     · exact (declared 1 _ d' rfl (by rw [infos]; rfl)).1 rfl
     · exact (declared 2 _ a' rfl (by rw [infos]; rfl)).2 rfl
-  have writes := (inverted s apart accepted).2.2
+  have writes := (inverted s shown_ apart accepted).2
   have member : m ∈ inv.infos ∧ d ∈ inv.infos := by
     rw [s.infos]
     exact ⟨List.mem_cons_self, List.mem_cons_of_mem _ List.mem_cons_self⟩
@@ -514,7 +508,7 @@ theorem minted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Chain
   obtain ⟨rfl, rfl, rfl⟩ : m' = m ∧ d' = d ∧ a' = a := by
     have := s.infos.symm.trans infos
     simpa using this
-  obtain ⟨-, ready, writes⟩ := inverted s apart accepted
+  obtain ⟨ready, writes⟩ := inverted s at_ apart accepted
   have pinned (info : CpiAccountInfo) (member : info ∈ inv.infos) (high : info.lamportsPtr.toNat + 8 ≤ 2 ^ 64) :
       info.ownerPtr.toNat + 32 ≤ 2 ^ 64 := by
     have p := at_.pinned info member

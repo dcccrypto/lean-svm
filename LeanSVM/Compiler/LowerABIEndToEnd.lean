@@ -455,6 +455,47 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
           exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
+/-- A return in an inlined tail call of the entry function, with its error value proven non-zero by the
+    register facts: the facts version of the return that `checkInlineRet` accepts. -/
+def checkUnwindReturnFacts (facts : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .inline && match n.kont with
+  | .loop i ds => LowerInline.checkUnwind ctx n ds &&
+      LowerReturn.checkReturnFacts facts ctx {n with rule := .ret, kont := .direct i}
+  | .direct _ => false
+
+theorem checkUnwindReturnFacts_step (facts : List RegFact) (ctx : LowerCtx) (n : LowerNode)
+    (h : checkUnwindReturnFacts facts ctx n = true)
+    {ks : List CallFrameRel} {x : Input} {ms : MonoState} {ic : IRCursor} {cs : List IRCursor}
+    (hr : StateRelWith abiK ctx n ks x ms ic cs) (hfacts : FactsHold facts ic.st) :
+    InlineLift.NodeStep ctx n x ms ic cs := by
+  obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+  split at h
+  next i ds hm =>
+    obtain ⟨hu, h⟩ := Bool.and_eq_true_iff.mp h
+    refine InlineLift.unwind_step hm hu hr fun hr => ?_
+    have ht := h
+    simp only [LowerReturn.checkReturnFacts, Bool.and_eq_true, decide_eq_true_eq] at ht
+    have hdepth : n.callDepth? = some 0 := ht.1.1.2
+    have hi : i = none := by cases ht.1.1.1.2; rfl
+    subst i
+    obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, hblk, hm, hh, hsp, hro, hv, hj⟩ := hr
+    have hzero : ks = [] := List.length_eq_zero_iff.mp (hd 0 hdepth)
+    subst ks
+    change ABIFramesScoped ctx x _ ic n.irLoc.helperLabel? (.direct none) k [] cs at hk
+    cases hk with
+    | base hfr _ _ =>
+      have hknil : k = [] := List.length_eq_zero_iff.mp (Frames.length hfr)
+      subst k
+      have hcs := (LowerHelperABI.abi_empty (ic := ic) hfr).2
+      subst cs
+      have hp : StateRel ctx {n with rule := .ret, kont := .direct none} [] x ms ic [] :=
+        ⟨code, env, [], mc, hms, hc, KontRel.nil, hd, hf, hb, hblk, hm, hh, hsp, hro, hv, hj⟩
+      have hs := LowerReturn.checkReturnFacts_sound _ ctx _ h [] x ms ic [] hp hfacts
+      refine ⟨hs.1, ?_⟩
+      intro code' env' k' mc' hstep
+      exact False.elim (hs.2 code' env' k' mc' hstep)
+  next => contradiction
+
 def checkABICoreFactsCert (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   ((checkABICore ctx n || LowerValue.checkReuseCert rf ctx n || ScalarLift.checkFactsCert rf ctx n) ||
@@ -462,7 +503,8 @@ def checkABICoreFactsCert (rf : RegFactsCert)
    checkScalarizedOkReturn ctx n fs ||
      checkFallibleReturnLiftFacts fs ctx n ||
      InlineLift.checkBoolJoinedStepReturn ctx n fs ||
-     (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
+     (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
+     checkUnwindReturnFacts fs ctx n)) ||
   checkNarrowNodeCert nf ctx n
 
 def checkABICoreFactsCertWithTbl (tbl : ABITables)
@@ -473,7 +515,8 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables)
    checkScalarizedOkReturnWith tbl ctx n fs ||
      checkFallibleReturnLiftFactsWith tbl fs ctx n ||
      InlineLift.checkBoolJoinedStepReturn ctx n fs ||
-     (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
+     (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
+     checkUnwindReturnFacts fs ctx n)) ||
   checkNarrowNodeCert nf ctx n
 
 theorem checkABICoreFactsCertWithTbl_build (rf : RegFactsCert)
@@ -502,7 +545,19 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
         · apply reuse_simulation (K := abiK) (fun hloc hflow hk => ?_) hr
           simpa only [abiK, abiScopedK, hloc, hflow.1] using hk
       · exact ScalarLift.checkFacts_sound ctx n hf
-    · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
+    · obtain hret | hun := Bool.or_eq_true_iff.mp hret
+      rotate_left
+      · intro ks x ms ic cs hr _
+        obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
+        have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
+          obtain ⟨_, _, _, _, _, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _⟩ := hr
+          exact cursor_atLoc (hfacts ic List.mem_cons_self) hf hb hblk hstmts
+        obtain ⟨ht, hn⟩ := checkUnwindReturnFacts_step _ ctx n hun hr hhere
+        refine ⟨ht, fun code env k mc hs => ?_⟩
+        obtain ⟨j, hj, n', ks', ic', cs', hnode, hseg, hr'⟩ := hn code env k mc hs
+        exact ⟨j, hj, n', ks', ic', cs', hnode, hseg,
+          withFacts_rel.mpr ⟨hr', StackSegs_preserves_facts (compute_checked ctx.target) hseg hfacts⟩⟩
+      obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
       · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
         · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
           · exact checkScalarizedOkReturnFacts_sound ctx n hs

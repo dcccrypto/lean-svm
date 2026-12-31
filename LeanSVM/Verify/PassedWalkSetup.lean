@@ -146,11 +146,6 @@ theorem passed_facts (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.lengt
       u64_add_toNat_noWrap (show (b.slotPtr (prefixIndex n count r.2).val).toNat + 8 < 2 ^ 64 by omega)
     rw [key]
     omega
-  · have info := b.slot_info (passed_full (pid := pid) bounds lt nd)
-    have high : (b.slotPtr (n + k)).toNat + (88 : UInt64).toNat < 2 ^ 64 :=
-      Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)) info.2.1
-    rw [AccountView.nextPassed_bind]
-    exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok info.1 high u,
-      nextCursor_slot b uFrame inMs⟩
+  · exact nextPassed_slot b uFrame inMs (passed_full (pid := pid) bounds lt nd)
 
 end LeanSVM.Verify.PassedWalk

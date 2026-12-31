@@ -56,8 +56,8 @@ def elfInput (so : ByteArray) (s : SvmState) : Input :=
     rodataBase := elfRodataBase so
     hostState := s.toMeta }
 
-/-- A check of the Solana runtime that `EntryStep` does not make: no account grew by more than 10240 bytes. A
-read-only account cannot grow at all. -/
+/-- A check of the Solana runtime: no account grew by more than 10240 bytes. `EntryStep` does not ask it, because it
+follows from `EndAccepted` and what the calls return (`lengthsOk_of_returns`). -/
 def LengthsOk (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (post : SvmState) : Prop :=
   ∀ (i : Nat) (m : TxAccMeta) (spec : SerializedAccSpec),
     metas[i]? = some m → (txAccSpecs c metas signers)[i]? = some spec →
@@ -96,7 +96,6 @@ structure ElfRan (so : ByteArray) (c : Chain) (metas : List TxAccMeta)
   runs : RawMachineHalts (elfText so) (elfRodata so)
     (elfInput so (instrStart c metas signers data progId cpi linked returns)) z
   succeeded : z.retCode = 0
-  lengths : LengthsOk c metas signers (machineSvmState z)
   /-- Solana accepts what the instruction did with owners and lengths. -/
   accepted : EndAccepted c metas signers progId (machineSvmState z)
 
@@ -141,14 +140,13 @@ def ElfStepSoundStatement : Prop :=
   ∀ (so : ByteArray) (d : Deployment), CertifiedElf so d.entrypoint →
     ∀ c e c', ElfStep so d c e c' → EntryStep d c e c'
 
-/-- And it does all that the program does. `LengthsOk` is a check of the runtime that the model does not make. -/
+/-- And it does all that the program does, if Solana accepts it. -/
 def ElfStepCompleteStatement : Prop :=
   ∀ (so : ByteArray) (d : Deployment), CertifiedElf so d.entrypoint →
     ∀ c metas signers data cpi linked returns post,
       SolanaFacts d.progId cpi linked returns c metas signers data →
       ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns signers →
       d.entrypoint ACC_MEM_LO (instrStart c metas signers data d.progId cpi linked returns) = .ok () post →
-      LengthsOk c metas signers post →
       EndAccepted c metas signers d.progId post →
       ElfStep so d c (.ours metas signers data post.cpiCalls) (commitIx c metas signers post)
 
@@ -162,8 +160,7 @@ def ElfAttemptStatement : Prop :=
     (d.ok → SeesOnlyTheCall d.cpi d.returns →
       ∃ z, RawMachineHalts (elfText so) (elfRodata so) (elfInput so d.start) z ∧
       z.retCode = 0 ∧ z.finalHost.cpiCalls = d.calls ∧
-      (LengthsOk d.c d.metas d.sg (machineSvmState z) →
-        d.committed = commitIx d.c d.metas d.sg (machineSvmState z)))
+      d.committed = commitIx d.c d.metas d.sg (machineSvmState z))
 
 /-! ## A called program -/
 

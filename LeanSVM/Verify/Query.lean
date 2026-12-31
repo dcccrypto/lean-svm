@@ -132,6 +132,66 @@ def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
   | .ok a => .ok a s
   | .error err => .err err s
 
+/-- Reading changes nothing: the run answers or fails, leaves the state as it was, and does not look at the handler of
+calls. -/
+def Reads {α : Type} (act : SolanaM α) : Prop :=
+  ∀ s : SvmState, ∃ r : Except UInt64 α, ∀ g, act { s with cpiHandler := g } = result { s with cpiHandler := g } r
+
+namespace Reads
+
+variable {α β : Type}
+
+theorem pure (x : α) : Reads (Pure.pure x : SolanaM α) := fun _ => ⟨.ok x, fun _ => rfl⟩
+
+/-- What a step answers, without its state. -/
+def outcome : SvmStep α → Except UInt64 α
+  | .ok a _ => .ok a
+  | .err e _ => .error e
+
+/-- A step that computes, `rfl` for a load or a check: under any handler it answers as it does under its own. -/
+theorem of_run {act : SolanaM α}
+    (run : ∀ s g, act { s with cpiHandler := g } = result { s with cpiHandler := g } (outcome (act s))) : Reads act :=
+  fun s => ⟨outcome (act s), run s⟩
+
+theorem fail (e : UInt64) : Reads (SolanaM.fail e : SolanaM α) := fun _ => ⟨.error e, fun _ => rfl⟩
+
+theorem require (b : Bool) (e : UInt64) : Reads (SolanaM.require b e) := fun _ =>
+  ⟨if b then .ok () else .error e, fun _ => by cases b <;> rfl⟩
+
+theorem bind {act : SolanaM α} {next : α → SolanaM β} (first : Reads act) (rest : ∀ a, Reads (next a)) :
+    Reads (act >>= next) := fun s => by
+  obtain ⟨r, run⟩ := first s
+  cases r with
+  | error e =>
+    exact ⟨.error e, fun g => by
+      change SolanaM.bind act next _ = _
+      unfold SolanaM.bind
+      rw [run g]
+      rfl⟩
+  | ok a =>
+    obtain ⟨r, then_⟩ := rest a s
+    exact ⟨r, fun g => by
+      change SolanaM.bind act next _ = _
+      unfold SolanaM.bind
+      rw [run g]
+      exact then_ g⟩
+
+theorem ite {c : Prop} [Decidable c] {yes no : SolanaM α} (y : Reads yes) (n : Reads no) :
+    Reads (if c then yes else no) := by split <;> assumption
+
+end Reads
+
+/-- The goal `Reads (run p)` of a query built from loads and checks, and `Reads act` of such a step. -/
+macro "query_reads" : tactic =>
+  `(tactic| (
+    intros
+    repeat' first
+      | exact LeanSVM.Verify.Query.Reads.require _ _
+      | exact LeanSVM.Verify.Query.Reads.of_run fun _ _ => rfl
+      | refine LeanSVM.Verify.Query.Reads.bind ?_ fun _ => ?_
+      | refine LeanSVM.Verify.Query.Reads.ite ?_ ?_
+      | split))
+
 end Query
 
 /-- A query reads accounts by role and requires at least `len` instruction bytes.
@@ -142,15 +202,18 @@ structure Query (ι : Type) (len : Nat) (α : Type) where
   /-- Every field reached before the first rejection fits the account. -/
   bounded : Query.Inputs ι → Prop
   valid : ∀ {x p s}, Query.Decodes len x p s → bounded x → run p s = Query.result s (eval x)
+  /-- Reading changes nothing. -/
+  onlyReads : ∀ p, Query.Reads (run p) := by query_reads
 
 namespace Query
 variable {ι : Type} {l : Nat} {α β : Type}
 
 /-- Retain a shared compiled helper when it implements the same computation. -/
 @[inline] def specialize (q : Query ι l α) (impl : Cursor ι → SolanaM α) (eq : q.run = impl) : Query ι l α :=
-  ⟨impl, q.eval, q.bounded, fun h => eq ▸ q.valid h⟩
+  ⟨impl, q.eval, q.bounded, fun h => eq ▸ q.valid h, eq ▸ q.onlyReads⟩
 
-@[inline] def pure (x : α) : Query ι l α := ⟨fun _ => Pure.pure x, fun _ => .ok x, fun _ => True, fun _ _ => rfl⟩
+@[inline] def pure (x : α) : Query ι l α := ⟨fun _ => Pure.pure x, fun _ => .ok x, fun _ => True, fun _ _ => rfl,
+    by query_reads⟩
 
 @[inline] def bind (q : Query ι l α) (f : α → Query ι l β) : Query ι l β :=
   ⟨fun p => q.run p >>= fun a => (f a).run p, fun x => q.eval x >>= fun a => (f a).eval x,
@@ -159,7 +222,7 @@ variable {ι : Type} {l : Nat} {α β : Type}
     simp only [Bind.bind, SolanaM.bind, q.valid h bound.1]
     cases res : q.eval x with
     | error => rfl
-    | ok a => exact (f a).valid h (bound.2 a res)⟩
+    | ok a => exact (f a).valid h (bound.2 a res), fun p => (q.onlyReads p).bind fun a => (f a).onlyReads p⟩
 
 instance : Monad (Query ι l) where
   pure := pure
@@ -170,12 +233,19 @@ instance : Monad (Query ι l) where
     (fun x => if b then yes.bounded x else no.bounded x), fun h => by
       cases b
       · exact no.valid h
-      exact yes.valid h⟩
+      exact yes.valid h, fun p => (yes.onlyReads p).ite (no.onlyReads p)⟩
+
+/-- The reads of a `branch`: those of the side taken. -/
+theorem branch_bounded {b : Bool} {yes no : Query ι l α} {x : Inputs ι} (taken : b = true → yes.bounded x)
+    (other : b = false → no.bounded x) : (branch b yes no).bounded x := by
+  cases b
+  · exact other rfl
+  · exact taken rfl
 
 @[inline] def check (b : Bool) (err : UInt64) : Query ι l Unit :=
   ⟨fun _ => SolanaM.require b err, fun _ => if b then .ok () else .error err, fun _ => True, fun _ _ => by
     cases b
-    all_goals rfl⟩
+    all_goals rfl, by query_reads⟩
 
 /-- An input-independent calculation can also run after a clock read. -/
 structure Scalar (α : Type) where
@@ -219,7 +289,8 @@ instance : Monad Scalar where
   Scalar.ite b body (Scalar.pure ())
 
 @[inline] def Scalar.query (v : Scalar α) : Query ι l α :=
-  ⟨fun _ => v.run, fun _ => v.eval, fun _ => True, fun _ _ => v.valid _⟩
+  ⟨fun _ => v.run, fun _ => v.eval, fun _ => True, fun _ _ => v.valid _,
+    fun _ _ => ⟨v.eval, fun _ => v.valid _⟩⟩
 
 @[inline] def Scalar.add (a b : UInt64) : Scalar UInt64 :=
   ⟨checkedAdd64 a b,
@@ -358,21 +429,24 @@ theorem Scalar.run_err_iff (v : Scalar α) (s : SvmState) (e : UInt64) :
   ⟨fun p => pubkeyEq (a.ptr p) (b.ptr p), fun x => .ok (decide (a.get x = b.get x)),
     fun x => a.fits x ∧ b.fits x, by
     intro x p s h fit
-    exact (pubkeyEq_ok_iff ..).mpr ⟨by rw [h.key a fit.1, h.key b fit.2], rfl⟩⟩
+    exact (pubkeyEq_ok_iff ..).mpr ⟨by rw [h.key a fit.1, h.key b fit.2], rfl⟩, by query_reads⟩
 
 @[inline] def writable (i : ι) : Query ι l Bool :=
-  ⟨fun p => AccountView.isWritable (p.slot i), fun x => .ok (x.writable i), fun _ => True, fun h _ => h.writable i⟩
+  ⟨fun p => AccountView.isWritable (p.slot i), fun x => .ok (x.writable i), fun _ => True, fun h _ => h.writable i,
+    by query_reads⟩
 
 @[inline] def signer (i : ι) : Query ι l Bool :=
-  ⟨fun p => AccountView.isSigner (p.slot i), fun x => .ok (x.signer i), fun _ => True, fun h _ => h.signer i⟩
+  ⟨fun p => AccountView.isSigner (p.slot i), fun x => .ok (x.signer i), fun _ => True, fun h _ => h.signer i,
+    by query_reads⟩
 
 @[inline] def size (i : ι) : Query ι l UInt64 :=
   ⟨fun p => AccountView.dataLen (p.slot i), fun x => .ok (UInt64.ofNat (x.acct i).data.size),
-    fun _ => True, fun h _ => h.size i⟩
+    fun _ => True, fun h _ => h.size i, by query_reads⟩
 
 /-- The account's balance in the header. -/
 @[inline] def lamports (i : ι) : Query ι l UInt64 :=
-  ⟨fun p => AccountView.lamports (p.slot i), fun x => .ok (x.acct i).lamports, fun _ => True, fun h _ => h.lamports i⟩
+  ⟨fun p => AccountView.lamports (p.slot i), fun x => .ok (x.acct i).lamports, fun _ => True, fun h _ => h.lamports i,
+    by query_reads⟩
 
 /-- Reject an account without lamports, because the runtime removes it at the end of the transaction.
 
@@ -389,11 +463,11 @@ theorem Scalar.run_err_iff (v : Scalar α) (s : SvmState) (e : UInt64) :
 open AccountView (dataPtr)
 @[inline] def byte (i : ι) (o : UInt64) : Query ι l UInt8 :=
   ⟨fun p => loadU8 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayRead (x.acct i).data o.toNat),
-    fun x => Fits x i o 1, fun h => h.byte i o⟩
+    fun x => Fits x i o 1, fun h => h.byte i o, by query_reads⟩
 
 @[inline] def tag (i : ι) (o : UInt64) : Query ι l UInt32 :=
   ⟨fun p => loadU32 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU32 (x.acct i).data o.toNat),
-    fun x => Fits x i o 4, fun h => h.tag i o⟩
+    fun x => Fits x i o 4, fun h => h.tag i o, by query_reads⟩
 
 /-- A little-endian `UInt16` field, read as its two bytes. -/
 @[inline] def u16 (i : ι) (o : UInt64) : Query ι l UInt16 :=
@@ -401,22 +475,23 @@ open AccountView (dataPtr)
 
 @[inline] def word (i : ι) (o : UInt64) : Query ι l UInt64 :=
   ⟨fun p => loadU64 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU64 (x.acct i).data o.toNat),
-    fun x => Fits x i o 8, fun h => h.word i o⟩
+    fun x => Fits x i o 8, fun h => h.word i o, by query_reads⟩
 
 @[inline] def arg (o : UInt64) (fit : o.toNat + 8 ≤ l := by decide) : Query ι l UInt64 :=
-  ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun _ => True, fun h _ => h.arg o fit⟩
+  ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun _ => True, fun h _ => h.arg o fit,
+    by query_reads⟩
 
 @[inline] def ixLen : Query ι l UInt64 :=
   ⟨fun p => Pure.pure p.ix.len, fun x => .ok (UInt64.ofNat x.ix.size), fun _ => True,
-    fun h _ => congrArg (fun v => SvmStep.ok v _) h.ixLen⟩
+    fun h _ => congrArg (fun v => SvmStep.ok v _) h.ixLen, by query_reads⟩
 
 @[inline] def argByteAt (o : UInt64) : Query ι l UInt8 :=
   ⟨fun p => loadU8 p.ix.ptr o, fun x => .ok (byteArrayRead x.ix o.toNat),
-    fun x => o.toNat + 1 ≤ x.ix.size, fun h fit => h.argByteAt o fit⟩
+    fun x => o.toNat + 1 ≤ x.ix.size, fun h fit => h.argByteAt o fit, by query_reads⟩
 
 @[inline] def argAt (o : UInt64) : Query ι l UInt64 :=
   ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat),
-    fun x => o.toNat + 8 ≤ x.ix.size, fun h fit => h.argAt o fit⟩
+    fun x => o.toNat + 8 ≤ x.ix.size, fun h fit => h.argAt o fit, by query_reads⟩
 
 
 theorem requireLamports_bounded (i : ι) (err : UInt64) (x : Inputs ι) :

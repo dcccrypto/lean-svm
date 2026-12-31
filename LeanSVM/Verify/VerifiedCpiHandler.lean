@@ -27,7 +27,7 @@ variable {a : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}
 /-- Execute a `SvmStep Unit` against chain `c`, committing writable accounts on `.ok` and rolling back on `.err`. -/
 def commitStep (c : Chain) (s : Scope) (r : SvmStep Unit) : Chain :=
   match r with | .ok () t => commitTx c s.metas s.signers t | .err _ _ => c
-/-- Lift ANY `Contract.Validates` (including linked-CPI initial states) directly to `Contract.Outcome`. -/
+/-- Lift any `Contract.Validates` (including linked-CPI initial states) directly to `Contract.Outcome`. -/
 theorem outcome_of_validates {c : Chain} {r : SvmStep Unit} (v : a.Validates pda s c r) :
     a.Outcome pda s c (Contract.succeeded r) (commitStep c s r).accts := by
   cases v with

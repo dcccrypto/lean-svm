@@ -1,20 +1,19 @@
 /-
   LeanSVM.Verify.Token2022Ata170Test
-  Kernel-checked witnesses for `percolator-lean#250` (`lean-svm` half):
-    1. `requireCollateralMint` unconditionally rejects `PermanentDelegate` (`ty = 12`) for BOTH
+  Kernel-checked witnesses for `percolator-lean#250`:
+    1. `requireCollateralMint` unconditionally rejects `PermanentDelegate` (`ty = 12`) for both
        `allowKyc = false` and `allowKyc = true`, contrasted cleanly (with `freeze_authority = 0`)
        against `DefaultAccountState` (`ty = 6`, valid payload `1 = Initialized`) under
        `allowKyc = true`.
-    2. End-to-end admissible-mint witnesses (BOTH an 82-byte base Token-2022 mint admitted under
-       both `allowKyc = false` and `allowKyc = true`, AND a 171-byte `DefaultAccountState` mint
-       admitted under `allowKyc = true`, with zero `PermanentDelegate`) proving BOTH
-       `requireCollateralMint = .ok` AND `token2022CpiHandler` /
+    2. End-to-end admissible-mint witnesses (both an 82-byte base Token-2022 mint admitted under
+       both `allowKyc = false` and `allowKyc = true`, and a 171-byte `DefaultAccountState` mint
+       admitted under `allowKyc = true`, with zero `PermanentDelegate`) proving both
+       `requireCollateralMint = .ok` and `token2022CpiHandler` /
        `token2022_transferChecked_exact_delta` on 170-byte `ImmutableOwner` (`ty = 7`) ATAs
        (and mixed 170B ATA -> 165B base) preserving base metadata and TLV bytes `165..169`.
     3. `ChainAcct` collateral predicates accept both 165B base and 170B `ImmutableOwner` ATAs.
 -/
 import LeanSVM.Verify.Token2022Cpi
-import LeanSVM.Verify.TokenTransferAuto
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
@@ -57,7 +56,7 @@ private def permDelMintState : SvmState := mkSingleExtMintState PermanentDelegat
 private def defaultAcctStateMintState : SvmState := mkSingleExtMintState DefaultAccountState 1 1
 
 /-- Concrete witness: `requireCollateralMint` rejects a `PermanentDelegate` (`ty = 12`) mint
-    under BOTH `allowKyc = false` and `allowKyc = true` (even with `freeze_authority = None`). -/
+    under both `allowKyc = false` and `allowKyc = true` (even with `freeze_authority = None`). -/
 theorem requireCollateralMint_rejects_permanentDelegate_witness (s' : SvmState) :
     requireCollateralMint mintSlot tok22Slot 6 false 11 12 13 14 permDelMintState ≠ .ok () s' ∧
     requireCollateralMint mintSlot tok22Slot 6 true 11 12 13 14 permDelMintState ≠ .ok () s' := by
@@ -160,8 +159,8 @@ private theorem base82_mixed_handler_ok :
   Prod.ext (by decide +kernel) rfl
 
 /-- End-to-end admissible 82-byte base Token-2022 mint + 170-byte `ImmutableOwner` (`ty = 7`) ATAs:
-    on the EXACT SAME memory state, `requireCollateralMint` admits the mint under BOTH
-    `allowKyc = false` and `allowKyc = true`, AND `token2022CpiHandler` +
+    on the same memory state, `requireCollateralMint` admits the mint under both
+    `allowKyc = false` and `allowKyc = true`, and `token2022CpiHandler` +
     `token2022_transferChecked_exact_delta` transfer `10` tokens (`src: 100 -> 90`, `dst: 20 -> 30`)
     while preserving all base metadata and all 5 TLV bytes `165..169` (`[2, 7, 0, 0, 0]`). -/
 theorem admissible_base82_ata170_exact_delta_and_tlv_preserved :
@@ -234,7 +233,7 @@ theorem admissible_base82_ata170_exact_delta_and_tlv_preserved :
 
 /-- End-to-end admissible 171-byte `DefaultAccountState` (`ty = 6`, payload `1 = Initialized`,
     NO `PermanentDelegate`) mint + 170-byte `ImmutableOwner` ATAs: `requireCollateralMint` admits
-    the mint under `allowKyc = true` AND `token2022CpiHandler` +
+    the mint under `allowKyc = true` and `token2022CpiHandler` +
     `token2022_transferChecked_exact_delta` transfer `10` tokens while preserving TLV `165..169`. -/
 theorem admissible_kyc171_ata170_exact_delta_and_tlv_preserved :
     let s : SvmState := { mem := kyc171Ata170Mem }

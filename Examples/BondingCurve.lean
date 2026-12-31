@@ -1,12 +1,14 @@
 /-
   Examples.BondingCurve
   Solana Bonding Curve Token Launchpad (Pump-style virtual constant-product curve)
-  written in Lean 4 with kernel-checked curve-invariant & solvency proofs.
+  written in Lean 4. Theorems: `curve_buy_preserves_k` (the buy formula does not lower `vSol * vTok`),
+  `curve_sell_bounded_by_reserve` (the sell formula pays less than `vSol`),
+  `entrypoint_initCurve_commit_wire` (`InitCurve`) and `entrypoint_sell_postBurn_frame` (`Sell`).
 
   Features:
   - Virtual-reserve constant-product curve (`virtualSol * virtualTokens = k`)
   - Works with both SPL Token and SPL Token-2022 mints via PDA-signed `MintTo` & `Burn` CPIs.
-  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault -> saves 1,000+ CUs)
+  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault)
   - Configurable protocol fee bps + hard `maxSupply` cap + buyer/seller slippage protection
 
   Curve State Account Layout (96 bytes):
@@ -488,7 +490,9 @@ private theorem tokenBurn_stackSp {tp a m auth amt : AccountView} {s t : SvmStat
   have hAlign : ((272 + 7) &&& (0xFFFFFFFFFFFFFFF8 : UInt64)).toNat ≤ s.stackSp.toNat := by
     have h272 : ((272 + 7) &&& (0xFFFFFFFFFFFFFFF8 : UInt64)).toNat = 272 := rfl
     rw [h272]; exact hRoom
-  unfold tokenBurn writeMeta writeAccountInfo writeInstruction at h
+  unfold tokenBurn writeMeta CPI.requireNotProgram writeAccountInfo writeInstruction at h
+  simp only [show ((1 : UInt8) == 0) = false from rfl, show ((0 : UInt8) == 0) = true from rfl, Bool.false_eq_true,
+    ↓reduceIte] at h
   svm_symexec h
   exact hframe.spLe
 

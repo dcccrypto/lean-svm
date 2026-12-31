@@ -347,29 +347,129 @@ theorem resolveCpiMetaInfos_length (mem : UInt64 → UInt8) (infos : List CpiAcc
         subst h
         simp [resolveCpiMetaInfos_length mem infos callerSlots ms rest hr]
 
-theorem resolveCpiMetaInfos_mem (mem : UInt64 → UInt8) (infos : List CpiAccountInfo) :
-    ∀ (ms : List CpiAccountMeta) (res : List CpiAccountInfo),
-      resolveCpiMetaInfos mem infos ms = some res → ∀ a ∈ res, a ∈ infos
-  | [], res, h => by
-    simp only [resolveCpiMetaInfos, Option.some.injEq] at h
-    subst h
-    intro a ha
-    cases ha
-  | m :: ms, res, h => by
-    unfold resolveCpiMetaInfos at h
-    dsimp only at h
-    cases hf : infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-    | none => simp [hf] at h
-    | some info =>
-      cases hr : resolveCpiMetaInfos mem infos ms with
-      | none => simp [hf, hr] at h
-      | some rest =>
-        simp only [hf, hr, Option.some.injEq] at h
-        subst h
-        intro a ha
-        cases ha with
-        | head => exact List.mem_of_find?_eq_some hf
-        | tail _ hb => exact resolveCpiMetaInfos_mem mem infos ms rest hr a hb
+/-- No program account is recorded with the key at `pkPtr`, so a call takes the account under that key from
+    the infos it is given. -/
+def cpiNoProgramRecord (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) (pkPtr : UInt64) : Prop :=
+  slots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem pkPtr 32) = none
+
+theorem cpiNoProgramRecord_nil (mem : UInt64 → UInt8) (pkPtr : UInt64) : cpiNoProgramRecord mem [] pkPtr := rfl
+
+theorem cpiIsExecutableKey_eq_false_of_noProgramRecord {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    {pkPtr : UInt64} (h : cpiNoProgramRecord mem inv.callerSlots pkPtr) :
+    cpiIsExecutableKey mem inv pkPtr = false := by
+  unfold cpiIsExecutableKey cpiCallerSlotLookup
+  cases found : inv.callerSlots.find? (fun cs => cs.key == memReadBytes mem pkPtr 32) with
+  | none => rfl
+  | some cs =>
+    have key := List.find?_some found
+    have among := List.mem_of_find?_eq_some found
+    have := List.find?_eq_none.mp h cs among
+    simpa [key] using this
+
+/-- `r` is what a meta naming the key at `pk` resolves to when `info` is the first passed info with that key:
+    that info, or for a recorded program account the record's. -/
+def cpiTakenFor (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) (pk : UInt64) (info r : CpiAccountInfo) : Prop :=
+  r = info ∨ ∃ cs ∈ slots, cs.isExecutable = true ∧ cs.key = memReadBytes mem pk 32 ∧ r = { cs.info with keyPtr := pk }
+
+theorem cpiTakenFor.eq_of_noProgramRecord {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {pk : UInt64}
+    {info r : CpiAccountInfo} (taken : cpiTakenFor mem slots pk info r)
+    (none_ : cpiNoProgramRecord mem slots pk) : r = info := by
+  rcases taken with same | ⟨cs, among, program, key, -⟩
+  · exact same
+  · exact absurd (List.find?_eq_none.mp none_ cs among) (by simp [program, key])
+
+/-- What is taken carries the key of the passed info. -/
+theorem cpiTakenFor.key {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {pk : UInt64}
+    {info r : CpiAccountInfo} (taken : cpiTakenFor mem slots pk info r)
+    (carries : memEq32 mem info.keyPtr pk = true) : memEq32 mem r.keyPtr info.keyPtr = true := by
+  rcases taken with rfl | ⟨cs, -, -, -, rfl⟩
+  · exact memEq32_self mem _
+  · exact memEq32_symm mem info.keyPtr pk carries
+
+/-- A program among the caller's accounts that has this key is this account itself, with the same lengths and flags. -/
+def cpiRecordsAgree (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) (info : CpiAccountInfo) : Prop :=
+  ∀ cs ∈ slots, cs.isExecutable = true → cs.key = memReadBytes mem info.keyPtr 32 →
+    cs.info = { info with infoPtr := cs.info.infoPtr, keyPtr := cs.info.keyPtr }
+
+/-- Where every program recorded under the key of `info` says what `info` says, what is taken for it differs from
+`info` only in where the two pointers lead from, not in what they point to. -/
+theorem cpiTakenFor.of_records {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {pk : UInt64}
+    {info r : CpiAccountInfo} (taken : cpiTakenFor mem slots pk info r)
+    (records : cpiRecordsAgree mem slots info)
+    (keys : memReadBytes mem pk 32 = memReadBytes mem info.keyPtr 32) :
+    ∃ infoPtr keyPtr, r = { info with infoPtr := infoPtr, keyPtr := keyPtr } ∧
+      memReadBytes mem keyPtr 32 = memReadBytes mem info.keyPtr 32 := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact ⟨r.infoPtr, r.keyPtr, rfl, rfl⟩
+  · exact ⟨cs.info.infoPtr, pk, by rw [records cs among program (key.trans keys)], keys⟩
+
+/-- Expected decoded `CpiAccountInfo` produced by `CPI.writeAccountInfo infoPtr acc` from state `s`. -/
+def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAccountInfo :=
+  { infoPtr     := infoPtr
+    keyPtr      := AccountView.keyPtr acc
+    lamportsPtr := acc + ABI.accLamportsOffset
+    dataLen     := s.readU64 (acc + ABI.accDataLenOffset)
+    dataPtr     := AccountView.dataPtr acc
+    ownerPtr    := AccountView.ownerPtr acc
+    isSigner    := s.mem (acc + ABI.accIsSignerOffset) != 0
+    isWritable  := s.mem (acc + ABI.accIsWritableOffset) != 0 }
+
+/-- A program recorded under this account's key is this account: its record has the account's lamports, owner and data
+pointers, its length and its flags, and the header says it is a program. True of every account of a transaction. -/
+def OwnRecord (s : SvmState) (acc : AccountView) : Prop :=
+  ∀ cs ∈ s.callerSlots, cs.isExecutable = true → cs.key = memReadBytes s.mem (AccountView.keyPtr acc) 32 →
+    cs.info = expectedCpiInfo s cs.info.infoPtr acc ∧ s.readU8 (acc + ABI.accIsExecutableOffset) ≠ 0
+
+/-- Where no program is recorded under the key there is nothing to agree with. -/
+theorem OwnRecord.of_noProgramRecord {s : SvmState} {acc : AccountView}
+    (none_ : cpiNoProgramRecord s.mem s.callerSlots (AccountView.keyPtr acc)) : OwnRecord s acc :=
+  fun cs among program key => absurd (List.find?_eq_none.mp none_ cs among) (by simp [program, key])
+
+/-- An account whose header says it is no program has no program recorded under its key. -/
+theorem OwnRecord.noProgramRecord {s : SvmState} {acc : AccountView} (own : OwnRecord s acc)
+    (plain : s.readU8 (acc + ABI.accIsExecutableOffset) = 0) {mem : UInt64 → UInt8} {pk : UInt64}
+    (keys : memReadBytes mem pk 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32) :
+    cpiNoProgramRecord mem s.callerSlots pk := by
+  refine List.find?_eq_none.mpr fun cs among both => ?_
+  rw [Bool.and_eq_true, beq_iff_eq] at both
+  exact (own cs among both.1 (both.2.trans keys)).2 plain
+
+/-- What is taken for an account with such records has the account's lamports, so its privileges. -/
+theorem OwnRecord.takenFor_lamports {s : SvmState} {acc : AccountView} (own : OwnRecord s acc)
+    {mem : UInt64 → UInt8} {pk : UInt64} {info r : CpiAccountInfo}
+    (keys : memReadBytes mem pk 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32)
+    (taken : cpiTakenFor mem s.callerSlots pk info r)
+    (lamports : info.lamportsPtr = acc + ABI.accLamportsOffset) : r.lamportsPtr = acc + ABI.accLamportsOffset := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact lamports
+  · show cs.info.lamportsPtr = acc + ABI.accLamportsOffset
+    rw [(own cs among program (key.trans keys)).1]
+    rfl
+
+/-- What is taken for an account whose record is its own is again what the account's info says, at some address. -/
+theorem expected_of_taken {s0 : SvmState} {acc : AccountView} (own : OwnRecord s0 acc) {mem : Ptr → UInt8}
+    {pk ip : Ptr} {r : CpiAccountInfo} (same : pk = acc.keyPtr)
+    (keys : memReadBytes mem pk 32 = memReadBytes s0.mem acc.keyPtr 32)
+    (taken : cpiTakenFor mem s0.callerSlots pk (expectedCpiInfo s0 ip acc) r) :
+    ∃ ip', r = expectedCpiInfo s0 ip' acc := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact ⟨ip, rfl⟩
+  · refine ⟨cs.info.infoPtr, ?_⟩
+    rw [(own cs among program (key.trans keys)).1, same]
+    rfl
+
+theorem resolveCpiMetaInfos_cons_taken {mem : UInt64 → UInt8} {infos rest : List CpiAccountInfo}
+    {slots : List CpiCallerSlot} {m : CpiAccountMeta} {ms : List CpiAccountMeta} {i : CpiAccountInfo}
+    (found : infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) = some i)
+    (tail : resolveCpiMetaInfos mem infos ms slots = some rest) :
+    ∃ r, cpiTakenFor mem slots m.pubkeyPtr i r ∧ resolveCpiMetaInfos mem infos (m :: ms) slots = some (r :: rest) := by
+  cases recorded : slots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
+  | none => exact ⟨i, .inl rfl, by simp [resolveCpiMetaInfos, recorded, found, tail]⟩
+  | some cs =>
+    have both := List.find?_some recorded
+    rw [Bool.and_eq_true, beq_iff_eq] at both
+    exact ⟨_, .inr ⟨cs, List.mem_of_find?_eq_some recorded, both.1, both.2, rfl⟩,
+      by simp [resolveCpiMetaInfos, recorded, tail]⟩
 
 private theorem find?_eq_some_of_memEq32_unique (mem : UInt64 → UInt8)
     (a : CpiAccountInfo) (pk : UInt64) :
@@ -433,23 +533,26 @@ theorem resolveDefaultCpiInfos_aligned (mem : UInt64 → UInt8) (inv : CpiInvoca
     (hAlign : ∀ (i : Nat) (hi : i < inv.infos.length)
       (hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length),
       memEq32 mem inv.infos[i].keyPtr
-        (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i].pubkeyPtr = true) :
+        (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i].pubkeyPtr = true)
+    (hRec : ∀ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat,
+      cpiNoProgramRecord mem inv.callerSlots m.pubkeyPtr) :
     resolveDefaultCpiInfos mem inv = some inv.infos := by
   have hAux : ∀ (sub : List CpiAccountInfo) (ms : List CpiAccountMeta),
       (∀ a ∈ sub, a ∈ inv.infos) →
       ms.length = sub.length →
+      (∀ m ∈ ms, cpiNoProgramRecord mem inv.callerSlots m.pubkeyPtr) →
       (∀ (i : Nat) (hi : i < sub.length) (hm : i < ms.length),
         memEq32 mem sub[i].keyPtr ms[i].pubkeyPtr = true) →
       resolveCpiMetaInfos mem inv.infos ms inv.callerSlots = some sub := by
     intro sub
     induction sub with
     | nil =>
-      intro ms _ hL _
+      intro ms _ hL _ _
       cases ms with
       | nil => rfl
       | cons _ _ => simp at hL
     | cons a sub' ih =>
-      intro ms hSub hL hAl
+      intro ms hSub hL hNo hAl
       cases ms with
       | nil => simp at hL
       | cons m ms' =>
@@ -459,10 +562,12 @@ theorem resolveDefaultCpiInfos_aligned (mem : UInt64 → UInt8) (inv : CpiInvoca
         have hFind := find?_eq_some_of_memEq32_unique mem a m.pubkeyPtr inv.infos hHead
           (pairwise_memEq32_unique mem inv.infos hPairwise a haMem) haMem
         have hTail := ih ms' (fun x hx => hSub x (List.mem_cons_of_mem a hx))
-          (Nat.succ.inj hL)
+          (Nat.succ.inj hL) (fun x hx => hNo x (List.mem_cons_of_mem m hx))
           (fun i hi hm => hAl (i + 1) (Nat.succ_lt_succ hi) (Nat.succ_lt_succ hm))
+        have hSlot := hNo m List.mem_cons_self
+        unfold cpiNoProgramRecord at hSlot
         unfold resolveCpiMetaInfos
-        simp only [hFind, hTail]
+        simp only [hSlot, hFind, hTail]
   unfold resolveDefaultCpiInfos
   have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
     have hNotGt : decide (inv.metasLen > 255) = false := by
@@ -478,7 +583,7 @@ theorem resolveDefaultCpiInfos_aligned (mem : UInt64 → UInt8) (inv : CpiInvoca
   rw [hCond]
   simp only [Bool.false_eq_true, ↓reduceIte]
   exact hAux inv.infos (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
-    (fun _ hx => hx) hLen hAlign
+    (fun _ hx => hx) hLen hRec hAlign
 
 /-- Single-account aligned resolution (`metasLen = 1`, `infos = a :: rest`):
     requires no distinctness hypothesis. -/
@@ -486,40 +591,61 @@ theorem resolveDefaultCpiInfos_metas1 (mem : UInt64 → UInt8) (inv : CpiInvocat
     (a : CpiAccountInfo) (rest : List CpiAccountInfo)
     (hInfos : inv.infos = a :: rest)
     (hMLen : inv.metasLen = 1) (hMPtr : inv.metasPtr ≠ 0)
-    (hM0 : memEq32 mem a.keyPtr (memReadU64 mem inv.metasPtr) = true) :
+    (hM0 : memEq32 mem a.keyPtr (memReadU64 mem inv.metasPtr) = true)
+    (h0 : cpiNoProgramRecord mem inv.callerSlots (memReadU64 mem inv.metasPtr)) :
     resolveDefaultCpiInfos mem inv = some [a] := by
+  unfold cpiNoProgramRecord at h0
   unfold resolveDefaultCpiInfos
   have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
     simp [hMLen, hMPtr]
   rw [hCond, hMLen, hInfos]
-  simp [decodeCpiMetas, resolveCpiMetaInfos, hM0]
+  simp [decodeCpiMetas, resolveCpiMetaInfos, h0, hM0]
 
-/-- Two-account aligned resolution without distinctness: `m0` resolves to `a` and `m1`
-    resolves to either `a` or `b` (matching `b.keyPtr`). -/
+/-- Two-account aligned resolution without distinctness: what is taken for `m0` is from `a`, and what is taken
+    for `m1` is from `a` or `b` (matching `b.keyPtr`). A recorded program account is taken from its record. -/
 theorem resolveDefaultCpiInfos_metas2_any (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (a b : CpiAccountInfo) (rest : List CpiAccountInfo)
     (hInfos : inv.infos = a :: b :: rest)
     (hMLen : inv.metasLen = 2) (hMPtr : inv.metasPtr ≠ 0)
     (hM0 : memEq32 mem a.keyPtr (memReadU64 mem inv.metasPtr) = true)
     (hM1 : memEq32 mem b.keyPtr (memReadU64 mem (inv.metasPtr + 16)) = true) :
-    ∃ b', (b' = a ∨ b' = b) ∧ memEq32 mem b'.keyPtr b.keyPtr = true ∧
-      resolveDefaultCpiInfos mem inv = some [a, b'] := by
-  unfold resolveDefaultCpiInfos
+    ∃ b0 a' b', (b0 = a ∨ b0 = b) ∧ memEq32 mem b0.keyPtr b.keyPtr = true ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem inv.metasPtr) a a' ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem (inv.metasPtr + 16)) b0 b' ∧
+      resolveDefaultCpiInfos mem inv = some [a', b'] := by
   have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
     simp [hMLen, hMPtr]
-  rw [hCond, hMLen, hInfos]
-  cases ha1 : memEq32 mem a.keyPtr (memReadU64 mem (inv.metasPtr + 16)) with
-  | true =>
-    refine ⟨a, Or.inl rfl,
-      memEq32_trans mem a.keyPtr (memReadU64 mem (inv.metasPtr + 16)) b.keyPtr ha1
-        (memEq32_symm mem b.keyPtr _ hM1), ?_⟩
-    simp [decodeCpiMetas, resolveCpiMetaInfos, hM0, ha1]
-  | false =>
-    refine ⟨b, Or.inr rfl, memEq32_self mem b.keyPtr, ?_⟩
-    simp [decodeCpiMetas, resolveCpiMetaInfos, hM0, ha1, hM1]
+  obtain ⟨b0, among, bKey, found1⟩ : ∃ b0, (b0 = a ∨ b0 = b) ∧ memEq32 mem b0.keyPtr b.keyPtr = true ∧
+      inv.infos.find? (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) = some b0 := by
+    rw [hInfos]
+    cases ha1 : memEq32 mem a.keyPtr (memReadU64 mem (inv.metasPtr + 16)) with
+    | true =>
+      exact ⟨a, Or.inl rfl,
+        memEq32_trans mem a.keyPtr (memReadU64 mem (inv.metasPtr + 16)) b.keyPtr ha1
+          (memEq32_symm mem b.keyPtr _ hM1), by simp [ha1]⟩
+    | false => exact ⟨b, Or.inr rfl, memEq32_self mem b.keyPtr, by simp [ha1, hM1]⟩
+  have found0 : inv.infos.find? (fun info => memEq32 mem info.keyPtr (memReadU64 mem inv.metasPtr)) = some a := by
+    rw [hInfos, List.find?_cons, hM0]
+  have metas : decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat =
+      [{ pubkeyPtr := memReadU64 mem inv.metasPtr, isWritable := mem (inv.metasPtr + 8) != 0,
+         isSigner := mem (inv.metasPtr + 9) != 0 },
+       { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16), isWritable := mem (inv.metasPtr + 16 + 8) != 0,
+         isSigner := mem (inv.metasPtr + 16 + 9) != 0 }] := by
+    rw [hMLen]; rfl
+  obtain ⟨b', taken1, tail1⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16), isWritable := mem (inv.metasPtr + 16 + 8) != 0,
+            isSigner := mem (inv.metasPtr + 16 + 9) != 0 }) (ms := []) (slots := inv.callerSlots) found1 rfl
+  obtain ⟨a', taken0, tail0⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem inv.metasPtr, isWritable := mem (inv.metasPtr + 8) != 0,
+            isSigner := mem (inv.metasPtr + 9) != 0 }) (slots := inv.callerSlots) found0 tail1
+  refine ⟨b0, a', b', among, bKey, taken0, taken1, ?_⟩
+  unfold resolveDefaultCpiInfos
+  rw [hCond, metas]
+  exact tail0
 
-/-- Four-account aligned resolution without distinctness: `m0` resolves to `a` and `m1..m3`
-    resolve to elements of `[a, b, c, d]` matching `b..d`'s pubkeys. -/
+/-- Four-account aligned resolution without distinctness: what is taken for `m0` is from `a`, and for `m1..m3`
+    from elements of `[a, b, c, d]` matching `b..d`'s pubkeys. A recorded program account is taken from its
+    record. -/
 theorem resolveDefaultCpiInfos_metas4_any (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (a b c d : CpiAccountInfo) (rest : List CpiAccountInfo)
     (hInfos : inv.infos = a :: b :: c :: d :: rest)
@@ -528,14 +654,20 @@ theorem resolveDefaultCpiInfos_metas4_any (mem : UInt64 → UInt8) (inv : CpiInv
     (hM1 : memEq32 mem b.keyPtr (memReadU64 mem (inv.metasPtr + 16)) = true)
     (hM2 : memEq32 mem c.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16)) = true)
     (hM3 : memEq32 mem d.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16 + 16)) = true) :
-    ∃ b' c' d',
-      (b' = a ∨ b' = b) ∧
-      (c' = a ∨ c' = b ∨ c' = c) ∧
-      (d' = a ∨ d' = b ∨ d' = c ∨ d' = d) ∧
-      memEq32 mem b'.keyPtr b.keyPtr = true ∧
-      memEq32 mem c'.keyPtr c.keyPtr = true ∧
-      memEq32 mem d'.keyPtr d.keyPtr = true ∧
-      resolveDefaultCpiInfos mem inv = some [a, b', c', d'] := by
+    ∃ b0 c0 d0 a' b' c' d',
+      (b0 = a ∨ b0 = b) ∧
+      (c0 = a ∨ c0 = b ∨ c0 = c) ∧
+      (d0 = a ∨ d0 = b ∨ d0 = c ∨ d0 = d) ∧
+      memEq32 mem b0.keyPtr b.keyPtr = true ∧
+      memEq32 mem c0.keyPtr c.keyPtr = true ∧
+      memEq32 mem d0.keyPtr d.keyPtr = true ∧
+      inv.infos.find? (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) = some b0 ∧
+      inv.infos.find? (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16))) = some c0 ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem inv.metasPtr) a a' ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem (inv.metasPtr + 16)) b0 b' ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem (inv.metasPtr + 16 + 16)) c0 c' ∧
+      cpiTakenFor mem inv.callerSlots (memReadU64 mem (inv.metasPtr + 16 + 16 + 16)) d0 d' ∧
+      resolveDefaultCpiInfos mem inv = some [a', b', c', d'] := by
   have hFind : ∀ (xs : List CpiAccountInfo) (t : CpiAccountInfo) (pk : UInt64),
       t ∈ xs → memEq32 mem t.keyPtr pk = true →
       ∃ r, xs.find? (fun info => memEq32 mem info.keyPtr pk) = some r ∧
@@ -559,11 +691,11 @@ theorem resolveDefaultCpiInfos_metas4_any (mem : UInt64 → UInt8) (inv : CpiInv
           | inr h => exact h
         obtain ⟨r, hrF, hrM, hrEq⟩ := ih ht'
         exact ⟨r, hrF, List.mem_cons_of_mem x hrM, hrEq⟩
-  obtain ⟨b', hbFind, hbMem, hbEq⟩ := hFind [a, b] b (memReadU64 mem (inv.metasPtr + 16))
+  obtain ⟨b0, hbFind, hbMem, hbEq⟩ := hFind [a, b] b (memReadU64 mem (inv.metasPtr + 16))
     (by simp) hM1
-  obtain ⟨c', hcFind, hcMem, hcEq⟩ := hFind [a, b, c] c (memReadU64 mem (inv.metasPtr + 16 + 16))
+  obtain ⟨c0, hcFind, hcMem, hcEq⟩ := hFind [a, b, c] c (memReadU64 mem (inv.metasPtr + 16 + 16))
     (by simp) hM2
-  obtain ⟨d', hdFind, hdMem, hdEq⟩ := hFind [a, b, c, d] d (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))
+  obtain ⟨d0, hdFind, hdMem, hdEq⟩ := hFind [a, b, c, d] d (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))
     (by simp) hM3
   have hFindPrefix : ∀ (p : CpiAccountInfo → Bool) (l1 l2 : List CpiAccountInfo) (r : CpiAccountInfo),
       l1.find? p = some r → (l1 ++ l2).find? p = some r := by
@@ -579,26 +711,50 @@ theorem resolveDefaultCpiInfos_metas4_any (mem : UInt64 → UInt8) (inv : CpiInv
         simp only [hx] at h
         exact ih h
   have hbFull : (a :: b :: c :: d :: rest).find?
-      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) = some b' :=
-    hFindPrefix _ [a, b] (c :: d :: rest) b' hbFind
+      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) = some b0 :=
+    hFindPrefix _ [a, b] (c :: d :: rest) b0 hbFind
   have hcFull : (a :: b :: c :: d :: rest).find?
-      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16))) = some c' :=
-    hFindPrefix _ [a, b, c] (d :: rest) c' hcFind
+      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16))) = some c0 :=
+    hFindPrefix _ [a, b, c] (d :: rest) c0 hcFind
   have hdFull : (a :: b :: c :: d :: rest).find?
-      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))) = some d' :=
-    hFindPrefix _ [a, b, c, d] rest d' hdFind
+      (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))) = some d0 :=
+    hFindPrefix _ [a, b, c, d] rest d0 hdFind
   have haFull : (a :: b :: c :: d :: rest).find?
       (fun info => memEq32 mem info.keyPtr (memReadU64 mem inv.metasPtr)) = some a := by
     rw [List.find?_cons, hM0]
-  refine ⟨b', c', d', by simpa using hbMem, by simpa using hcMem, by simpa using hdMem,
-    hbEq, hcEq, hdEq, ?_⟩
-  unfold resolveDefaultCpiInfos
   have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
     simp [hMLen, hMPtr]
-  have h4 : (4 : UInt64).toNat = 4 := rfl
-  rw [hCond, hMLen, h4, hInfos]
-  simp only [Bool.false_eq_true, ↓reduceIte, decodeCpiMetas, resolveCpiMetaInfos,
-    haFull, hbFull, hcFull, hdFull]
+  have metas : decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat =
+      [{ pubkeyPtr := memReadU64 mem inv.metasPtr, isWritable := mem (inv.metasPtr + 8) != 0,
+         isSigner := mem (inv.metasPtr + 9) != 0 },
+       { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16), isWritable := mem (inv.metasPtr + 16 + 8) != 0,
+         isSigner := mem (inv.metasPtr + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16 + 16),
+         isWritable := mem (inv.metasPtr + 16 + 16 + 8) != 0, isSigner := mem (inv.metasPtr + 16 + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16 + 16 + 16),
+         isWritable := mem (inv.metasPtr + 16 + 16 + 16 + 8) != 0,
+         isSigner := mem (inv.metasPtr + 16 + 16 + 16 + 9) != 0 }] := by
+    rw [hMLen]; rfl
+  rw [← hInfos] at haFull hbFull hcFull hdFull
+  obtain ⟨d', taken3, tail3⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16 + 16 + 16),
+            isWritable := mem (inv.metasPtr + 16 + 16 + 16 + 8) != 0,
+            isSigner := mem (inv.metasPtr + 16 + 16 + 16 + 9) != 0 }) (ms := []) (slots := inv.callerSlots) hdFull rfl
+  obtain ⟨c', taken2, tail2⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16 + 16),
+            isWritable := mem (inv.metasPtr + 16 + 16 + 8) != 0,
+            isSigner := mem (inv.metasPtr + 16 + 16 + 9) != 0 }) (slots := inv.callerSlots) hcFull tail3
+  obtain ⟨b', taken1, tail1⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem (inv.metasPtr + 16), isWritable := mem (inv.metasPtr + 16 + 8) != 0,
+            isSigner := mem (inv.metasPtr + 16 + 9) != 0 }) (slots := inv.callerSlots) hbFull tail2
+  obtain ⟨a', taken0, tail0⟩ := resolveCpiMetaInfos_cons_taken
+    (m := { pubkeyPtr := memReadU64 mem inv.metasPtr, isWritable := mem (inv.metasPtr + 8) != 0,
+            isSigner := mem (inv.metasPtr + 9) != 0 }) (slots := inv.callerSlots) haFull tail1
+  refine ⟨b0, c0, d0, a', b', c', d', by simpa using hbMem, by simpa using hcMem, by simpa using hdMem,
+    hbEq, hcEq, hdEq, hbFull, hcFull, taken0, taken1, taken2, taken3, ?_⟩
+  unfold resolveDefaultCpiInfos
+  rw [hCond, metas]
+  exact tail0
 
 /-- **THEOREM (`defaultCpiHandler_splTransferChecked_ok`, A1/C9)**:
     General safety & exact state-transition theorem for SPL Token v1 `TransferChecked` (op 12)
@@ -2058,39 +2214,11 @@ theorem mem_cpiActiveInfos_of_findIdx (mem : UInt64 → UInt8) (inv : CpiInvocat
   unfold cpiActiveInfos
   exact List.mem_filterMap.mpr ⟨(info, idx), hZip, by simp [hAny]⟩
 
-theorem cpiIsExecutableKey_eq_false_of_writable (mem : UInt64 → UInt8) (inv : CpiInvocation)
-    (m : CpiAccountMeta) (hMLenNe : inv.metasLen ≠ 0)
-    (hPriv : cpiPrivilegesValid mem inv = true)
-    (hM : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
-    (hMWrt : m.isWritable = true) :
-    cpiIsExecutableKey mem inv m.pubkeyPtr = false := by
-  unfold cpiPrivilegesValid at hPriv
-  split at hPriv
-  · cases hPriv
-  · split at hPriv
-    · cases hPriv
-    · split at hPriv
-      · rename_i hLen0
-        exact absurd (beq_iff_eq.mp hLen0) hMLenNe
-      · split at hPriv
-        · cases hPriv
-        · have hMetaPriv := List.all_eq_true.mp hPriv m hM
-          unfold cpiIsExecutableKey
-          cases hEmp : inv.callerSlots.isEmpty
-          · simp only [hEmp, Bool.false_eq_true, ↓reduceIte] at hMetaPriv
-            cases hLk : cpiCallerSlotLookup mem inv m.pubkeyPtr with
-            | none =>
-              simp only [hLk] at hMetaPriv
-              cases hMetaPriv
-            | some cs =>
-              simp only [hLk, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hMetaPriv ⊢
-              rcases hMetaPriv.1.2 with hBad | hGood
-              · exact absurd hBad (by simp [hMWrt])
-              · exact hGood.2
-          · have hNil : inv.callerSlots = [] := List.isEmpty_iff.mp hEmp
-            unfold cpiCallerSlotLookup
-            rw [hNil]
-            rfl
+theorem memReadBytes_eq_of_memEq32 (mem : UInt64 → UInt8) (a b : UInt64) (h : memEq32 mem a b = true) :
+    memReadBytes mem a 32 = memReadBytes mem b 32 := by
+  have same := (memEq32_iff_readPubkey { SvmState.empty with mem := mem } a b).mp h
+  rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+  exact congrArg _ same
 
 /-- When `cpiPrivilegesValid` and `cpiMetaAllowsWrite` hold, the first `SolAccountInfo` matching
     `info.keyPtr` in `inv.infos` is guaranteed to belong to `cpiActiveInfos`. -/
@@ -2098,7 +2226,8 @@ theorem mem_cpiActiveInfos_of_writable_find? (mem : UInt64 → UInt8) (inv : Cpi
     (info : CpiAccountInfo)
     (hPriv : cpiPrivilegesValid mem inv = true)
     (hWrt : cpiMetaAllowsWrite mem inv info = true)
-    (hFind : inv.infos.find? (fun j => memEq32 mem j.keyPtr info.keyPtr) = some info) :
+    (hFind : inv.infos.find? (fun j => memEq32 mem j.keyPtr info.keyPtr) = some info)
+    (hRec : cpiNoProgramRecord mem inv.callerSlots info.keyPtr) :
     info ∈ cpiActiveInfos mem inv := by
   have hPriv0 := hPriv
   unfold cpiMetaAllowsWrite at hWrt
@@ -2120,8 +2249,11 @@ theorem mem_cpiActiveInfos_of_writable_find? (mem : UInt64 → UInt8) (inv : Cpi
           simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, beq_iff_eq,
             not_or] at hBnd
           exact UInt64.not_lt.mp (by simpa [GT.gt] using hBnd.1)
-    have hNotEx : cpiIsExecutableKey mem inv m.pubkeyPtr = false :=
-      cpiIsExecutableKey_eq_false_of_writable mem inv m hMLenNe hPriv hM hMWrt
+    have hNotEx : cpiIsExecutableKey mem inv m.pubkeyPtr = false := by
+      refine cpiIsExecutableKey_eq_false_of_noProgramRecord ?_
+      unfold cpiNoProgramRecord at hRec ⊢
+      rw [← memReadBytes_eq_of_memEq32 mem info.keyPtr m.pubkeyPtr hMEq]
+      exact hRec
     have hFindM : inv.infos.find? (fun j => memEq32 mem j.keyPtr m.pubkeyPtr) = some info := by
       have hFun : (fun j : CpiAccountInfo => memEq32 mem j.keyPtr m.pubkeyPtr) =
           (fun j : CpiAccountInfo => memEq32 mem j.keyPtr info.keyPtr) := by
@@ -2138,10 +2270,21 @@ theorem mem_cpiActiveInfos_of_writable_head (mem : UInt64 → UInt8) (inv : CpiI
     (info : CpiAccountInfo) (rest : List CpiAccountInfo)
     (hInfos : inv.infos = info :: rest)
     (hPriv : cpiPrivilegesValid mem inv = true)
-    (hWrt : cpiMetaAllowsWrite mem inv info = true) :
+    (hWrt : cpiMetaAllowsWrite mem inv info = true)
+    (hRec : cpiNoProgramRecord mem inv.callerSlots info.keyPtr) :
     info ∈ cpiActiveInfos mem inv :=
   mem_cpiActiveInfos_of_writable_find? mem inv info hPriv hWrt (by
-    rw [hInfos, List.find?_cons, memEq32_self mem info.keyPtr])
+    rw [hInfos, List.find?_cons, memEq32_self mem info.keyPtr]) hRec
+
+/-- `cpiInfoLensValid` from the bound on each info that has a record. -/
+theorem cpiInfoLensValid_of {slots : List CpiCallerSlot} {infos : List CpiAccountInfo}
+    (recorded : ∀ info ∈ infos, ∀ cs, cpiSlotAt slots info.lamportsPtr = some cs →
+      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+    cpiInfoLensValid slots infos = true := by
+  refine List.all_eq_true.mpr fun info member => ?_
+  cases found : cpiSlotAt slots info.lamportsPtr with
+  | none => rfl
+  | some cs => exact decide_eq_true (recorded info member cs found)
 
 /-- Restricting `cpiDataLensValid` from `inv.infos` to `cpiActiveInfos mem inv` preserves validity. -/
 theorem cpiDataLensValid_active (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
@@ -2193,5 +2336,141 @@ theorem cpiSignerSeedsValid_of_signedOne (mem : UInt64 → UInt8) (inv : CpiInvo
         unfold cpiSignerSeedsValidLoop
         simp only [hNum, Bool.false_eq_true, ↓reduceIte, hDec, hSigned.2, Bool.true_and]
         rfl
+
+/-- A `writeMeta` that returns did not name a program account writable, and wrote its three fields. -/
+theorem writeMeta_ok {metaPtr : Ptr} {acc : AccountView} {w sg : UInt8} {s s' : SvmState}
+    (h : CPI.writeMeta metaPtr acc w sg s = .ok () s') :
+    (w = 0 ∨ s.readU8 (acc + ABI.accIsExecutableOffset) = 0) ∧
+    (storeU64 metaPtr 0 (AccountView.keyPtr acc) >>= fun _ =>
+      storeU8 metaPtr 8 w >>= fun _ => storeU8 metaPtr 9 sg) s = .ok () s' := by
+  unfold CPI.writeMeta CPI.requireNotProgram at h
+  by_cases hw : w = 0
+  · simp only [hw, beq_self_eq_true, ↓reduceIte] at h
+    exact ⟨Or.inl hw, hw ▸ h⟩
+  · by_cases hx : s.readU8 (acc + ABI.accIsExecutableOffset) = 0
+    · simp only [beq_false_of_ne hw, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, rawLoadU8, hx,
+        SolanaM.require, beq_self_eq_true] at h
+      exact ⟨Or.inr hx, h⟩
+    · simp only [beq_false_of_ne hw, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, rawLoadU8,
+        beq_false_of_ne hx, SolanaM.require, SolanaM.fail] at h
+      cases h
+
+/-- `writeMeta` is its three stores unless it names a program account writable. -/
+theorem writeMeta_of_notProgram {metaPtr : Ptr} {acc : AccountView} {w sg : UInt8} {s : SvmState}
+    (h : w = 0 ∨ s.readU8 (acc + ABI.accIsExecutableOffset) = 0) :
+    CPI.writeMeta metaPtr acc w sg s = (storeU64 metaPtr 0 (AccountView.keyPtr acc) >>= fun _ =>
+      storeU8 metaPtr 8 w >>= fun _ => storeU8 metaPtr 9 sg) s := by
+  unfold CPI.writeMeta CPI.requireNotProgram
+  by_cases hw : w = 0
+  · subst hw
+    rfl
+  · have hx := h.resolve_left hw
+    simp only [beq_false_of_ne hw, Bool.false_eq_true, ↓reduceIte, Bind.bind, SolanaM.bind, rawLoadU8, hx,
+      SolanaM.require, beq_self_eq_true]
+    rfl
+
+/-- A serialized account whose key no other serialized account has agrees with its own record. -/
+theorem OwnRecord.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
+    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false)
+    (unique : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false → (specs[j]'hj).key = (specs[k]'hk).key → j =
+        k) :
+    OwnRecord s (accPtr input specs k) := by
+  intro cs among program key
+  rw [table, mem_callerSlotsOfSpecs] at among
+  obtain ⟨j, hj, ndj, rfl⟩ := among
+  have slot := hv.slotsValid k hk
+  unfold ValidAccSlot at slot
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
+  obtain ⟨-, signer, writable, exe, ownKey, -, -, length, -⟩ := slot
+  have same : (specs[j]'hj).key = (specs[k]'hk).key := by
+    apply pubkeyToBytes_injective
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem] at key
+    exact key.trans (congrArg pubkeyToBytes ownKey)
+  obtain rfl := unique j hj ndj same
+  refine ⟨?_, by
+    rw [show s.readU8 (accPtr input specs j + ABI.accIsExecutableOffset) = _ from exe]
+    exact bne_iff_ne.mp program⟩
+  have signed : s.mem (accPtr input specs j + ABI.accIsSignerOffset) = (specs[j]'hj).isSigner := signer
+  have written : s.mem (accPtr input specs j + ABI.accIsWritableOffset) = (specs[j]'hj).isWritable := writable
+  simp only [callerSlotOfSpec, expectedCpiInfo, length, signed, written]
+  rfl
+
+/-- A state that kept the account's key, flags and length, and the table, keeps the record fact. The owner and the
+balance may differ. -/
+theorem OwnRecord.of_header {s t : SvmState} {acc : AccountView} (h : OwnRecord s acc)
+    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 →
+      (x.toNat < acc.toNat + 40 ∨ acc.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) :
+    OwnRecord t acc := by
+  have at_ (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : (acc + off).toNat = acc.toNat + n :=
+    by
+      have fit : acc.toNat + off.toNat < 2 ^ 64 := by omega
+      rw [u64_add_toNat_noWrap fit, val]
+  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 40) : t.mem (acc + off) = s.mem (acc + off) :=
+      by
+    have := at_ off n val (by omega)
+    exact same _ (by omega) (by omega) (by omega)
+  have keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
+    have key : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := at_ ABI.accKeyOffset 8 rfl (by omega)
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
+      memReadPubkey_eq_readPubkey t, memReadPubkey_eq_readPubkey s]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by omega)
+      fun x hx => by
+        unfold inSpan at hx
+        have : (32 : UInt64).toNat = 32 := rfl
+        exact same x (by omega) (by omega) (by omega))
+  have length : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset) := by
+    have len : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := at_ _ 80 rfl (by omega)
+    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => by
+      unfold inSpan at hx
+      have : (8 : UInt64).toNat = 8 := rfl
+      exact same x (by omega) (by omega) (by omega)
+  intro cs among program key
+  rw [slots] at among
+  obtain ⟨info, exe⟩ := h cs among program (key.trans keys)
+  refine ⟨info.trans ?_, fun zero => exe ?_⟩
+  · simp only [expectedCpiInfo, length, byte ABI.accIsSignerOffset 1 rfl (by omega),
+      byte ABI.accIsWritableOffset 2 rfl (by omega)]
+  · exact (byte ABI.accIsExecutableOffset 3 rfl (by omega)).symm.trans zero
+
+/-- Whether the seeds sign for a key depends on the key's bytes, not on where they are. -/
+theorem cpiSignedBySeeds_of_same_key {mem : UInt64 → UInt8} {caller : List UInt8} {k k' seeds len : UInt64}
+    (same : memReadBytes mem k 32 = memReadBytes mem k' 32) :
+    cpiSignedBySeeds mem caller k seeds len = cpiSignedBySeeds mem caller k' seeds len := by
+  have loop : ∀ (n : Nat) (at_ : UInt64),
+      cpiSignedBySeedsLoop mem caller k at_ n = cpiSignedBySeedsLoop mem caller k' at_ n := by
+    intro n
+    induction n with
+    | zero => exact fun _ => rfl
+    | succ n ih =>
+      intro at_
+      simp only [cpiSignedBySeedsLoop, same, ih]
+  unfold cpiSignedBySeeds
+  rw [loop]
+
+/-- An account taken for one whose records agree signs exactly when that one does, and has its key. -/
+theorem cpiTakenFor.signs {mem : UInt64 → UInt8} {inv : CpiInvocation} {pk : UInt64} {info r : CpiAccountInfo}
+    (taken : cpiTakenFor mem inv.callerSlots pk info r) (records : cpiRecordsAgree mem inv.callerSlots info)
+    (keys : memReadBytes mem pk 32 = memReadBytes mem info.keyPtr 32) :
+    memReadBytes mem r.keyPtr 32 = memReadBytes mem info.keyPtr 32 ∧
+      ∀ i, cpiCalleeIsSigner mem inv i r = cpiCalleeIsSigner mem inv i info := by
+  obtain ⟨infoPtr, keyPtr, rfl, same⟩ := taken.of_records records keys
+  refine ⟨same, fun i => ?_⟩
+  have keys_ : memReadPubkey mem keyPtr = memReadPubkey mem info.keyPtr := pubkeyToBytes_injective (by
+    rw [← memReadBytes_32_eq_pubkeyToBytes_mem, ← memReadBytes_32_eq_pubkeyToBytes_mem, same])
+  unfold memReadPubkey at keys_
+  simp only [Pubkey.mk.injEq] at keys_
+  have eq : ∀ p, memEq32 mem keyPtr p = memEq32 mem info.keyPtr p := fun p => by
+    unfold memEq32
+    rw [keys_.1, keys_.2.1, keys_.2.2.1, keys_.2.2.2]
+  have seeds : cpiSignedBySeeds mem inv.callerProgramId keyPtr inv.seedsPtr inv.seedsLen =
+      cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen :=
+    cpiSignedBySeeds_of_same_key same
+  have privileges : cpiCallerPrivileges inv.callerSlotPrivileges mem { info with infoPtr := infoPtr, keyPtr :=
+      keyPtr } =
+      cpiCallerPrivileges inv.callerSlotPrivileges mem info := rfl
+  unfold cpiCalleeIsSigner
+  simp only [eq, seeds, privileges]
 
 end LeanSVM.Verify

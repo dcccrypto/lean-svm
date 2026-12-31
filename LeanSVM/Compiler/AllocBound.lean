@@ -42,7 +42,7 @@ theorem table_block {p cert f need bid b} (h : Table p cert f need)
   have id : b.id = bid := by
     have := List.find?_some find
     simpa using this
-  have := List.all_eq_true.mp h b mem
+  have := List.all_eq_true.mp ((checkFunc_eq p cert need f).symm.trans h) b mem
   simp only [Bool.and_eq_true, decide_eq_true_eq] at this
   exact id ▸ this
 
@@ -105,7 +105,7 @@ theorem helper_of_find {p : Program} {lbl hf} (h : findHelper? p.helpers.toList 
   simpa using this
 
 theorem verify_parts {p maxDepth cert} (h : verifyAllocCert p maxDepth cert = true) :
-    frameTop maxDepth ≤ 0x20003FFF8 ∧ Table p cert p.entry cert.entry ∧ cert.entry.getD 0 0 ≤ room maxDepth ∧
+    floorTop maxDepth ≤ 0x20003FFF8 ∧ Table p cert p.entry cert.entry ∧ cert.entry.getD 0 0 ≤ room maxDepth ∧
       ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix) := by
   simp only [verifyAllocCert, Bool.and_eq_true, decide_eq_true_eq] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, fun hf mem => List.all_eq_true.mp h.2 hf mem⟩
@@ -438,6 +438,8 @@ theorem alloc_stays_above_frames {p : Program} {ec : FuncCert} {hs : List FuncCe
     | block bid => exact Nat.le_trans (Nat.le_add_right _ _) within
     | stmts ss => exact Nat.le_trans (Nat.le_add_right _ _) within.2
   have cell : stackCell.toNat = 0x20003FFF8 := by decide
+  have frames : frameTop layout.maxDepth ≤ floorTop layout.maxDepth :=
+    Nat.add_le_add_left (Nat.mul_le_mul_left _ (Nat.add_le_add_right (Nat.le_max_left _ _) _)) _
   unfold room at small
   omega
 

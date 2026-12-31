@@ -61,8 +61,6 @@ import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Compiler.SourceSimulationPrim
 import LeanSVM.Compiler.SourceSimulationControl
 import LeanSVM.Compiler.SourceSimulationGen
-import LeanSVM.Compiler.SourceSimExec
-import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.MeaningTcb

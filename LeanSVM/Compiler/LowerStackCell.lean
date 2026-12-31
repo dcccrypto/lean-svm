@@ -454,13 +454,42 @@ def isExtern : MonoCode → Bool
   | _ => false
 
 /-- A node is either an `alloc`, or takes no buffer: then a load or store has the memory shape and a syscall the
-syscall shape, which give the IR operands, and a checked simulation. -/
-def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
-    (n : LowerNode) : Bool :=
+syscall shape, which give the IR operands, and a checked simulation. `abi` is that last check, in one of its two
+forms. -/
+def checkCellNodeOf (abi : Bool) (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkAllocCell rf ctx n ||
     (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
-      (checkABICoreFactsCert rf nf ctx n || checkSafeSyscallABI ctx n))
+      (abi || checkSafeSyscallABI ctx n))
+
+def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+    (n : LowerNode) : Bool :=
+  checkCellNodeOf (checkABICoreFactsCert rf nf ctx n) rf ctx n
+
+/-- `checkCellNode` reading the per-program tables instead of scanning all nodes at each node. -/
+def checkCellNodeWith (tbl : ABITables) (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+    (n : LowerNode) : Bool :=
+  checkCellNodeOf (checkABICoreFactsCertWithTbl tbl rf nf ctx n) rf ctx n
+
+/-- A certificate proves its tables field by field, each in a declaration of its own. -/
+theorem ABITables.eq_of_fields {a b : ABITables} (modes : a.modes = b.modes)
+    (scalarOk : a.scalarOk = b.scalarOk) (scalarOkBool : a.scalarOkBool = b.scalarOkBool)
+    (scalarOkErased : a.scalarOkErased = b.scalarOkErased) (scalarOkUnit : a.scalarOkUnit = b.scalarOkUnit)
+    (scalarOkUnitAny : a.scalarOkUnitAny = b.scalarOkUnitAny) (suspended : a.suspended = b.suspended)
+    (badBodyNodes : a.badBodyNodes = b.badBodyNodes) : a = b := by
+  cases a
+  cases b
+  simp_all
+
+theorem all_checkCellNode_of_tables {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx}
+    {tbl : ABITables} (built : buildABITables ctx = tbl) {nodes : List LowerNode}
+    (h : nodes.all (checkCellNodeWith tbl rf nf ctx) = true) :
+    nodes.all (checkCellNode rf nf ctx) = true := by
+  subst built
+  have same : checkCellNodeWith (buildABITables ctx) rf nf ctx = checkCellNode rf nf ctx := by
+    funext n
+    simp only [checkCellNodeWith, checkCellNode, checkABICoreFactsCertWithTbl_build]
+  rwa [same] at h
 
 def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
   checkFunctionKinds ctx.target &&
@@ -903,7 +932,7 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
         | succ h _ => cases h
       | running code env kont mc =>
         obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
-        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        have hmem : n' ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn'
         obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
         have down := hbot ic cs ic' cs' rfl rfl
         obtain ⟨last, z, hrun, hret, ho⟩ := ih k' (Nat.lt_succ_self k') _ y n' ks' ic' cs' hrest hmem hr' hg'
@@ -970,7 +999,7 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.
       nf.lift_entry (rf.lift_entry
         (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
-    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    have hm : n ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
     obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm
       (entry_rel initial start zero hr)
@@ -1102,7 +1131,7 @@ private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
       | running code env kont mc =>
         obtain ⟨_, hnext⟩ := hsim n hn blk0 ks ms ic cs entry reached hr
         obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
-        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        have hmem : n' ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn'
         obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
         have down := hbot ic cs ic' cs' rfl rfl
         have rest := ih k' (Nat.lt_succ_self k') _ s n' ks' ic' cs' hrest href hmem hr' hg' (hb.trans down)
@@ -1145,7 +1174,7 @@ theorem refused_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
     have entry : EntryRelWith (cellK rf.cert nf.cert) ctx :=
       nf.lift_entry (rf.lift_entry (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
-    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    have hm : n ∈ ctx.cert.nodes.toList := NodeTable.mem_of_getElem? hn
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hstar
     have done := cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
       (entry_rel initial start zero hr) trivial (.refl _)

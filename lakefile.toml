@@ -15,3 +15,5 @@ name = "Tests"
 name = "lean-svm"
 root = "Main"
 supportInterpreter = true
+# What a certificate imports is built with the tool.
+needs = ["+LeanSVM.Compiler.CertImports:olean"]

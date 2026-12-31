@@ -131,43 +131,20 @@ theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src ds
         have := size inv.metasLen.toNat inv.metasPtr
         rw [e] at this
         exact UInt64.toNat_inj.mp this.symm
-      exact ⟨s, d, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length, op, given, value,
+      exact ⟨s, d, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length, op, given,
+        value,
         ⟨m₀, m₁, m₂, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1⟩, three⟩
 
 /-- Each account of the instruction is found by its key. The source may be its own authority: the third one found is
 then the source. -/
 theorem resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
-    {s d a : CpiAccountInfo} (h : Shown mem inv c src dst auth amount s d a) (differ : src ≠ dst) (other : dst ≠ auth)
+    {s d a : CpiAccountInfo} (h : Shown mem inv c src dst auth amount s d a)
+      (at_ : Presents mem inv splTokenProgId (data amount) (accounts src dst auth) c)
+    (differ : src ≠ dst) (other : dst ≠ auth)
     (pointer : inv.metasPtr ≠ 0) :
-      ∃ r, resolveDefaultCpiInfos mem inv = some [s, d, r] ∧ memReadPubkey mem r.keyPtr = auth ∧
-      (src ≠ auth → r = a) := by
-  obtain ⟨m₀, m₁, m₂, metas, k₀, k₁, k₂⟩ := h.metas
-  have eq (p q : UInt64) (j k : Pubkey) (hp : memReadPubkey mem p = j) (hq : memReadPubkey mem q = k) :
-      memEq32 mem p q = decide (j = k) := by
-    rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, hp, hq, decide_eq_true_iff]
-  by_cases own : src = auth
-  · have mine : memReadPubkey mem s.keyPtr = auth := h.srcAt.key.trans own
-    refine ⟨s, ?_, mine, fun not => absurd own not⟩
-    unfold resolveDefaultCpiInfos
-    rw [metas, h.infos, h.count]
-    have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-      rw [beq_eq_false_iff_ne.mpr pointer]
-      decide
-    rw [no]
-    simp only [Bool.false_eq_true, ↓reduceIte, resolveCpiMetaInfos, List.find?_cons,
-      eq _ _ _ _ h.srcAt.key k₀, eq _ _ _ _ h.srcAt.key k₁, eq _ _ _ _ h.dstAt.key k₁, eq _ _ _ _ h.srcAt.key k₂,
-      decide_true, decide_eq_false differ, decide_eq_true own]
-  · refine ⟨a, ?_, h.authAt.key, fun _ => rfl⟩
-    unfold resolveDefaultCpiInfos
-    rw [metas, h.infos, h.count]
-    have no : (((3 : UInt64) != 0 && inv.metasPtr == 0) || decide ((3 : UInt64) > 255)) = false := by
-      rw [beq_eq_false_iff_ne.mpr pointer]
-      decide
-    rw [no]
-    simp only [Bool.false_eq_true, ↓reduceIte, resolveCpiMetaInfos, List.find?_cons,
-      eq _ _ _ _ h.srcAt.key k₀, eq _ _ _ _ h.srcAt.key k₁, eq _ _ _ _ h.dstAt.key k₁, eq _ _ _ _ h.srcAt.key k₂,
-      eq _ _ _ _ h.dstAt.key k₂, eq _ _ _ _ h.authAt.key k₂, decide_true, decide_eq_false differ,
-      decide_eq_false own, decide_eq_false other]
+      ∃ r, resolveDefaultCpiInfos mem inv = some [s, d, r] ∧ memReadPubkey mem r.keyPtr = auth ∧ (src = auth → r = s) ∧
+        (src ≠ auth → ∀ i, cpiCalleeIsSigner mem inv i r = cpiCalleeIsSigner mem inv i a) :=
+  at_.resolve_written_pair h.infos ⟨h.srcAt.key, h.dstAt.key, h.authAt.key⟩ h.metas h.count pointer differ other
 
 /-! ### Where the words are -/
 
@@ -266,7 +243,7 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     unfold defaultCpiHandler at accepted
     rw [none_] at accepted
     exact absurd (Prod.mk.inj accepted).1 (by decide)
-  obtain ⟨r, found, keyR, -⟩ := resolved h differ other pointer
+  obtain ⟨r, found, keyR, -, -⟩ := resolved h at_ differ other pointer
   have notSelf : memEq32 mem s.keyPtr d.keyPtr = false := by
     rw [pubkey_eq h.srcAt.key h.dstAt.key]
     exact decide_eq_false differ
@@ -457,16 +434,15 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
     have := UInt64.lt_iff_toNat_lt.mp less
     rw [h.length] at this
     exact absurd this (by decide)
-  obtain ⟨r, found, -, same⟩ := resolved h differ other pointer
-  rw [same own] at found
+  obtain ⟨r, found, keyR, -, signsR⟩ := resolved h at_ differ other pointer
   have notSelf : memEq32 mem s.keyPtr d.keyPtr = false := by
     rw [pubkey_eq h.srcAt.key h.dstAt.key]
     exact decide_eq_false differ
   have owned : memEq32 mem s.ownerPtr inv.progKeyPtr = true :=
     (memEq32_iff_memReadPubkey ..).mpr (by rw [h.srcAt.owner, program, srcOwned])
-  have granted : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr then
-      decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) a.keyPtr)) = false := by
-    rw [Bool.not_eq_false', pubkey_eq srcWords.delegate h.authAt.key, pubkey_eq srcWords.owner h.authAt.key,
+  have granted : (!(if memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr then
+      decide (memReadU64 mem (s.dataPtr + 121) ≥ amount) else memEq32 mem (s.dataPtr + 32) r.keyPtr)) = false := by
+    rw [Bool.not_eq_false', pubkey_eq srcWords.delegate keyR, pubkey_eq srcWords.owner keyR,
       srcWords.delegateOpt, srcWords.allowance]
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed
@@ -476,7 +452,7 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
       rw [ite_eq_right (by simpa using delegated)]
       exact decide_eq_true allowed
   have valid : (!cpiCalleeIsWritable mem inv 0 s || !cpiCalleeIsWritable mem inv 1 d ||
-      !cpiCalleeIsSigner mem inv 2 a || !memEq32 mem s.ownerPtr inv.progKeyPtr || !(s.dataLen == 165) ||
+      !cpiCalleeIsSigner mem inv 2 r || !memEq32 mem s.ownerPtr inv.progKeyPtr || !(s.dataLen == 165) ||
       mem (s.dataPtr + 108) == 0 || memReadU32 mem (s.dataPtr + 109) == 0 ||
       decide (memReadU64 mem (s.dataPtr + 64) < amount)) = false := by
     have state : (mem (s.dataPtr + 108) == 0) = false := by
@@ -488,7 +464,8 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
     have covered : decide (memReadU64 mem (s.dataPtr + 64) < amount) = false := by
       rw [srcWords.amount]
       exact decide_eq_false (UInt64.not_lt.mpr enough)
-    simp only [writeSrc, writeDst, signs, owned, srcLen, state, wrapped, covered, beq_self_eq_true, Bool.not_true,
+    simp only [writeSrc, writeDst, (signsR own 2).trans signs, owned, srcLen, state, wrapped, covered,
+      beq_self_eq_true, Bool.not_true,
       Bool.or_self]
   unfold defaultCpiHandler
   simp only [notSystem, isToken, one, two, ten, h.op, h.given, h.amount, found, Bool.false_eq_true, ↓reduceIte,
@@ -526,29 +503,29 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
       (memReadU64_eq_of_span g.dstLam fun x hx => keeps x (.inr hx)).trans h.dstAt.lamports⟩
   have eight : (8 : UInt64).toNat = 8 := rfl
   have delegate : ∀ x, inSpan s.lamportsPtr 8 x ∨ inSpan d.lamportsPtr 8 x →
-      splDelegateMem mem s a amount x = mem x := fun x inside => by
+      splDelegateMem mem s r amount x = mem x := fun x inside => by
     rcases inside with inside | inside
     · exact delegate_off g inside (.inr (.inl rfl))
     · exact delegate_off g inside (.inr (.inr rfl))
-  have m0 : (if (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr) = true then
+  have m0 : (if (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr) = true then
       if (memReadU64 mem (s.dataPtr + 121) - amount == 0) = true then
         memWriteU32 (memWriteU64 mem (s.dataPtr + 121) (memReadU64 mem (s.dataPtr + 121) - amount))
           (s.dataPtr + 72) 0
       else memWriteU64 mem (s.dataPtr + 121) (memReadU64 mem (s.dataPtr + 121) - amount)
-      else mem) = splDelegateMem mem s a amount := by
+      else mem) = splDelegateMem mem s r amount := by
     unfold splDelegateMem
     dsimp only
     have granted := granted
     rw [Bool.not_eq_false'] at granted
-    by_cases spends : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr) = true
+    by_cases spends : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr) = true
     · rw [ite_eq_left spends] at granted
-      have full : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr &&
+      have full : (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr &&
           decide (memReadU64 mem (s.dataPtr + 121) ≥ amount)) = true := by
         rw [Bool.and_eq_true]
         exact ⟨spends, granted⟩
       rw [ite_eq_left spends]
       exact (ite_eq_left full).symm
-    · have none_ : ¬ (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) a.keyPtr &&
+    · have none_ : ¬ (memReadU32 mem (s.dataPtr + 72) == 1 && memEq32 mem (s.dataPtr + 76) r.keyPtr &&
           decide (memReadU64 mem (s.dataPtr + 121) ≥ amount)) = true :=
         fun both => spends (Bool.and_eq_true _ _ ▸ both).1
       rw [ite_eq_right spends]

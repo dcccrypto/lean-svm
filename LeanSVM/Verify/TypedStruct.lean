@@ -1,12 +1,12 @@
 /-
   LeanSVM.Verify.TypedStruct
-  Zero-Overhead `svm_struct` DSL + Pure-Record Refinement (`LeanSVM.Verify.TypedStruct`):
-    1. Declarative `svm_struct <Name> where ...` supporting BOTH sequential auto-layout
+  `svm_struct` DSL + Pure-Record Refinement (`LeanSVM.Verify.TypedStruct`):
+    1. Declarative `svm_struct <Name> where ...` supporting both sequential auto-layout
        and explicit `@ <off>` field offsets (`u8`/`UInt8`, `u16`/`UInt16`, `u32`/`UInt32`,
        `u64`/`UInt64`, `pubkey`/`Pubkey`), with static `by decide` disjointness check.
     2. Generates pure Lean value record `<Name>`, `<Name>.size`, `<Name>.<f>Off`,
        `<Name>.fieldSpans`, `<Name>.fieldSpans_disjoint`, `<Name>.read`, `<Name>.readBytes`.
-    3. Generates zero-overhead `@[inline]` `SolanaM` accessors (`get_<f>`, `set_<f>`,
+    3. Generates `@[inline]` `SolanaM` accessors (`get_<f>`, `set_<f>`,
        `add_<f>`/`sub_<f>` for `UInt64`, `ptr_<f>`/`copy_<f>`/`eq_<f>`/`require_<f>`
        for `Pubkey`) compiling directly to `loadU*`/`storeU*`/`addU64At`/`subU64At`/`pubkeyCopy`.
     4. Auto-generates pure-record refinement theorems (`read_after_set_<f>`, `read_after_add_<f>`,
@@ -19,9 +19,6 @@
        `zero`, and `zeroWords_read`/`zeroInit` when `size % 8 = 0`. Record equations are closed by
        `svm_struct_congr`, which builds constructor congruence from one proof per field, so each
        per-field theorem has a proof linear in the number of fields.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import Lean
 import LeanSVM.Verify.Pure

@@ -1,6 +1,6 @@
 /-
   LeanSVM.Verify.TypedMath
-  Zero-Overhead Checked, Saturating, Pro-Rata `mulDiv`/`bps`, Biased-Index (`K_ZERO = 2^62`),
+  Checked, saturating, Pro-Rata `mulDiv`/`bps`, Biased-Index (`K_ZERO = 2^62`),
   Clamped-Move, and Waterfall-Conservation Helpers + Pure `Nat` Refinement (`LeanSVM.Verify.TypedMath`):
     1. Checked & saturating `UInt64` operations with custom error codes (`checkedAdd64Err`,
        `checkedSub64Err`, `satSub64`, `satAdd64`, `minU64`, `maxU64`) and `require{Le,Lt,Ne,Pos}64`,
@@ -13,9 +13,6 @@
        with exact `|newP - oldP| ≤ oldP * maxBps / 10000` bound.
     4. Pure `Nat` conservation lemmas for 2-bucket / 3-bucket / 5-bucket transfers and
        2-tier / 3-tier waterfall pay (`p1 + p2 + shortfall = debt`) + pure-kernel smoke test.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.MonadPres
 import LeanSVM.Verify.HandlerScaffolding
@@ -342,7 +339,7 @@ theorem K_MAX_toNat : K_MAX.toNat = 2 ^ 63 := by decide
 /-- Signed biased-index update `(isPos, delta) ↦ k ± delta` clamped to `[0, kMax]`. -/
 @[inline] def kUpdate64 (k : UInt64) (isPos : Bool) (delta : UInt64) (kMax : UInt64 := K_MAX) :
     UInt64 := if isPos then kAddClamped64 k delta kMax else kSubClamped64 k delta
-/-- Exact signed difference `(k ≥ entryK, |k - entryK|)` between two biased `UInt64` indices. -/
+/-- Signed difference `(k ≥ entryK, |k - entryK|)` between two biased `UInt64` indices. -/
 @[inline] def biasedDelta64 (k entryK : UInt64) : Bool × UInt64 :=
   if k >= entryK then (true, k - entryK) else (false, entryK - k)
 /-- Pure `Nat` clamped price movement around `oldP` within `± ⌊oldP * maxBps / 10000⌋`. -/

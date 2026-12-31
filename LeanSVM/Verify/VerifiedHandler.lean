@@ -154,9 +154,9 @@ theorem parseSlotsStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : Li
 section PrefixBridge
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-/-- **Parser-Agnostic `Query.run` Dispatch Bridge**:
-    Works for ANY cursor parser (`parsePrefixStrict n`, `Input.parseStrict2..8`, etc.), ANY
-    `VerifyCpiHandler` (`sPreCpi`), and ANY `stackSp`. -/
+/-- Parser-Agnostic `Query.run` Dispatch Bridge:
+    Works for any cursor parser (`parsePrefixStrict n`, `Input.parseStrict2..8`, etc.), any
+    `VerifyCpiHandler` (`sPreCpi`), and any `stackSp`. -/
 theorem cursor_query_bind_eq {ι α β : Type} {l : Nat} {s : SvmState}
     {parse : Ptr → SolanaM (Query.Cursor ι)} (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (q : Query ι l α) (cont : Query.Cursor ι → α → SolanaM β)
@@ -359,7 +359,7 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
     case any => trivial
     all_goals exact Query.requireLamports_bounded i spec.errLamports x
 
-/-- Exact characterization: `spec.check` succeeds iff `spec.Sat x i` holds. -/
+/-- Characterization: `spec.check` succeeds iff `spec.Sat x i` holds. -/
 theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι) :
     (spec.check (l := l) i).eval x = .ok () ↔ spec.Sat x i := by
   unfold check
@@ -481,7 +481,7 @@ theorem checkDistinct_eval_ok_iff {ι : Type} {l : Nat} (err : UInt64) (pairs : 
       ih, List.forall_mem_cons, and_true]
     rfl
 
-/-- Clockless handler helper: trivial zero-cost clock returning `0` with no memory writes. -/
+/-- Clockless handler helper: a clock returning `0` with no memory writes. -/
 @[inline] def noClock : SolanaM UInt64 := Pure.pure 0
 
 /-! ### Shared Layer-1 Helpers (Factored Once Across 1-Target and 2-Target Handlers) -/

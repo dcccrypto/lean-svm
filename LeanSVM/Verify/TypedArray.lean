@@ -13,9 +13,6 @@
     4. Bounded typed loop combinators (`foldSlots`, `forEachSlot`, `findFirstSlot`) built
        on `LoopFrame` / `forRange` with invariant, `MemStackOr`/`WritesWithin`,
        `SvmCpiPres`/`SvmMetaPres`, and functional `arraySnapshot` / `findFirst` specs.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.StructFrame
 import LeanSVM.Verify.LoopFrame
@@ -44,7 +41,7 @@ theorem tailFrame {base hdrSz stride count : UInt64}
     ArraySlotFrame (base + hdrSz) 0 stride count := by
   have hnw := hf.noWrap
   have hBH : (base + hdrSz).toNat = base.toNat + hdrSz.toNat := u64_add_toNat_noWrap (by omega)
-  exact ⟨by have := hf.aboveStack; omega, by rw [hBH]; change base.toNat + hdrSz.toNat + 0 + _ < _; omega⟩
+  exact ⟨by have := hf.aboveAccLo; omega, by rw [hBH]; change base.toNat + hdrSz.toNat + 0 + _ < _; omega⟩
 
 theorem slotAddr_toNat {base stride count idx : UInt64}
     (hf : ArraySlotFrame base 0 stride count) (hi : idx.toNat < count.toNat) :
@@ -73,7 +70,7 @@ theorem array_spanValid {base stride count : UInt64}
     SpanValid base (count * stride) := by
   have hnw := hf.noWrap
   unfold SpanValid; rw [totalBytes_toNat hf]
-  exact ⟨hf.aboveStack, by omega⟩
+  exact ⟨hf.aboveAccLo, by omega⟩
 
 theorem inSpan_slotAddr_sub {base stride count idx x : UInt64}
     (hf : ArraySlotFrame base 0 stride count) (hi : idx.toNat < count.toNat)

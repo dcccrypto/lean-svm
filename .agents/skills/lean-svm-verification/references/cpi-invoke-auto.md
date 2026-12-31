@@ -1,7 +1,6 @@
-# §35. Signed CPI calls and PDA account initialization
+# §35. Signed CPI calls
 
 Use `invokeSigned_spec` to recover what a callee actually received, apply its contract, and frame the caller.
-Use `createAccount_pda_spec` for a System CreateAccount request with one PDA signer group.
 The witnesses are the syscall input state and the proposal returned by the installed handler.
 
 ```lean
@@ -168,34 +167,6 @@ the outer group itself. `SignerGroup` records the pointer range, count and table
 #check SignerGroup.derives
 #check SystemProgram.writeCreateData
 #check SystemProgram.createAccount
-#check createCall
-#check CreateAccountInputs
-#check createAccount_pda_spec
-#check CreateAccountPdaSpec
-#check CreateAccountPdaSpec.wire
-#check allocateWithSeeds_pda_spec
-```
-
-`CreateAccountInputs` collects the 240-byte stack budget, three account-header bounds, live owner range,
-distinct payer and target keys, the target's caller non-signer flag, and the signer-group layout.
-Distinct keys make meta 1 resolve to the target. The non-signer flag makes success require a PDA signature.
-`createCall` computes the syscall arguments from the original stack pointer.
-
-`createAccount_pda_spec` returns the actual handler equation and a `CreateAccountPdaSpec`. Its `program`,
-`length`, `opcode`, `amount`, `size`, and `ownerKey` fields identify the request. `targetInfo`, `targetKey`,
-and `writable` identify the resolved target and its privileges. `derives` and `offCurve` certify the caller's
-seed bytes. `invoked`, `trace`, and `frame` give the successful invocation, appended trace, and full caller frame.
-Use `spec.wire.frameSlots spec.invoked b hi cover` to frame the entire CreateAccount operation against a
-transaction slot bundle. Only the payer and target need slot witnesses.
-
-```lean
-example {s t : SvmState} {system payer target : AccountView} {owner group key bump : Ptr}
-    (env : CreateAccountInputs s system payer target owner group [⟨key, 32⟩, ⟨bump, 1⟩])
-    (run : SystemProgram.createAccount system payer target 5000 128 owner group s = .ok () t) :
-    pdaDerive (pubkeyToBytes (readPubkey s key) ++ [s.readU8 bump]) s.callerProgramId =
-      pubkeyToBytes (accKey s target) := by
-  obtain ⟨_, _, spec⟩ := createAccount_pda_spec env run
-  exact (seedBytes_key_bump s key bump) ▸ spec.derives
 ```
 
 At this revision the default System handler implements Transfer, Allocate, and Assign. For opcode 0,
@@ -204,10 +175,8 @@ PDA, and writeback boundary for any successful handler. Its executable fixture s
 and checks the payer debit, target credit, owner, length, and trace. A separate signed call exercises
 a reordered info array with a writable padding account and checks that account's balance after writeback.
 
-`allocateWithSeeds_pda_spec` handles the existing `Token2022.systemAllocateWithSeeds` path for PDA-signed allocation (deriving the validation key from seed bytes and checking the requested configuration size from the traced call).
-
-The engine measures complete, synchronous theorem elaboration for a signed program call and a CreateAccount
-PDA-init call. Each benchmark enforces a strict ceiling of 2,500 heartbeats. The namespace audit runs during build.
+The engine measures complete, synchronous theorem elaboration for a signed program call, with a ceiling of
+2,500 heartbeats. The namespace audit runs during build.
 
 ## Order-independent stack layouts and `STACK_MEM_HI` account windows
 

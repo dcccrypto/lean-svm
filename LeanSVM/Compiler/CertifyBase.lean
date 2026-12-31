@@ -9,7 +9,7 @@
   (and `lake exe lean-svm build ... --certify` / `lake exe lean-svm certify`) skips the
   unverified whole-pass `SBPF.peepholeOptimize` rewrite, so the shipped `elfBytes` and `insns`
   are bit-for-bit identical to the certified `prePeepholeInsns` / `prePeepholeElf` covered by
-  `validateProgramRefinement` and `EquivAsymmetricSvm.checkProgramBytesLoaded`.
+  `validateProgramRefinement`.
 
   Explicit TCB boundaries for `compileEntrypointCertified`:
   - **Certified (removed from TCB)**:

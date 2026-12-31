@@ -111,7 +111,7 @@ section BoundedReads
 variable {ι : Type} {l : Nat}
 
 @[inline] def queryFail {α : Type} (err : UInt64) : Query ι l α :=
-  ⟨fun _ => SolanaM.fail err, fun _ => .error err, fun _ => True, fun _ _ => rfl⟩
+  ⟨fun _ => SolanaM.fail err, fun _ => .error err, fun _ => True, fun _ _ => rfl, by query_reads⟩
 @[inline] def foldList {β α : Type} (step : β → α → Query ι l α) : List β → α → Query ι l α
   | [], acc => Query.pure acc
   | i :: rest, acc => Query.bind (step i acc) (fun acc' => foldList step rest acc')

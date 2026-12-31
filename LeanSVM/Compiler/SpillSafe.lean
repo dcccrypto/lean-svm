@@ -135,7 +135,8 @@ def asNoFrame : SpillVal → Option (Int × Nat)
   | .accWalk false _ | .accWalkOff .. => some (inputFloor, 4294967296)
   | .regionPtr bl bh _ h => if 0 ≤ bl && h ≤ bh && bh ≤ regionTop then some (bl, (bh - h).toNat) else none
   | v => match spillAddr v with
-    | .inputPtr l h => if 0 ≤ l && l ≤ h && h < 4294967296 then some (inputFloor, (4294967296 - h).toNat) else none
+    -- Any address at or above the account region, read back and range-checked or not, says what a walk pointer does.
+    | .inputPtr l h => if 0 ≤ l && l ≤ h then some (inputFloor, 4294967296) else none
     | _ => none
 def spillCapacity : SpillVal → Nat
   | .stackPtr _ bh _ h | .regionPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n _ => n | _ => 0

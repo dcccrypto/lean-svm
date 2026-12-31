@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Cuts the front-end theorems (`svm_safe_exec` and what uses them) out of a certificate that
+"""Cuts the theorems about the source out of a certificate that
 `certify --kernel-proof` wrote, so that the rest (data, lowering, machine, ELF and hash) can be
-checked on programs the front end cannot yet do. Usage: nofrontend.py <in.lean> <out.lean>."""
+checked on programs that are not read back yet. Usage: nofrontend.py <in.lean> <out.lean>."""
 import re
 import sys
 

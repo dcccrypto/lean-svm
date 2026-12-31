@@ -69,8 +69,8 @@ theorem acct_reads {s t : SvmState} {tp qv qm dt au : AccountView}
   have rg {a sz : UInt64} (o w : UInt64) (A : AccMemUnchanged t s a sz) (iv : inAccMem a sz.toNat)
       (fit : o.toNat + w.toNat ≤ sz.toNat) :
       (a + o).toNat + w.toNat ≤ 2 ^ 64 ∧ memEqRange s.mem t.mem (a + o) w :=
-    have h := (inAccMem_iff_spanValid.mp iv).field_noWrap fit
-    ⟨h.2.1, memEqRange_symm (fun x hx => A x ((inAccMem_iff_spanValid.mp iv).inSpan_sub fit hx))⟩
+    have h := (iv.spanValid (Nat.le_refl _)).field_noWrap fit
+    ⟨h.2.1, memEqRange_symm (fun x hx => A x ((iv.spanValid (Nat.le_refl _)).inSpan_sub fit hx))⟩
   unfold accKey accOwner splBalance AccountView.keyPtr AccountView.ownerPtr AccountView.dataPtr
   simp only [SPL_TOKEN_AMOUNT_OFF.eq_1, u64_add_assoc]
   and_intros
@@ -113,8 +113,31 @@ theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {a
       (h : CallerAccount s a) : CallerAccount t a := by
     obtain ⟨lo, fits, priv, rec⟩ := h
     exact ⟨lo, fits, by rw [privileges]; exact priv, rec.of_header recorded fits same⟩
+  have windows : ∀ a ∈ [qv, qm, dt, au],
+      a.toNat + 88 ≤ 2 ^ 64 ∧ ∀ x : UInt64, a.toNat ≤ x.toNat → x.toNat < a.toNat + 88 → t.mem x = s.mem x := by
+    intro a ha
+    have sub {b : AccountView} {n : UInt64} (kept : AccMemUnchanged t s b n) (long : 88 ≤ n.toNat) :
+        ∀ x : UInt64, b.toNat ≤ x.toNat → x.toNat < b.toNat + 88 → t.mem x = s.mem x :=
+      fun x lo hi => kept x ⟨lo, Nat.lt_of_lt_of_le hi (Nat.add_le_add_left long _)⟩
+    refine ⟨(I.callerSlots a ha).2.1, ?_⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+    rcases ha with rfl | rfl | rfl | rfl <;>
+      first
+        | exact sub aV (by decide) | exact sub aM (by decide)
+        | exact sub aD (by decide) | exact sub aA (by decide)
+  have plain (a : AccountView) (ha : a ∈ [qv, qm, dt, au])
+      (byte : s.readU8 (a + ABI.accIsExecutableOffset) = 0) : t.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat = 3 := rfl
+    have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 := by
+      have := (windows a ha).1
+      rw [u64_add_toNat_noWrap (by omega), small]
+    exact ((windows a ha).2 _ (by omega) (by omega)).trans byte
   exact
-    { handler := handler.trans I.handler
+    { records := fun a ha => (I.records a ha).of_header recorded (windows a ha).1
+        fun x from_ to_ _ => (windows a ha).2 x from_ to_
+      sourcePlain := plain qv (by simp) I.sourcePlain
+      destPlain := plain dt (by simp) I.destPlain
+      handler := handler.trans I.handler
       budget := budget.symm ▸ I.budget
       tokenSpan := I.tokenSpan, sourceSpan := I.sourceSpan, mintSpan := I.mintSpan
       destSpan := I.destSpan, authoritySpan := I.authoritySpan
@@ -210,7 +233,7 @@ theorem reamount
     I.sourceAuthority, I.noMatchingDelegate, I.distinct, I.mintDistinct, I.srcMintDistinct,
     I.authCanonical, I.balanceDisjoint, I.srcDstDisjoint, I.srcMintDisjoint, I.dstMintDisjoint,
     debit, credit, I.baseline, I.directMode, I.callerSlots,
-    I.sourceSlotOk, I.mintSlotOk, I.destSlotOk, I.authSlotOk⟩
+    I.sourceSlotOk, I.mintSlotOk, I.destSlotOk, I.authSlotOk, I.records, I.sourcePlain, I.destPlain⟩
 
 end LeanSVM.Verify.SplTransport
 

@@ -76,11 +76,17 @@ theorem loop (need : Needs h C) (room k : Nat)
       refine step_ok countLoad ?_
       rw [ite_eq_right notDone]
       refine Matches.bind (body h C need room k base s a lt work works fits rep cl) ?_
-      rintro a' ⟨⟩ t - ⟨rep', cl'⟩
+      rintro a' ⟨⟩ t ran ⟨rep', cl'⟩
       have inMs : n + k < ms.length := by
           have := C.enough
           omega
-      refine step_ok (nextCursor_slot C.b cl'.clean inMs) ?_
+      have once : C.x.rest[k].dup = false := by
+        cases dup : C.x.rest[k].dup with
+        | false => rfl
+        | true =>
+          simp only [askStep, OfferCall.admit, dup, ite_true, Bind.bind, Except.bind] at ran
+          cases ran
+      refine step_ok (rep'.fixed.next k lt once) ?_
       rw [show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by
           rw [UInt64.ofNat_add]
           rfl]

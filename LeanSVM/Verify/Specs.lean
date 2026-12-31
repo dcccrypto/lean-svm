@@ -1,16 +1,14 @@
 /-
   LeanSVM.Verify.Specs
-  Complete bidirectional one-step specification library (`_ok_iff`, `_ok`, `_succeeds`) AND
+  Bidirectional one-step specifications (`_ok_iff`, `_ok`, `_succeeds`) and
   Lean 4.36 `Std.Do` / `mvcgen` Hoare-logic integration (`LawfulMonad SolanaM`,
-  `WP SolanaM`, `WPMonad SolanaM`, `@[spec]` Hoare triples) for EVERY `SolanaM` primitive:
+  `WP SolanaM`, `WPMonad SolanaM`, `@[spec]` Hoare triples) for these `SolanaM` primitives:
   - `SolanaM.pure`, `SolanaM.fail`, `SolanaM.require`, `SolanaM.bind`
   - `rawLoadU8/16/32/64`, `loadU8/16/32/64`, `rawStoreU8/16/32/64`, `storeU8/16/32/64`
   - `checkedAdd64`, `checkedSub64`, `checkedMul64`, `Math.mulDiv64`, `Math.mulDiv64Ceil`
   - `pubkeyEq`, `pubkeyCopy`, `requireSigner`, `requireWritable`, `requireKeyEq`, `requireKeyNe`,
     `requireNonDup`, `addU64At`, `subU64At`, `stackAlloc`, `getClock`, `getClockSlot`, `nextCursor`,
     and `AccountView.*` accessors.
-
-  Pure Lean 4 kernel: 0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`.
 -/
 import Std.Do
 import Std.Tactic.Do
@@ -65,7 +63,7 @@ instance instWPMonadSolanaM : WPMonad SolanaM SolanaPS where
     unfold SolanaM.bind
     cases hx : x s <;> rfl
 
-/-- Exact bridge between `Std.Do.Triple` (`⦃P⦄ m ⦃post⟨Qok, Qerr⟩⦄`) and raw `SvmStep` evaluation. -/
+/-- Bridge between `Std.Do.Triple` (`⦃P⦄ m ⦃post⟨Qok, Qerr⟩⦄`) and raw `SvmStep` evaluation. -/
 theorem triple_iff {α : Type} (m : SolanaM α) (P : SvmState → Prop)
     (Qok : α → SvmState → Prop) (Qerr : UInt64 → SvmState → Prop) :
     ⦃fun s => ⌜P s⌝⦄ m ⦃post⟨fun a s => ⌜Qok a s⌝, fun e s => ⌜Qerr e s⌝⟩⦄ ↔
@@ -289,7 +287,7 @@ theorem checkedMul64_succeeds (a b : UInt64) (s : SvmState) (h : a.toNat * b.toN
   (checkedMul64_ok_iff a b (a * b) s s).mpr
     ⟨h, rfl, by rw [UInt64.toNat_mul, Nat.mod_eq_of_lt h], rfl⟩
 
-/-- **C5 (`mulDiv64` Bidirectional Exact Floor Spec)**:
+/-- `mulDiv64` in both directions:
     `∃ s', Math.mulDiv64 a b c s = .ok r s'` iff `c ≠ 0 ∧ a*b/c < 2^64 ∧ r.toNat = a*b/c`. -/
 theorem mulDiv64_exists_ok_iff (a b c r : UInt64) (s : SvmState) (hsp : 8 ≤ s.stackSp.toNat) :
     (∃ s', Math.mulDiv64 a b c s = .ok r s') ↔
@@ -305,7 +303,7 @@ theorem mulDiv64_exists_ok_iff (a b c r : UInt64) (s : SvmState) (hsp : 8 ≤ s.
     subst hrq
     exact ⟨s', hok⟩
 
-/-- **C5 (`mulDiv64Ceil` Bidirectional Exact Ceiling Spec)**. -/
+/-- `mulDiv64Ceil` in both directions. -/
 theorem mulDiv64Ceil_exists_ok_iff (a b c r : UInt64) (s : SvmState) (hsp : 8 ≤ s.stackSp.toNat) :
     (∃ s', Math.mulDiv64Ceil a b c s = .ok r s') ↔
       c ≠ 0 ∧ (a.toNat * b.toNat + c.toNat - 1) / c.toNat < 2 ^ 64 ∧
@@ -1377,7 +1375,7 @@ private def sampleSignedAdd (acc : AccountView) (delta : UInt64) : SolanaM UInt6
   return nxt
 
 set_option linter.deprecated.syntax false in
-/-- Proves full safety & state-transition spec for a 5-step `SolanaM` handler in 3 lines via `mvcgen`! -/
+/-- Proves full safety & state-transition spec for a 5-step `SolanaM` handler with `mvcgen`. -/
 theorem mvcgen_demo_signed_add (acc : AccountView) (delta : UInt64) (s0 : SvmState) :
     ⦃fun s => ⌜s = s0⌝⦄
       sampleSignedAdd acc delta
@@ -1400,7 +1398,7 @@ private def sampleFeeCredit (authAcc vaultAcc : AccountView) (expectedAuth : Ptr
   return total
 
 set_option linter.deprecated.syntax false in
-/-- Proves safety, fee computation, exact `old + fee` vault total, AND memory frame for a DeFi handler via `mvcgen`! -/
+/-- Proves safety, fee computation, exact `old + fee` vault total, and memory frame for a DeFi handler via `mvcgen`. -/
 theorem mvcgen_demo_fee_credit (authAcc vaultAcc : AccountView) (expectedAuth amt feeBps : UInt64)
     (s0 : SvmState) :
     ⦃fun s => ⌜s = s0 ∧ 8 ≤ s0.stackSp.toNat ∧

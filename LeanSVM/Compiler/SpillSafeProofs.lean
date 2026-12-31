@@ -12,6 +12,10 @@ def spillRegionDisjointFromSpills (_sp frameLo : Int) (addr : UInt64) (n : Nat) 
   ∀ i : Nat, i < n → (addr.toNat : Int) + i < 0x200000000 ∨
     frameLo ≤ (addr.toNat : Int) + i
 
+/-- Where the frames of 32 nested calls end, the most the certifier supports: every frame lies below it and every
+buffer of `alloc` above it, so an address at or above it is private to no frame (`framesEnd_eq_frameTop`). -/
+notation "framesEnd" => (0x200021000)
+
 /-- Frame coordinates are relative to `sp`. A box must start above the caller's spill region.
     Unknown values impose no constraint. Account provenance is projected by `spillAddr`.
     Walk-domain constructors require a validated serialized input (`ModelsWalk`). -/
@@ -31,8 +35,10 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .regionPtr bl bh l h => frameLo ≤ 0x200001000 + bl ∧ bl ≤ l ∧ h ≤ bh ∧
       0x200001000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x200001000 + h
   | .purePtrBox n => frameLo ≤ (w.toNat : Int) ∧ (w.toNat : Int) + n ≤ 2^64
+  -- `n` bytes that hold no private byte: below the callee's frames, in the input, or inside the alloc region.
   | .callerBox _ n z => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
-      ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int)) ∧
+      ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int) ∨
+        (frameLo ≤ (w.toNat : Int) ∧ framesEnd ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 0x20003FFF8)) ∧
       (z = .belowAcc → (w.toNat : Int) + (n : Int) ≤ 0x400000000)
   | .range l h | .header _ _ l h | .numAccsSub _ l h | .stride _ _ _ l h =>
       l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h

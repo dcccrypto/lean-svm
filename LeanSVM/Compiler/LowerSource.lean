@@ -6,6 +6,7 @@
   Mirrors the LCNF `.pure` constructs lowered by `LeanSVM.Compiler.Lower`
   without importing `Lower.lean`, `LowerProofs.lean`, or `ProgramRefinement.lean`.
 -/
+import LeanSVM.Compiler.Validate
 import LeanSVM.Verify.Hygiene
 
 namespace LeanSVM.Compiler.LowerSource
@@ -172,59 +173,80 @@ def MonoWF (m : MonoProgram) : Prop :=
   (∃ d ∈ m.decls, d.name = m.entry ∧ d.params.length = 1) ∧
   (∀ d ∈ m.decls, MonoDeclWF d)
 
-/-! ### Executable Checker (`checkMonoProgram`) & Soundness -/
+/-! ### Executable Checker (`checkMonoProgram`) & Soundness
+
+The checker keeps the variables in scope as the bits of one number and asks the parameters to be
+distinct with `listNoDupBits`: the kernel computes the bit operations natively, where a list
+costs it a comparison for each pair. -/
+
+/-- Whether bit `i` of `m` is set, stated so that the kernel computes it with native steps. -/
+def hasBit (m i : Nat) : Bool := Nat.beq (Nat.land (Nat.shiftRight m i) 1) 1
+
+theorem hasBit_eq (m i : Nat) : hasBit m i = m.testBit i := by
+  have h : Nat.land (Nat.shiftRight m i) 1 = (m >>> i) % 2 := Nat.and_one_is_mod _
+  rw [hasBit, h, Nat.testBit_eq_decide_div_mod_eq, Nat.shiftRight_eq_div_pow, Bool.eq_iff_iff,
+    decide_eq_true_eq]
+  exact ⟨Nat.eq_of_beq_eq_true, fun h => by rw [h]; rfl⟩
+
+/-- The scope with the variable `v` added. -/
+def withVar (scope : Nat) (v : MonoVar) : Nat := Nat.lor scope (Nat.shiftLeft 1 v)
+
+/-- The scope with the variables `vs` added. -/
+def withVars (scope : Nat) : List MonoVar → Nat
+  | [] => scope
+  | v :: vs => withVars (withVar scope v) vs
 
 /-- Executable scope check for an atomic operand. -/
-def checkMonoAtom (vars : List MonoVar) : MonoAtom → Bool
-  | .var v => vars.contains v
+def checkMonoAtom (scope : Nat) : MonoAtom → Bool
+  | .var v => hasBit scope v
   | .lit _ => true
   | .erased => true
 
 /-- Executable scope check for a `letBind` right-hand side. -/
-def checkMonoRhs (vars : List MonoVar) : MonoRhs → Bool
-  | .atom a => checkMonoAtom vars a
-  | .ctor _ args => args.all (checkMonoAtom vars)
-  | .proj _ src => vars.contains src
-  | .app _ args => args.all (checkMonoAtom vars)
-  | .externCall _ args => args.all (checkMonoAtom vars)
+def checkMonoRhs (scope : Nat) : MonoRhs → Bool
+  | .atom a => checkMonoAtom scope a
+  | .ctor _ args => args.all (checkMonoAtom scope)
+  | .proj _ src => hasBit scope src
+  | .app _ args => args.all (checkMonoAtom scope)
+  | .externCall _ args => args.all (checkMonoAtom scope)
 
 mutual
 /-- Executable well-formedness check for LCNF Mono code. -/
-def checkMonoCode (vars : List MonoVar) (jps : List (MonoVar × Nat)) : MonoCode → Bool
+def checkMonoCode (scope : Nat) (jps : List (MonoVar × Nat)) : MonoCode → Bool
   | .letBind v rhs body =>
-    checkMonoRhs vars rhs && checkMonoCode (v :: vars) jps body
+    checkMonoRhs scope rhs && checkMonoCode (withVar scope v) jps body
   | .jp j params jpBody body =>
-    allDistinct params &&
-    checkMonoCode (params ++ vars) jps jpBody &&
-    checkMonoCode vars ((j, params.length) :: jps) body
+    listNoDupBits params &&
+    checkMonoCode (withVars scope params) jps jpBody &&
+    checkMonoCode scope ((j, params.length) :: jps) body
   | .jmp j args =>
-    (lookupJp jps j == some args.length) && args.all (checkMonoAtom vars)
+    (lookupJp jps j == some args.length) && args.all (checkMonoAtom scope)
   | .cases scrut alts default? =>
-    vars.contains scrut &&
-    checkMonoAlts vars jps alts &&
-    checkMonoDefault vars jps default?
-  | .ret v => vars.contains v
+    hasBit scope scrut &&
+    checkMonoAlts scope jps alts &&
+    checkMonoDefault scope jps default?
+  | .ret v => hasBit scope v
   | .unreach => true
 
 /-- Executable well-formedness check for `cases` alternatives. -/
-def checkMonoAlts (vars : List MonoVar) (jps : List (MonoVar × Nat)) :
+def checkMonoAlts (scope : Nat) (jps : List (MonoVar × Nat)) :
     List (Nat × List MonoVar × MonoCode) → Bool
   | [] => true
   | (_, altParams, altBody) :: rest =>
-    allDistinct altParams &&
-    checkMonoCode (altParams ++ vars) jps altBody &&
-    checkMonoAlts vars jps rest
+    listNoDupBits altParams &&
+    checkMonoCode (withVars scope altParams) jps altBody &&
+    checkMonoAlts scope jps rest
 
 /-- Executable well-formedness check for an optional `cases` default branch. -/
-def checkMonoDefault (vars : List MonoVar) (jps : List (MonoVar × Nat)) :
+def checkMonoDefault (scope : Nat) (jps : List (MonoVar × Nat)) :
     Option MonoCode → Bool
   | none => true
-  | some body => checkMonoCode vars jps body
+  | some body => checkMonoCode scope jps body
 end
 
 /-- Executable well-formedness check for a top-level declaration. -/
 def checkMonoDecl (d : MonoDecl) : Bool :=
-  allDistinct d.params && checkMonoCode d.params [] d.body
+  listNoDupBits d.params && checkMonoCode (withVars 0 d.params) [] d.body
 
 /-- Executable well-formedness check for an LCNF Mono program. -/
 def checkMonoProgram (m : MonoProgram) : Bool :=
@@ -232,67 +254,118 @@ def checkMonoProgram (m : MonoProgram) : Bool :=
   m.decls.any (fun d => d.name == m.entry && d.params.length == 1) &&
   m.decls.all checkMonoDecl
 
-theorem checkMonoAtom_sound (vars : List MonoVar) (a : MonoAtom)
-    (h : checkMonoAtom vars a = true) : MonoAtomWF vars a := by
+/-- Every variable whose bit is set in `scope` is in `vars`. -/
+def ScopeWithin (scope : Nat) (vars : List MonoVar) : Prop :=
+  ∀ v, hasBit scope v = true → v ∈ vars
+
+theorem ScopeWithin.zero (vars : List MonoVar) : ScopeWithin 0 vars := by
+  intro v h
+  rw [hasBit_eq, Nat.zero_testBit] at h
+  exact Bool.noConfusion h
+
+theorem ScopeWithin.withVar {scope : Nat} {vars : List MonoVar} (hs : ScopeWithin scope vars)
+    (x : MonoVar) : ScopeWithin (withVar scope x) (x :: vars) := by
+  intro v h
+  have hb : (LowerSource.withVar scope x).testBit v = (scope.testBit v || decide (x = v)) := by
+    show (scope ||| 1 <<< x).testBit v = _
+    rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow]
+  rw [hasBit_eq, hb, Bool.or_eq_true, decide_eq_true_eq] at h
+  cases h with
+  | inl h => exact List.mem_cons_of_mem _ (hs v (by rw [hasBit_eq]; exact h))
+  | inr h => exact h ▸ List.mem_cons_self
+
+theorem ScopeWithin.withVars : ∀ (xs : List MonoVar) {scope : Nat} {vars : List MonoVar},
+    ScopeWithin scope vars → ScopeWithin (withVars scope xs) (xs ++ vars)
+  | [], _, _, hs => hs
+  | x :: xs, _, vars, hs => by
+    intro v h
+    have := ScopeWithin.withVars xs (hs.withVar x) v h
+    simp only [List.mem_append, List.mem_cons, List.cons_append] at this ⊢
+    rcases this with h | h | h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inl h
+    · exact Or.inr (Or.inr h)
+
+private theorem listNoDupBits_sound (xs : List Nat) (h : listNoDupBits xs = true) : xs.Nodup := by
+  rw [listNoDupBits_eq] at h
+  have same : ∀ ys : List Nat, listNoDup ys = allDistinct ys := by
+    intro ys
+    induction ys with
+    | nil => rfl
+    | cons y ys ih => simp only [listNoDup, allDistinct, ih]
+  exact allDistinct_sound xs (same xs ▸ h)
+
+theorem checkMonoAtom_sound {scope : Nat} {vars : List MonoVar} (hs : ScopeWithin scope vars)
+    (a : MonoAtom) (h : checkMonoAtom scope a = true) : MonoAtomWF vars a := by
   cases a with
-  | var v => exact List.contains_iff_mem.mp h
+  | var v => exact hs v h
   | lit _ => trivial
   | erased => trivial
 
-private theorem checkMonoArgs_sound (vars : List MonoVar) (args : List MonoAtom)
-    (h : args.all (checkMonoAtom vars) = true) : ∀ a ∈ args, MonoAtomWF vars a :=
-  fun a ha => checkMonoAtom_sound vars a (List.all_eq_true.mp h a ha)
+section
+variable {scope : Nat} {vars : List MonoVar}
 
-theorem checkMonoRhs_sound (vars : List MonoVar) (rhs : MonoRhs)
-    (h : checkMonoRhs vars rhs = true) : MonoRhsWF vars rhs := by
+private theorem checkMonoArgs_sound (hs : ScopeWithin scope vars) (args : List MonoAtom)
+    (h : args.all (checkMonoAtom scope) = true) : ∀ a ∈ args, MonoAtomWF vars a :=
+  fun a ha => checkMonoAtom_sound hs a (List.all_eq_true.mp h a ha)
+
+theorem checkMonoRhs_sound (hs : ScopeWithin scope vars) (rhs : MonoRhs)
+    (h : checkMonoRhs scope rhs = true) : MonoRhsWF vars rhs := by
   cases rhs with
-  | atom a => exact checkMonoAtom_sound vars a h
-  | ctor _ args => exact checkMonoArgs_sound vars args h
-  | proj _ _ => exact List.contains_iff_mem.mp h
-  | app _ args => exact checkMonoArgs_sound vars args h
-  | externCall _ args => exact checkMonoArgs_sound vars args h
+  | atom a => exact checkMonoAtom_sound hs a h
+  | ctor _ args => exact checkMonoArgs_sound hs args h
+  | proj _ src => exact hs src h
+  | app _ args => exact checkMonoArgs_sound hs args h
+  | externCall _ args => exact checkMonoArgs_sound hs args h
+
+end
 
 mutual
-theorem checkMonoCode_sound (vars : List MonoVar) (jps : List (MonoVar × Nat)) :
-    ∀ (c : MonoCode), checkMonoCode vars jps c = true → MonoCodeWF vars jps c
+theorem checkMonoCode_sound {scope : Nat} {vars : List MonoVar} (hs : ScopeWithin scope vars)
+    (jps : List (MonoVar × Nat)) :
+    ∀ (c : MonoCode), checkMonoCode scope jps c = true → MonoCodeWF vars jps c
   | .letBind v rhs body, h => by
     simp only [checkMonoCode, Bool.and_eq_true] at h
-    exact ⟨checkMonoRhs_sound vars rhs h.1, checkMonoCode_sound (v :: vars) jps body h.2⟩
+    exact ⟨checkMonoRhs_sound hs rhs h.1, checkMonoCode_sound (hs.withVar v) jps body h.2⟩
   | .jp j params jpBody body, h => by
     simp only [checkMonoCode, Bool.and_eq_true] at h
-    refine ⟨allDistinct_sound params h.1.1, ?_, ?_⟩
-    · exact checkMonoCode_sound (params ++ vars) jps jpBody h.1.2
-    · exact checkMonoCode_sound vars ((j, params.length) :: jps) body h.2
+    refine ⟨listNoDupBits_sound params h.1.1, ?_, ?_⟩
+    · exact checkMonoCode_sound (ScopeWithin.withVars params hs) jps jpBody h.1.2
+    · exact checkMonoCode_sound hs ((j, params.length) :: jps) body h.2
   | .jmp j args, h => by
     simp only [checkMonoCode, Bool.and_eq_true, beq_iff_eq] at h
-    exact ⟨h.1, checkMonoArgs_sound vars args h.2⟩
+    exact ⟨h.1, checkMonoArgs_sound hs args h.2⟩
   | .cases scrut alts default?, h => by
     simp only [checkMonoCode, Bool.and_eq_true] at h
-    refine ⟨List.contains_iff_mem.mp h.1.1, ?_, ?_⟩
-    · exact checkMonoAlts_sound vars jps alts h.1.2
-    · exact checkMonoDefault_sound vars jps default? h.2
-  | .ret v, h => List.contains_iff_mem.mp h
+    refine ⟨hs scrut h.1.1, ?_, ?_⟩
+    · exact checkMonoAlts_sound hs jps alts h.1.2
+    · exact checkMonoDefault_sound hs jps default? h.2
+  | .ret v, h => hs v h
   | .unreach, _ => trivial
 
-theorem checkMonoAlts_sound (vars : List MonoVar) (jps : List (MonoVar × Nat)) :
+theorem checkMonoAlts_sound {scope : Nat} {vars : List MonoVar} (hs : ScopeWithin scope vars)
+    (jps : List (MonoVar × Nat)) :
     ∀ (alts : List (Nat × List MonoVar × MonoCode)),
-      checkMonoAlts vars jps alts = true → MonoAltsWF vars jps alts
+      checkMonoAlts scope jps alts = true → MonoAltsWF vars jps alts
   | [], _ => trivial
   | (_, altParams, altBody) :: rest, h => by
     simp only [checkMonoAlts, Bool.and_eq_true] at h
-    refine ⟨allDistinct_sound altParams h.1.1, ?_, ?_⟩
-    · exact checkMonoCode_sound (altParams ++ vars) jps altBody h.1.2
-    · exact checkMonoAlts_sound vars jps rest h.2
+    refine ⟨listNoDupBits_sound altParams h.1.1, ?_, ?_⟩
+    · exact checkMonoCode_sound (ScopeWithin.withVars altParams hs) jps altBody h.1.2
+    · exact checkMonoAlts_sound hs jps rest h.2
 
-theorem checkMonoDefault_sound (vars : List MonoVar) (jps : List (MonoVar × Nat)) :
-    ∀ (d? : Option MonoCode), checkMonoDefault vars jps d? = true → MonoDefaultWF vars jps d?
+theorem checkMonoDefault_sound {scope : Nat} {vars : List MonoVar} (hs : ScopeWithin scope vars)
+    (jps : List (MonoVar × Nat)) :
+    ∀ (d? : Option MonoCode), checkMonoDefault scope jps d? = true → MonoDefaultWF vars jps d?
   | none, _ => trivial
-  | some body, h => checkMonoCode_sound vars jps body h
+  | some body, h => checkMonoCode_sound hs jps body h
 end
 
 theorem checkMonoDecl_sound (d : MonoDecl) (h : checkMonoDecl d = true) : MonoDeclWF d := by
   simp only [checkMonoDecl, Bool.and_eq_true] at h
-  exact ⟨allDistinct_sound d.params h.1, checkMonoCode_sound d.params [] d.body h.2⟩
+  have hs := ScopeWithin.withVars d.params (ScopeWithin.zero [])
+  rw [List.append_nil] at hs
+  exact ⟨listNoDupBits_sound d.params h.1, checkMonoCode_sound hs [] d.body h.2⟩
 
 /-- Soundness of the executable LCNF Mono well-formedness checker. -/
 theorem checkMonoProgram_sound (m : MonoProgram) (h : checkMonoProgram m = true) : MonoWF m := by

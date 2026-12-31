@@ -9,11 +9,13 @@
   No statement is added or removed. Blocks may be dropped if no kept block jumps to them.
 -/
 import LeanSVM.Compiler.LowerProofs
+import LeanSVM.Compiler.Validate
+import LeanSVM.Compiler.SameTerm
 import Std.Data.HashMap
 
 namespace LeanSVM.Compiler.CellNormal
 
-open LeanSVM LeanSVM.SBPF LeanSVM.Compiler Proofs LowerProofs
+open LeanSVM LeanSVM.SBPF LeanSVM.Compiler Proofs LowerProofs OptimizeProofs
 
 /-- What the statements seen so far in one block say about registers. -/
 structure Facts where
@@ -121,15 +123,15 @@ def checkStmts : Facts → List Stmt → List Stmt → Option Facts
 def checkFused (f : Facts) (op : CmpOp) (l r : VReg) (tB : BlockId) (tA : Array VReg) (eB : BlockId)
     (eA : Array VReg) : Term → Bool
   | .brCmp op' l' r' tB' tA' eB' eA' =>
-      op' == op && l' == l && r' == r && tB' == tB && tA' == tA && eB' == eB && eA' == eA
+      op' == op && l' == l && r' == r && tB' == tB && sameArr tA' tA && eB' == eB && sameArr eA' eA
   | .brCmpImm op' x i tB' tA' eB' eA' =>
       ((op' == op && x == l && f.const? r == some (signExt32 i)) ||
        (op' == swapCmp op && x == r && f.const? l == some (signExt32 i))) &&
-      tB' == tB && tA' == tA && eB' == eB && eA' == eA
+      tB' == tB && sameArr tA' tA && eB' == eB && sameArr eA' eA
   | _ => false
 
 def checkTerm (f : Facts) (t u : Term) : Bool :=
-  decide (t = u) ||
+  sameTerm t u ||
   match t with
   | .brCmpImm bop c imm tB tA eB eA =>
       imm == 0 &&
@@ -146,29 +148,39 @@ def succs : Term → List BlockId
   | .ret _ | .retTagWord .. | .unreach => []
 
 /-- What a jump keeps: the facts that do not mention a parameter of the target. -/
-def Facts.enter (f : Facts) (ps : Array VReg) : Facts := ps.foldl Facts.kill f
+def Facts.enter (f : Facts) (ps : Array VReg) : Facts := ps.toList.foldl Facts.kill f
 
-/-- `b` rewrites `a` given the facts on entry, and leaves what `c` claims for the blocks it jumps to. -/
-def checkBlock (c : FuncFacts) (blocks : List Block) (a b : Block) : Bool :=
-  a.id == b.id && a.params == b.params &&
-  match checkStmts (c.at b.id) a.stmts.toList b.stmts.toList with
+/-- `b` rewrites `a` given the facts on entry, and leaves what `factsAt` claims for the blocks it jumps to. -/
+def checkBlock (factsAt : BlockId → Facts) (find : BlockId → Option Block) (a b : Block) : Bool :=
+  a.id == b.id && sameArr a.params b.params &&
+  match checkStmts (factsAt b.id) a.stmts.toList b.stmts.toList with
   | some f =>
       checkTerm f a.term b.term &&
-      (succs b.term).all fun t => match findBlock? blocks t with
-        | some tb => (c.at t).le (f.enter tb.params)
+      (succs b.term).all fun t => match find t with
+        | some tb => (factsAt t).le (f.enter tb.params)
         | none => false
   | none => false
 
-/-- Every block of `g` rewrites the block of `f` with its id, and `g`'s blocks jump only to `g`'s blocks. -/
-def checkFunc (c : FuncFacts) (f g : Func) : Bool :=
+/-- `FuncFacts.at` through a table of the blocks' numbers. -/
+def factTable (c : FuncFacts) : NatTrie Facts := .ofList (·.1) (·.2) c
+
+/-- Every block of `g` rewrites the block of `f` with its id, and `g`'s blocks jump only to `g`'s blocks. Blocks
+    and facts are found by number in tables: walking the lists takes the kernel too long for a large function. -/
+def checkFuncWith (factsAt : BlockId → Facts) (src dst : BlockId → Option Block) (f g : Func) : Bool :=
   f.name == g.name && f.labelPrefix == g.labelPrefix && f.isEntry == g.isEntry &&
-  f.params == g.params && f.stackAllocBytes == g.stackAllocBytes &&
-  (c.at 0).le {} && (findBlock? g.blocks.toList 0).isSome &&
-  decide (g.blocks.toList.map (·.id)).Nodup &&
+  sameArr f.params g.params && f.stackAllocBytes == g.stackAllocBytes &&
+  (factsAt 0).le {} && (dst 0).isSome &&
+  listNoDupBits (g.blocks.toList.map (·.id)) &&
   g.blocks.toList.all fun b =>
-    match findBlock? f.blocks.toList b.id with
-    | some a => checkBlock c g.blocks.toList a b
+    match src b.id with
+    | some a => checkBlock factsAt dst a b
     | none => false
+
+def checkFunc (c : FuncFacts) (f g : Func) : Bool :=
+  let facts := factTable c
+  let src := blockTable f.blocks.toList
+  let dst := blockTable g.blocks.toList
+  checkFuncWith (fun i => (facts.get i).getD {}) src.get dst.get f g
 
 def checkFuncs : List FuncFacts → List Func → List Func → Bool
   | _, [], [] => true
@@ -181,6 +193,59 @@ def checkNormal (facts : List FuncFacts) (raw norm : Program) : Bool :=
    | c :: cs => checkFunc c raw.entry norm.entry && checkFuncs cs raw.helpers.toList norm.helpers.toList
    | [] => false) &&
   raw.rodata.data == norm.rodata.data
+
+/-! ### The check in parts, a function each -/
+
+/-- The check of the `i`-th helper. -/
+def checkAt (cs : List FuncFacts) (fs gs : List Func) (i : Nat) : Bool :=
+  match cs[i]?, fs[i]?, gs[i]? with
+  | some c, some f, some g => checkFunc c f g
+  | _, _, _ => false
+
+theorem all_range_zero (p : Nat → Bool) : (List.range 0).all p = true := rfl
+
+theorem all_range_succ {p : Nat → Bool} {n : Nat} (before : (List.range n).all p = true) (last : p n = true) :
+    (List.range (n + 1)).all p = true := by
+  rw [List.range_succ, List.all_append, before, List.all_cons, last]
+  rfl
+
+theorem checkFuncs_of_checkAt : ∀ (cs : List FuncFacts) (fs gs : List Func), cs.length = fs.length →
+    gs.length = fs.length → (∀ i < fs.length, checkAt cs fs gs i = true) → checkFuncs cs fs gs = true
+  | [], [], [], _, _, _ => rfl
+  | c :: cs, f :: fs, g :: gs, hc, hg, h => by
+    have here := h 0 (Nat.zero_lt_succ _)
+    have rest := checkFuncs_of_checkAt cs fs gs (Nat.succ.inj hc) (Nat.succ.inj hg)
+      (fun i hi => h (i + 1) (Nat.succ_lt_succ hi))
+    simp only [checkFuncs, Bool.and_eq_true]
+    exact ⟨here, rest⟩
+  | [], _ :: _, _, hc, _, _ => by cases hc
+  | _ :: _, [], _, hc, _, _ => by cases hc
+  | [], [], _ :: _, _, hg, _ => by cases hg
+  | _ :: _, _ :: _, [], _, hg, _ => by cases hg
+
+/-- The check of the entry function. -/
+def checkFirst (facts : List FuncFacts) (f g : Func) : Bool :=
+  match facts with
+  | c :: _ => checkFunc c f g
+  | [] => false
+
+theorem checkNormal_of_parts {facts : List FuncFacts} {raw norm : Program}
+    (entry : checkFirst facts raw.entry norm.entry = true)
+    (count : facts.tail.length = raw.helpers.toList.length)
+    (same : norm.helpers.toList.length = raw.helpers.toList.length)
+    (helpers : (List.range raw.helpers.toList.length).all
+      (checkAt facts.tail raw.helpers.toList norm.helpers.toList) = true)
+    (rodata : (raw.rodata.data.toList == norm.rodata.data.toList) = true) :
+    checkNormal facts raw norm = true := by
+  cases facts with
+  | nil => cases entry
+  | cons c cs =>
+    unfold checkNormal
+    simp only [Bool.and_eq_true]
+    refine ⟨⟨entry, checkFuncs_of_checkAt _ _ _ count same (fun i hi =>
+      List.all_eq_true.1 helpers i (List.mem_range.2 hi))⟩, ?_⟩
+    have : raw.rodata.data = norm.rodata.data := Array.toList_inj.1 (by simpa using rodata)
+    simp [this]
 
 /-! ### The rewrite (unproved; `checkNormal` judges its result) -/
 
@@ -258,6 +323,33 @@ private def inferFacts (g : Func) : FuncFacts := Id.run do
     unless changed do break
   return g.blocks.toList.filterMap fun b => (known[b.id]?).map (b.id, ·)
 
+/-- For each block, the registers that it or a block after it reads. -/
+private def readFrom (g : Func) : Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
+  let mut read : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  for _ in [:g.blocks.size + 2] do
+    let mut changed := false
+    for b in g.blocks.reverse do
+      let old := read.getD b.id {}
+      let own := b.stmts.foldl (fun r s => r.insertMany s.usedRegs) (old.insertMany b.term.usedRegs)
+      let new := (succs b.term).foldl (fun r t => r.insertMany (read.getD t {})) own
+      if new.size != old.size then
+        read := read.insert b.id new
+        changed := true
+    unless changed do break
+  return read
+
+/-- Drop the facts about registers that are not read any more. A fact is only used where its register is read, and
+    `checkNormal` compares every fact of a block on each jump to it. -/
+private def pruneFacts (g : Func) (c : FuncFacts) : FuncFacts :=
+  let read := readFrom g
+  c.map fun (id, f) =>
+    let own := read.getD id {}
+    -- a fused branch also asks for the constants compared
+    let r := f.cmps.foldl (fun r e => if own.contains e.1 then (r.insert e.2.2.1).insert e.2.2.2 else r) own
+    (id, { consts := f.consts.filter fun e => r.contains e.1
+           adds := f.adds.filter fun e => r.contains e.1
+           cmps := f.cmps.filter fun e => r.contains e.1 })
+
 private def normBlock (c : FuncFacts) (b : Block) : Block :=
   let (f, out) := b.stmts.foldl (init := (c.at b.id, (#[] : Array Stmt)))
     fun (f, out) s => (f.step s, out.push (normStmt f s))
@@ -266,7 +358,7 @@ private def normBlock (c : FuncFacts) (b : Block) : Block :=
 private def normFunc (g : Func) : Func × FuncFacts :=
   let c := inferFacts g
   -- the listed blocks are the ones a jump can reach
-  ({ g with blocks := (g.blocks.filter fun b => c.any (·.1 == b.id)).map (normBlock c) }, c)
+  ({ g with blocks := (g.blocks.filter fun b => c.any (·.1 == b.id)).map (normBlock c) }, pruneFacts g c)
 
 /-- The rewritten program and the facts `checkNormal` needs. -/
 def normalize (p : Program) : Program × List FuncFacts :=

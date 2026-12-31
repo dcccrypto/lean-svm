@@ -28,6 +28,8 @@ import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.RegAlloc
 import LeanSVM.Compiler.CodeGen
+import LeanSVM.Compiler.NatTrie
+import LeanSVM.Compiler.SameArr
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -122,9 +124,20 @@ def stmtImmWellFormed : Stmt → Bool
   | .alloc _ size => 0 ≤ size.toInt && size.toInt % 8 == 0
   | _ => true
 
+open OptimizeProofs (NatTrie)
+
 /-- Pure lookup of a block by `BlockId` in a block list. -/
 def findBlock? (blocks : List Block) (bid : BlockId) : Option Block :=
   blocks.find? (fun b => b.id == bid)
+
+/-- The blocks by their numbers, so that the kernel finds one without walking the list. -/
+def blockTable (blocks : List Block) : OptimizeProofs.NatTrie Block :=
+  .ofList (·.id) id blocks
+
+theorem blockTable_get (blocks : List Block) (bid : BlockId) :
+    (blockTable blocks).get bid = findBlock? blocks bid := by
+  rw [blockTable, OptimizeProofs.NatTrie.get_ofList, Option.map_id, findBlock?]
+  rfl
 
 /-- Check that a list has no duplicate keys. -/
 def listNoDup [BEq α] : List α → Bool
@@ -300,11 +313,16 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 /-- Check CFG structural integrity of `blocks` (unique IDs, block 0 exists, strict SSA unique-def,
     all edges match existing target blocks with exact parameter arity, and all statement immediates are legal). -/
 def checkBlocksCFG (params : Array VReg) (blocks : List Block) : Bool :=
-  checkBlocksCFGWith listNoDupBits (findBlock? blocks) params blocks
+  checkBlocksCFGWith listNoDupBits (blockTable blocks).get params blocks
 
 theorem checkBlocksCFG_eq (params : Array VReg) (blocks : List Block) :
     checkBlocksCFG params blocks = checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks := by
-  rw [checkBlocksCFG, funext listNoDupBits_eq]
+  rw [checkBlocksCFG, funext listNoDupBits_eq, funext (blockTable_get blocks)]
+
+/-- `checkBlocksCFG_eq` for places that pass `checkBlocksCFG` without its arguments. -/
+theorem checkBlocksCFG_eq_fun :
+    checkBlocksCFG = fun params blocks => checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks :=
+  funext fun params => funext (checkBlocksCFG_eq params)
 
 /-- O(B + E) `checkBlocksCFG`: hashed duplicate checks and one block index for all edge targets. -/
 def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
@@ -314,7 +332,7 @@ def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
 @[csimp] theorem checkBlocksCFG_eq_fast : @checkBlocksCFG = @checkBlocksCFGFast := by
   funext params blocks
   simp only [checkBlocksCFG, checkBlocksCFGFast, checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq,
-    indexFirst_getElem?, findBlock?]
+    funext (blockTable_get blocks), indexFirst_getElem?, findBlock?]
 
 /-- One level of the traversal per step. The visited set is one natural number, which the kernel
 computes; it cannot reduce a hash set. -/
@@ -592,8 +610,8 @@ def checkAllocCertFast (f : Func) (alloc : AllocResult)
 
 @[csimp] theorem checkAllocCert_eq_fast : @checkAllocCert = @checkAllocCertFast := by
   funext f alloc liveInCert liveOutCert
-  simp only [checkAllocCert, checkAllocCertFast, checkAllocCertWith, checkBlocksCFG,
-    checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq, lookupLiveIndexed_eq,
+  simp only [checkAllocCert, checkAllocCertFast, checkAllocCertWith, checkBlocksCFG_eq_fun,
+    checkBlocksCFGWith, listNoDupFast_eq, lookupLiveIndexed_eq,
     indexFirst_getElem?, findBlock?]
 
 /-! ### 2. Fast Untrusted Liveness Certificate Producer + Public Validator Entrypoints -/

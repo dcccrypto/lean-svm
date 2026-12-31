@@ -3,8 +3,7 @@
   Lean 4 ELF64 shared-object (.so) linker and serializer for Solana sBPF v3
   (SIMD-0178 static syscalls + SIMD-0189 strict ELF headers + SIMD-0377 / SIMD-0500).
 
-  Produces minimal, zero-bloat `.so` binaries accepted directly by Solana Mainnet, Devnet,
-  Testnet, Agave 4.x, and LiteSVM:
+  Produces sBPF v3 ELF `.so` files, which `svm-runner` loads and runs in LiteSVM:
   - `e_machine = EM_BPF (247)`, `e_flags = 3` (`SBPFVersion::V3`), `e_entry = 0x100000000`
   - Strict contiguous 8-byte-aligned `PT_LOAD` program headers (1 PHDR if `.rodata` is empty,
     2 PHDRs if `.rodata` is non-empty), zero dynamic tables, zero relocations.

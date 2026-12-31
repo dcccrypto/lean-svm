@@ -104,7 +104,7 @@ def optProg : Program :=
 }
 
 def lowerCert : LowerCert :=
-  ⟨#[
+  { nodes := .ofArray #[
   ⟨0, (subCode (monoProg.decls[0]!).body []), ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct (none)⟩,
   ⟨1, (subCode (monoProg.decls[0]!).body [0]), ⟨none, 0, 0⟩, [(1, .erased), (0, .reg 0)], [], some 0, .mem, [2],
   .direct (none)⟩,
@@ -230,7 +230,8 @@ def lowerCert : LowerCert :=
   ⟨33, (subCode (monoProg.decls[0]!).body [0, 0, 1, 0, 0, 2, 0, 0]), ⟨none, 2, 0⟩, [(8, .ctorTag 1 [.constScalar 1,
   .erased]), (7, .constScalar 1), (6, .reg 3), (5, .reg 2), (3, .reg 1), (4, .erased), (2, .ctorTag 0 [.reg 1,
   .erased]), (1, .erased), (0, .reg 0)], [], some 0, .ret, [], .direct (none)⟩
-], 0, #[⟨`LeanSVM.Svm.RealBytesChainProg.helperAddTen, "fn_0_", 18⟩]⟩
+],
+      entry := 0, helpers := #[⟨`LeanSVM.Svm.RealBytesChainProg.helperAddTen, "fn_0_", 18⟩] }
 
 -- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)
 def regFactsCert : LowerRegFacts.RegFactsCert :=
@@ -279,8 +280,19 @@ def optCert : OptimizeProofs.OptProgramCert :=
           .call (some 12) "fn_0_" #[11], .constImm 13 104, .binImm (.add64) 14 0 104, .store (.b8) 0 104 12,
           .constImm 15 0], term := .ret 15 }, {
           id := 4, params := #[], stmts := #[.constImm 16 2], term := .ret 16 }], stackAllocBytes := 0,
-          nextVReg := 18 } }, LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardOpt [(0, []), (1, []), (2, []), (3,
-          []), (4, [])] [0, 1, 2, 3, 4]), ({
+          nextVReg := 18 } }, LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardMask (
+  { table := LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf, mentions :=
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf, blocks := LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [[], []], args := [] }) (LeanSVM.Compiler.OptimizeProofs.NatTrie.node
+      none (LeanSVM.Compiler.OptimizeProofs.NatTrie.node none LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some { ids := [], mask := 0, edges := [], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some { ids := [], mask := 0, edges := [], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf))
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [[], []], args := [] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      (LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some { ids := [], mask := 0, edges := [], args := [] })
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf)) })), ({
       kind := LeanSVM.Compiler.OptPassKind.dce, before := {
         name := "LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry", labelPrefix := "", isEntry := true,
         params := #[0], blocks := #[{
@@ -316,8 +328,11 @@ def optCert : OptimizeProofs.OptProgramCert :=
         name := "LeanSVM.Svm.RealBytesChainProg.helperAddTen", labelPrefix := "fn_0_", isEntry := false,
         params := #[0], blocks := #[{
           id := 0, params := #[], stmts := #[.constImm 1 10, .binImm (.add64) 2 0 10], term := .ret 2 }],
-          stackAllocBytes := 0, nextVReg := 3 } }, LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardOpt [(0,
-          [])] [0]), ({
+          stackAllocBytes := 0, nextVReg := 3 } }, LeanSVM.Compiler.OptimizeProofs.OptStepCert.forwardMask (
+  { table := LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf, mentions :=
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf, blocks := LeanSVM.Compiler.OptimizeProofs.NatTrie.node (some
+      { ids := [], mask := 0, edges := [], args := [] }) LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf
+      LeanSVM.Compiler.OptimizeProofs.NatTrie.leaf })), ({
       kind := LeanSVM.Compiler.OptPassKind.dce, before := {
         name := "LeanSVM.Svm.RealBytesChainProg.helperAddTen", labelPrefix := "fn_0_", isEntry := false,
         params := #[0], blocks := #[{

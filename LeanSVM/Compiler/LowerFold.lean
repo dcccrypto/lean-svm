@@ -474,7 +474,7 @@ def zeroSucc : LowerNode :=
 def foldCtx (second : UInt64) (tgt : BlockId) (succ : LowerNode) : LowerCtx :=
   { source := zeroSource, rodata := []
     target := { entry := foldFunc second tgt, rodata := ByteArray.empty }
-    cert := { nodes := #[zeroNode, succ], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[zeroNode, succ], entry := 0, helpers := #[] } }
 
 def zeroCtx : LowerCtx := foldCtx 0 4 zeroSucc
 
@@ -504,7 +504,7 @@ def nzCtx : LowerCtx :=
     target :=
       { entry := { name := "nz", params := #[0], blocks := nzBlocks }
         rodata := ByteArray.empty }
-    cert := { nodes := #[nzNode, nzSucc], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[nzNode, nzSucc], entry := 0, helpers := #[] } }
 
 def badSucc : LowerNode :=
   { zeroSucc with srcCode := nzAlt, irLoc := ⟨none, 5, 0⟩ }

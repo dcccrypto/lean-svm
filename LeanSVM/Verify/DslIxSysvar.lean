@@ -80,7 +80,7 @@ theorem requireIxSysvar_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (err : UInt64
     have hb1 := h.byte i (off + 1) h1
     rw [hA1] at hb1
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hb0, hb1,
-      Query.result, byteArrayReadU16]⟩
+      Query.result, byteArrayReadU16], by query_reads⟩
 
 theorem queryU16_eval {ι : Type} {l : Nat} (i : ι) (off : UInt64) (x : Query.Inputs ι) :
     (queryU16 (l := l) i off).eval x = .ok (byteArrayReadU16 (x.acct i).data off.toNat) := rfl

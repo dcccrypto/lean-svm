@@ -574,7 +574,7 @@ def returnContext (rep : VarRep) (code : MonoCode) (blocks : Array Block) : Lowe
   { source := mkProg code, rodata := []
     target := { entry := { name := "entry_return", params := #[0], blocks := blocks }
                 rodata := ByteArray.empty }
-    cert := { nodes := #[returnNode rep], entry := 0, helpers := #[] } }
+    cert := { nodes := .ofArray #[returnNode rep], entry := 0, helpers := #[] } }
 
 def errZeroNode : LowerNode := returnNode (.ctorTag 1 [.constScalar 0])
 def okNode : LowerNode := returnNode (.ctorTag 0 [.erased])

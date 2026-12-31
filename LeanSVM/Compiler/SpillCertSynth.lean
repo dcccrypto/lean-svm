@@ -45,8 +45,8 @@ private def accReadRem : SpillVal → Option Nat
       if 0 ≤ off && off < kind.maxOff then some (kind.maxOff - off).toNat else none
   | v => match spillAddr v with
       | .inputPtr l h =>
-          if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFF00000000 then
-            some (min 1048576 (0xFFFFFFFF00000000 - (0x400000000 + h)).toNat)
+          if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFFFFFFFFFF then
+            some (min 1048576 (0xFFFFFFFFFFFFFFFF - (0x400000000 + h)).toNat)
           else none
       | _ => none
 
@@ -167,6 +167,9 @@ private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int �
           else cap
         some (needClean, n, .belowAcc)
       else none
+  | .regionPtr bl bh l h =>
+      if 0x20000 ≤ bl && bl ≤ l && l ≤ h && h < bh && bh ≤ regionTop then some (needClean, (bh - h).toNat, .belowAcc)
+      else none
   | .accWalk false kind => some (true, kind.maxOff.toNat, .any)
   | .accWalkOff kind off =>
       match nonDupBodyCap? kind off 1 with
@@ -179,8 +182,8 @@ private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int �
           match if acc0Nd then acc0BodyCap? l h 1 else none with
           | some cap => some (true, cap, .hdrSafe)
           | none =>
-              if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFF00000000 then
-                some (true, min 1048576 (0xFFFFFFFF00000000 - (0x400000000 + h)).toNat, .any)
+              if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFFFFFFFFFF then
+                some (true, min 1048576 (0xFFFFFFFFFFFFFFFF - (0x400000000 + h)).toNat, .any)
               else none
       | _ => none
 
@@ -292,12 +295,16 @@ private def callSiteValJoinCore (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : 
   let isAccRead : SpillVal → Bool
     | .accWalk false (.accRead _) | .accWalkOff (.accRead _) _ => true
     | _ => false
-  if base != .unknown && !(0 < maxW && isAccRead base) then base
+  let isNoFrame : SpillVal → Bool
+    | .noFrame .. => true
+    | _ => false
+  let other := if isNoFrame base then base else .unknown
+  if base != .unknown && !(0 < maxW && isAccRead base) && !isNoFrame base then base
   else match callerBoxCap needClean acc0A maxW wA a, callerBoxCap needClean acc0B maxW wB b with
     | some (c1, n1, z1), some (c2, n2, z2) =>
         let n := min n1 n2
-        if 0 < n then .callerBox (c1 && c2) n (z1.join z2) else .unknown
-    | _, _ => .unknown
+        if 0 < n then .callerBox (c1 && c2) n (z1.join z2) else other
+    | _, _ => other
 private def callSiteValJoin (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List (Int × Int))
     (maxW : Nat) (needClean useSomeAcc needAccRead : Bool) (a b : SpillVal) : SpillVal :=
   match callSiteValJoinCore maxA maxB acc0A acc0B wA wB maxW needClean useSomeAcc needAccRead a b with
@@ -453,7 +460,7 @@ private def reversePostorder (blks : List Block) : List Block :=
 
 private def stripWalkStep (e : SpillEnv) : SpillEnv :=
   let m := entryMap e.entries
-  normEnv ⟨e.entries.filter fun p => !(m.getD p.1 .unknown).isWalkStep, [], [], []⟩
+  normEnv ⟨e.entries.filter fun p => (m.getD p.1 .unknown).isWalkIdxFree, [], [], []⟩
 
 private def isWalkHeaderEnv (params : Array VReg) (env : SpillEnv) : Bool :=
   params.any fun p => match env.get p with | .accWalk false .any | .accIdx _ false false => true | _ => false
@@ -965,7 +972,7 @@ private def outerPass (p : Program) (initStackSp : Int) (maxDepth : Nat) (useAcc
     (tbl : HelperTable) (callsPrev : List (String × CallSiteIn)) :
     SpillProgCert × HelperTable × List (String × CallSiteIn) :=
   let allocLo : Option Int :=
-    if p.allocates then some ((AllocBound.frameTop maxDepth : Int) - 0x200001000) else none
+    if p.allocates then some ((AllocBound.floorTop maxDepth : Int) - 0x200001000) else none
   let (eFc, _, eCalls) := synthFunc allocLo tbl frameLo eLo eHi useAccWalk true (!usePrev) entryEnv [] true [] p.entry
   let (helperCerts, nextTbl, callsAll) := helperOrder.foldl
     (fun (acc : List (String × SpillFuncCert) × HelperTable × List (String × CallSiteIn)) i =>

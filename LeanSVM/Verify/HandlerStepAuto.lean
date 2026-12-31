@@ -1622,7 +1622,7 @@ open HandlerWireAuto TxCommitFrame
 private def cellPrefix (pid : Pubkey) : WireSlotTable 1 where
   slot _ := { owner? := some pid, dataLen := .min 16, writable := some true }
 
-/-- Engine #16 v2 with Engine #11 v3: parse a prefix, peel the typed writes, lift the frame once, and read
+/-- Parse a prefix, peel the typed writes, lift the frame once, and read
 the committed record back with `svm_read_frame`. -/
 private theorem prefix_touchCell {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
     (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)

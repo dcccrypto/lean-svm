@@ -745,9 +745,10 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
     rw [CheckedDispatch.bind_ok (show rawLoadU8 (C.b.slotPtr (n + p)) s8 = .ok (s8.readU8 (C.b.slotPtr (n + p))) s8 from
       (rawLoadU8_ok_iff ..).mpr ⟨rfl, rfl⟩), byte]
     exact (require_ok_iff ..).mpr ⟨((require_ok_iff ..).mp was).1, rfl⟩
-  have nextKept : ∀ p, p < C.x.rest.length →
-      AccountView.nextCursor (C.b.slotPtr (n + p)) s8 = .ok (C.b.slotPtr (n + p + 1)) s8 := by
-    intro p plt
+  have nextKept : ∀ p (plt : p < C.x.rest.length), C.x.rest[p].dup = false →
+      AccountView.nextPassed (C.b.slotPtr (n + p)) s8 = .ok (C.b.slotPtr (n + p + 1)) s8 := by
+    intro p plt once
+    refine nextPassed_move (fixed.next p plt once) fun was => ?_
     have pFull : C.b.nonDup (C.passed p plt) = true := ((fixed.passed p plt).2 (full p plt)).1
     have hdr := PassedWalk.header_span (b := C.b) pFull
     have lim : (C.b.slotPtr (n + p)).toNat + 88 < 2 ^ 64 := hdr.2
@@ -775,7 +776,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
                 change _ < (C.b.slotPtr (n + p)).toNat + 88
                 omega⟩
       exact outside x high no
-    have pre := (nextCursor_ok_iff ..).mp (fixed.next p plt)
+    have pre := (nextCursor_ok_iff ..).mp was
     exact (nextCursor_ok_iff ..).mpr ⟨rfl, by rw [pre.2, marker, size]⟩
   have zeroKept : readByteArray s8 (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr := by
     have fit : (C.run + UInt64.ofNat (zeroAt h)).toNat + lr < 2 ^ 64 := by
@@ -1074,7 +1075,7 @@ theorem stepLoop (room k : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → 
           omega) rep
     refine Matches.bind turn fun d' v s' ran ⟨rep', refs⟩ => ?_
     obtain ⟨used', keys'⟩ := stepOne_ok h ran
-    rw [CheckedDispatch.bind_ok (rep'.fixed.next k lt), Nat.add_assoc,
+    rw [CheckedDispatch.bind_ok (rep'.fixed.next k lt (rep'.full k lt)), Nat.add_assoc,
       show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by
           rw [UInt64.ofNat_add]
           rfl]

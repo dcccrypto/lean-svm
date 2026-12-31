@@ -270,26 +270,26 @@ def witnessLiveStep2 : OptStep :=
   { kind := .dce, before := witnessLiveHelperAfterFwd, after := witnessLiveHelperAfterDce }
 
 theorem witnessEntryStep1_valid :
-    validateOptStepWithCert witnessEntryStep1 (.forwardOpt [] [0]) = true := by decide
+    validateOptStepWithCert witnessEntryStep1 (.forwardMask .oneBlock) = true := by decide
 
 theorem witnessEntryStep2_valid :
     validateOptStepWithCert witnessEntryStep2 (.dce [0, 2, 3]) = true := by decide
 
 def witnessEntryReplay : FunctionOptReplay :=
-  FunctionOptReplay.cons witnessEntryRaw witnessEntryStep1 (.forwardOpt [] [0])
+  FunctionOptReplay.cons witnessEntryRaw witnessEntryStep1 (.forwardMask .oneBlock)
     (FunctionOptReplay.cons witnessEntryAfterFwd witnessEntryStep2 (.dce [0, 2, 3])
       (FunctionOptReplay.refl witnessEntryAfterDce)
       rfl rfl rfl rfl rfl rfl witnessEntryStep2_valid)
     rfl rfl rfl rfl rfl rfl witnessEntryStep1_valid
 
 theorem witnessLiveStep1_valid :
-    validateOptStepWithCert witnessLiveStep1 (.forwardOpt [] [0]) = true := by decide
+    validateOptStepWithCert witnessLiveStep1 (.forwardMask .oneBlock) = true := by decide
 
 theorem witnessLiveStep2_valid :
     validateOptStepWithCert witnessLiveStep2 (.dce [0, 2]) = true := by decide
 
 def witnessLiveHelperReplay : FunctionOptReplay :=
-  FunctionOptReplay.cons witnessLiveHelperRaw witnessLiveStep1 (.forwardOpt [] [0])
+  FunctionOptReplay.cons witnessLiveHelperRaw witnessLiveStep1 (.forwardMask .oneBlock)
     (FunctionOptReplay.cons witnessLiveHelperAfterFwd witnessLiveStep2 (.dce [0, 2])
       (FunctionOptReplay.refl witnessLiveHelperAfterDce)
       rfl rfl rfl rfl rfl rfl witnessLiveStep2_valid)
@@ -304,9 +304,9 @@ def witnessOptProg : Program :=
     rodata := ByteArray.empty }
 
 def witnessOptCert : OptProgramCert :=
-  { entryTrace := [(witnessEntryStep1, .forwardOpt [] [0]), (witnessEntryStep2, .dce [0, 2, 3])],
+  { entryTrace := [(witnessEntryStep1, .forwardMask .oneBlock), (witnessEntryStep2, .dce [0, 2, 3])],
     optHelpers := #[witnessLiveHelperAfterDce, witnessDeadHelper],
-    helperTraces := [[(witnessLiveStep1, .forwardOpt [] [0]), (witnessLiveStep2, .dce [0, 2])], []] }
+    helperTraces := [[(witnessLiveStep1, .forwardMask .oneBlock), (witnessLiveStep2, .dce [0, 2])], []] }
 
 /-- Dead-helper pruning agreement: `live_helper` survives while `dead_helper` is pruned. -/
 theorem witness_prunedHelpers_valid :
@@ -360,19 +360,19 @@ def corruptedLiveStep : OptStep :=
 
 /-- Negative check: a corrupted function optimization step is rejected by the validator. -/
 theorem negative_corrupted_step_rejected :
-    validateOptStepWithCert corruptedLiveStep (.forwardOpt [] [0]) ≠ true := by
+    validateOptStepWithCert corruptedLiveStep (.forwardMask .oneBlock) ≠ true := by
   decide
 
 /-- Negative check: a corrupted per-function trace is rejected by `validateFuncOptTrace`. -/
 theorem negative_corrupted_trace_rejected :
     validateFuncOptTrace witnessLiveHelperRaw corruptedLiveHelper
-      [(corruptedLiveStep, .forwardOpt [] [0])] ≠ true := by
+      [(corruptedLiveStep, .forwardMask .oneBlock)] ≠ true := by
   decide
 
 /-- Negative check: `decide` cannot certify the corrupted optimization step. -/
 example : True := by
   fail_if_success
-    (have _ : validateOptStepWithCert corruptedLiveStep (.forwardOpt [] [0]) = true := by decide)
+    (have _ : validateOptStepWithCert corruptedLiveStep (.forwardMask .oneBlock) = true := by decide)
   trivial
 
 /-- Negative check: `decide` cannot certify a program containing the corrupted helper. -/
@@ -380,7 +380,7 @@ example : True := by
   let badCert : OptProgramCert :=
     { witnessOptCert with
       optHelpers := #[corruptedLiveHelper, witnessDeadHelper]
-      helperTraces := [[(corruptedLiveStep, .forwardOpt [] [0])], []] }
+      helperTraces := [[(corruptedLiveStep, .forwardMask .oneBlock)], []] }
   let badOpt : Program := { witnessOptProg with helpers := #[corruptedLiveHelper] }
   fail_if_success
     (have _ : validateOptProgram witnessRawProg badOpt badCert = true := by decide)
