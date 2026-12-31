@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.Sha256Witness (`lean-svm#173`): discharges `HostSyscallExtraWitness` for
-  programs whose only syscall is `sol_sha256` over one slice whose descriptor the same block
-  writes first.
+  programs whose only syscall is `sol_sha256` over a constant number of slices (at most
+  `maxSlices`) whose descriptors the same block writes first.
 
   `checkSha256Args` is a decidable scan of a helper-free program without rodata. The entry
   parameter is never redefined. Inside each block the scan tracks registers holding `input + k`
@@ -80,13 +80,23 @@ def step (F : Facts) : Stmt → Facts
 
 def Facts.reg (F : Facts) (r : VReg) : Option Val := F.regs.lookup r
 
-/-- The registers of a `sol_sha256` call name one known slice and a known output. -/
+/-- The most slices of one `sol_sha256` call that the scan accepts. This is the largest count measured
+(lean-svm#173): `certify --kernel-proof` of a program with one call takes about 22 s and 6.5 GB up to 8
+slices, 37 s at 32, and 86 s and 8 GB at 64. The scan and its proof hold for every count. -/
+def maxSlices : Nat := 64
+
+/-- The `n` descriptors from offset `d` are known: a pointer into the input and a length each. -/
+def checkSlices (words : List (Nat × Val)) : Nat → Nat → Bool
+  | _, 0 => true
+  | d, n + 1 =>
+    (match words.lookup d, words.lookup (d + 8) with
+      | some (.ptr _), some (.num _) => true
+      | _, _ => false) && checkSlices words (d + 16) n
+
+/-- The registers of a `sol_sha256` call name known slices and a known output. -/
 def checkCall (F : Facts) (args : Array VReg) : Bool :=
   match args[0]?.bind F.reg, args[1]?.bind F.reg, args[2]?.bind F.reg with
-  | some (.ptr d), some (.num 1), some (.ptr _) =>
-    match F.words.lookup d, F.words.lookup (d + 8) with
-    | some (.ptr _), some (.num _) => true
-    | _, _ => false
+  | some (.ptr d), some (.num n), some (.ptr _) => decide (n ≤ maxSlices) && checkSlices F.words d n
   | _, _, _ => false
 
 def checkStmts (q : VReg) : Facts → List Stmt → Bool
@@ -386,16 +396,38 @@ private theorem arg_fact {input : UInt64} {F : Facts} {ir : IRState} {args : Arr
     change F.regs.lookup r = some v at hA
     exact ⟨hi, hr ▸ (h.regs r v hA).2, (h.regs r v hA).1⟩
 
-/-- Every reachable syscall is a `sol_sha256` over one slice inside `[input, input + 2 ^ 21)`. -/
+/-- What the `n` descriptors from offset `d` hold at run time. -/
+private def SlicesKnown (input : UInt64) (mem : Memory) : Nat → Nat → Prop
+  | _, 0 => True
+  | d, n + 1 => (∃ j len : Nat, d ≤ maxOff ∧ j ≤ maxOff ∧ len ≤ maxOff ∧
+      wordAt mem (input + UInt64.ofNat d) = input + UInt64.ofNat j ∧
+      wordAt mem (input + UInt64.ofNat (d + 8)) = UInt64.ofNat len) ∧ SlicesKnown input mem (d + 16) n
+
+private theorem slicesKnown_of_check {input : UInt64} {F : Facts} {ir : IRState} (h : Ok input F ir) :
+    ∀ (n d : Nat), checkSlices F.words d n = true → SlicesKnown input ir.mem d n
+  | 0, _, _ => trivial
+  | n + 1, d, hC => by
+    simp only [checkSlices, Bool.and_eq_true] at hC
+    refine ⟨?_, slicesKnown_of_check h n (d + 16) hC.2⟩
+    have hHead := hC.1
+    split at hHead
+    next j len hW0 hW8 =>
+      obtain ⟨hd, hjb, hwj⟩ := h.words _ _ hW0
+      obtain ⟨_, hlb, hwl⟩ := h.words _ _ hW8
+      simp only [Val.bounded, decide_eq_true_eq] at hjb hlb
+      exact ⟨j, len, hd, hjb, hlb, hwj, hwl⟩
+    next => cases hHead
+
+/-- Every reachable syscall is a `sol_sha256` over at most `maxSlices` slices inside
+    `[input, input + 2 ^ 21)`. -/
 theorem sha256_args {p : Program} {x : Input} {f : Func} {dst sym args ss ir env}
     (hC : checkSha256Args p = true) (hIn : x.ptr = ACC_MEM_LO)
     (hr : IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env) :
-    sym = "sol_sha256" ∧ ∃ d j len out : Nat,
-      d ≤ maxOff ∧ j ≤ maxOff ∧ len ≤ maxOff ∧ out ≤ maxOff ∧
-      (evalCallArgs ir args).1 = x.ptr + UInt64.ofNat d ∧ (evalCallArgs ir args).2.1 = 1 ∧
+    sym = "sol_sha256" ∧ ∃ d n out : Nat,
+      d ≤ maxOff ∧ n ≤ maxSlices ∧ out ≤ maxOff ∧
+      (evalCallArgs ir args).1 = x.ptr + UInt64.ofNat d ∧ (evalCallArgs ir args).2.1 = UInt64.ofNat n ∧
       (evalCallArgs ir args).2.2.1 = x.ptr + UInt64.ofNat out ∧
-      wordAt ir.mem (x.ptr + UInt64.ofNat d) = x.ptr + UInt64.ofNat j ∧
-      wordAt ir.mem (x.ptr + UInt64.ofNat (d + 8)) = UInt64.ofNat len := by
+      SlicesKnown x.ptr ir.mem d n := by
   obtain ⟨q, hq, hH, _, hB⟩ := check_parts hC
   obtain ⟨_, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hIn hq hH hB hr
   have hBlk := checkStmts_append pre _ _ (hEq ▸ (hB b hb).2)
@@ -404,23 +436,19 @@ theorem sha256_args {p : Program} {x : Input} {f : Func} {dst sym args ss ir env
   have hCall := hBlk.1.1.2
   unfold checkCall at hCall
   split at hCall
-  next d out h0 h1 h2 =>
-    split at hCall
-    next j len hW0 hW8 =>
-      obtain ⟨hi0, hv0, hb0⟩ := arg_fact hOk h0
-      obtain ⟨hi1, hv1, _⟩ := arg_fact hOk h1
-      obtain ⟨hi2, hv2, hb2⟩ := arg_fact hOk h2
-      obtain ⟨_, hjb, hwj⟩ := hOk.words _ _ hW0
-      obtain ⟨_, hlb, hwl⟩ := hOk.words _ _ hW8
-      simp only [Val.bounded, decide_eq_true_eq] at hb0 hb2 hjb hlb
-      refine ⟨d, j, len, out, hb0, hjb, hlb, hb2, ?_, ?_, ?_, hwj, hwl⟩
-      · simp only [evalCallArgs, hi0, ↓reduceDIte]
-        exact hv0
-      · simp only [evalCallArgs, hi1, ↓reduceDIte]
-        exact hv1
-      · simp only [evalCallArgs, hi2, ↓reduceDIte]
-        exact hv2
-    next => cases hCall
+  next d n out h0 h1 h2 =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCall
+    obtain ⟨hi0, hv0, hb0⟩ := arg_fact hOk h0
+    obtain ⟨hi1, hv1, _⟩ := arg_fact hOk h1
+    obtain ⟨hi2, hv2, hb2⟩ := arg_fact hOk h2
+    simp only [Val.bounded, decide_eq_true_eq] at hb0 hb2
+    refine ⟨d, n, out, hb0, hCall.1, hb2, ?_, ?_, ?_, slicesKnown_of_check hOk _ _ hCall.2⟩
+    · simp only [evalCallArgs, hi0, ↓reduceDIte]
+      exact hv0
+    · simp only [evalCallArgs, hi1, ↓reduceDIte]
+      exact hv1
+    · simp only [evalCallArgs, hi2, ↓reduceDIte]
+      exact hv2
   next => cases hCall
 
 private theorem wordVisible_of_bounds {R : Ptr → Prop} {p : Ptr} (hNW : p.toNat + 8 ≤ 2 ^ 64)
@@ -467,7 +495,7 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
       cpiRodata := fun h => (hNo _ (by decide) h).elim
       cpiHost := fun h => (hNo _ (by decide) h).elim }
   intro _ f fc d saved dst args ss D ir env hr hAct hD _ _ _
-  obtain ⟨_, dd, j, len, out, hdd, hj, hlen, hout, ha0, ha1, ha2, hw0, hw8⟩ :=
+  obtain ⟨_, dd, n, out, hdd, hn, hout, ha0, ha1, ha2, hS⟩ :=
     sha256_args hC hPtr (reach_to_irReach hr.toReach)
   have hM : maxOff = 2 ^ 20 := rfl
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := by decide
@@ -485,27 +513,42 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
   intro _
   have hOff : ∀ k, k ≤ maxOff + 8 → (x.ptr + UInt64.ofNat k).toNat = ACC_MEM_LO.toNat + k :=
     fun k hk => input_add_toNat hPtr hk
-  have h8 : x.ptr + UInt64.ofNat dd + 8 = x.ptr + UInt64.ofNat (dd + 8) := by
-    rw [UInt64.ofNat_add, UInt64.add_assoc]
-    rfl
-  have hr0 : (SvmState.ofMemMeta ir.mem env).readU64 (x.ptr + UInt64.ofNat dd) =
-      x.ptr + UInt64.ofNat j := hw0
-  have hr8 : (SvmState.ofMemMeta ir.mem env).readU64 (x.ptr + UInt64.ofNat (dd + 8)) =
-      UInt64.ofNat len := hw8
-  have hL : (UInt64.ofNat len).toNat = len := by
+  have slices : ∀ (m d : Nat), SlicesKnown x.ptr ir.mem d m →
+      SlicesVisible D (SvmState.ofMemMeta ir.mem env) (x.ptr + UInt64.ofNat d) m := by
+    intro m
+    induction m with
+    | zero => exact fun _ _ => trivial
+    | succ m ih =>
+      intro d ⟨⟨j, len, hd, hj, hlen, hw0, hw8⟩, hRest⟩
+      have h8 : x.ptr + UInt64.ofNat d + 8 = x.ptr + UInt64.ofNat (d + 8) := by
+        rw [UInt64.ofNat_add, UInt64.add_assoc]
+        rfl
+      have h16 : x.ptr + UInt64.ofNat d + 16 = x.ptr + UInt64.ofNat (d + 16) := by
+        rw [UInt64.ofNat_add, UInt64.add_assoc]
+        rfl
+      have hr0 : (SvmState.ofMemMeta ir.mem env).readU64 (x.ptr + UInt64.ofNat d) =
+          x.ptr + UInt64.ofNat j := hw0
+      have hr8 : (SvmState.ofMemMeta ir.mem env).readU64 (x.ptr + UInt64.ofNat (d + 8)) =
+          UInt64.ofNat len := hw8
+      have hL : (UInt64.ofNat len).toNat = len := by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      refine ⟨?_, ?_, ?_, ?_⟩
+      · have h := hOff d (by omega)
+        exact word _ (by omega) (by omega)
+      · rw [h8]
+        have h := hOff (d + 8) (by omega)
+        exact word _ (by omega) (by omega)
+      · rw [h8, hr0, hr8, hL]
+        have h := hOff j (by omega)
+        exact vis _ len (by omega) (by omega)
+      · rw [h16]
+        exact ih (d + 16) hRest
+  have hN : (UInt64.ofNat n).toNat = n := by
+    have : maxSlices < 2 ^ 64 := by decide
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-  have hN1 : (1 : UInt64).toNat = 1 := rfl
   refine ⟨?_, ?_, fun a ⟨hLo, hHi⟩ hProt => ?_⟩
-  · rw [ha0, ha1, hN1]
-    refine ⟨?_, ?_, ?_, trivial⟩
-    · have h := hOff dd (by omega)
-      exact word _ (by omega) (by omega)
-    · rw [h8]
-      have h := hOff (dd + 8) (by omega)
-      exact word _ (by omega) (by omega)
-    · rw [h8, hr0, hr8, hL]
-      have h := hOff j (by omega)
-      exact vis _ len (by omega) (by omega)
+  · rw [ha0, ha1, hN]
+    exact slices n dd hS
   · have h := hOff out (by omega)
     rw [ha2]
     omega
@@ -521,6 +564,18 @@ private def probe (stmts : Array Stmt) : Program :=
     helpers := #[], rodata := ByteArray.empty }
 
 private def call : Stmt := .syscall (some 12) "sol_sha256" #[5, 9, 11]
+
+/-- A call for `n` slices, of which the table of `filled` is written. -/
+private def table (n filled : Nat) : Bool :=
+  checkCall ⟨[(5, .ptr 0), (9, .num n), (11, .ptr 0)],
+    (List.range filled).flatMap fun i => [(16 * i, .ptr 0), (16 * i + 8, .num 8)]⟩ #[5, 9, 11]
+
+example : table 2 2 = true := by decide +kernel
+example : table maxSlices maxSlices = true := by decide +kernel
+/-- One slice more than the limit is refused although its table is written. -/
+example : table (maxSlices + 1) (maxSlices + 1) = false := by decide +kernel
+/-- A table that is shorter than the count is refused. -/
+example : table 2 1 = false := by decide +kernel
 
 /-- One slice, with `val` stored as its pointer and `extra` run before the call. -/
 private def slice (val : VReg) (extra : Array Stmt) : Array Stmt :=
