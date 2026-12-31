@@ -185,7 +185,8 @@ private def libraryImports (text : String) : List String :=
 /-- Every module of the library that a certificate or a read-back can import. `CertImports` imports them
     all, so that `lake build lean-svm` builds them. -/
 def everyImport : List String :=
-  libraryImports (proofImports ++ callImports ++ CertDump.importLines "" true)
+  (libraryImports (proofImports ++ callImports ++ CertDump.importLines "" true ++
+    CertDump.baseImportLines ++ CertDump.spillImportLines true)).eraseDups
 
 /-- The most modules that the theorems beside the lowering chunks are spread over. There are more of them
     than are compiled at a time, so that one dear module does not hold back the rest. -/
@@ -314,35 +315,56 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     let whole := { parts with rest := tail meaning.whole }
     return { beside := [], final := imports ++ whole.whole }
   let baseName := s!"{modName}_base"
+  let spillName := s!"{modName}_spill"
+  let baseImps := CertDump.baseImportLines
+  let spillImps := CertDump.spillImportLines parts.allocates
+  let mkMod (imps : String) (needs : List String) (body : String) : String :=
+    imps ++ "".intercalate (needs.map fun n => s!"import {n}\n") ++ parts.bodyHeader ++ body ++ "\n" ++ footer
+  let isSpillData (name : String) : Bool := name == "spill" || name == "cell"
+  let (spillDataParts, baseDataParts) := parts.data.partition fun (name, _, _) => isSpillData name
   let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
   let split := splitDataAbove < size
   let dataName (name : String) := s!"{modName}_data_{name}"
   let present := parts.data.map (·.1)
   let dataMods := if !split then [] else parts.data.map fun (name, needs, text) =>
     let needs := (needs.filter present.contains).map dataName
-    (dataName name, needs,
-      imports ++ "".intercalate (needs.map fun n => s!"import {n}\n") ++ parts.header ++ text ++ "\n" ++ footer)
-  -- `base` names all the data, and whoever imports it has it.
+    let imps := if isSpillData name then baseImps ++ spillImps else baseImps
+    (dataName name, needs, mkMod imps needs text)
+  let baseDataNames := if split then baseDataParts.map fun (n, _, _) => dataName n else []
+  let spillDataNames := if split then spillDataParts.map fun (n, _, _) => dataName n else []
+  -- `base` holds the non-spill data and core defs; `spill` holds spill/cell data so workers that do not check
+  -- spills or stack cells never import `SpillReachability` or `CellCheck`.
   let baseMod :=
-    (baseName, dataMods.map (·.1),
-      imports ++ "".intercalate (dataMods.map fun (n, _, _) => s!"import {n}\n") ++ parts.header ++
-        (if split then "" else "".intercalate (parts.data.map (·.2.2))) ++ parts.base ++ "\n" ++ footer)
+    (baseName, baseDataNames,
+      mkMod baseImps baseDataNames
+        ((if split then "" else "".intercalate (baseDataParts.map (·.2.2))) ++ parts.base))
+  let spillNeeds := baseName :: spillDataNames
+  let spillMod :=
+    (spillName, spillNeeds,
+      mkMod spillImps spillNeeds
+        ((if split then "" else "".intercalate (spillDataParts.map (·.2.2))) ++ parts.spillBase))
   -- Round robin: the later chunks are the dearer ones.
   let numbered := parts.chunks.zipIdx
   let chunkMods := (List.range count).map fun k =>
     let thms := numbered.filterMap fun (t, i) => if i % count == k then some t else none
-    (s!"{modName}_chunks{k}",
-      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
-        footer)
-  let sides := min sideModules parts.side.length
+    (s!"{modName}_chunks{k}", [baseName], mkMod "" [baseName] ("\n".intercalate thms ++ "\n"))
+  -- Split the `sideModules` budget across non-spill and spill side units so total module count stays bounded.
+  let totalSide := parts.side.length + parts.spillSide.length
+  let spillSides := if parts.spillSide.isEmpty then 0
+    else max 1 (min parts.spillSide.length (sideModules * parts.spillSide.length / max 1 totalSide))
+  let sides := if parts.side.isEmpty then 0
+    else max 1 (min parts.side.length (sideModules - spillSides))
   let numberedSide := parts.side.zipIdx
   let sideMods := (List.range sides).map fun k =>
     -- The first theorem block has a module to itself, and the others share the rest round robin.
-    let home (i : Nat) := if i == 0 then 0 else 1 + (i - 1) % (sides - 1)
+    let home (i : Nat) := if sides ≤ 1 || i == 0 then 0 else 1 + (i - 1) % (sides - 1)
     let thms := numberedSide.filterMap fun (t, i) => if home i == k then some t else none
-    (s!"{modName}_side{k}",
-      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
-        footer)
+    (s!"{modName}_side{k}", [baseName], mkMod "" [baseName] ("\n".intercalate thms ++ "\n"))
+  let numberedSpillSide := parts.spillSide.zipIdx
+  let spillSideMods := (List.range spillSides).map fun k =>
+    let thms := numberedSpillSide.filterMap fun (t, i) => if i % spillSides == k then some t else none
+    (s!"{modName}_spillSide{k}", [baseName, spillName],
+      mkMod "" [baseName, spillName] ("\n".intercalate thms ++ "\n"))
   -- A large step has a module to itself; the others share one module per job. The theorems of one module are
   -- checked in turn: one of a large step takes many GB, and side by side they would add up.
   let (large, small) := parts.steps.partition (·.large)
@@ -350,29 +372,29 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let groups := (large.map fun u => [u]) ++ (List.range shared).map fun k =>
     small.zipIdx.filterMap fun (u, i) => if i % shared == k then some u else none
   let stepMods := groups.zipIdx.map fun (units, k) =>
-    (s!"{modName}_steps{k}",
-      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "set_option Elab.async false\n\n" ++
-        "".intercalate (units.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ footer)
+    (s!"{modName}_steps{k}", [baseName],
+      mkMod "" [baseName] ("set_option Elab.async false\n\n" ++
+        "".intercalate (units.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n")))
   -- The step and chunk modules are the longest, so they are started first and the others fill in behind them.
-  let own (needs : List String) (name body : String) :=
-    let others := "".intercalate (needs.map fun n => s!"import {n}\n")
-    (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
   let apartMods := parts.apart.map fun (name, text) =>
-    (s!"{modName}_apart_{name}",
-      imports ++ s!"import {modName}_base\n" ++ parts.header ++ text ++ "\n" ++ footer)
-  -- What uses the chunks and the sides.
+    let needs := if name.startsWith "cells" then [baseName, spillName] else [baseName]
+    (s!"{modName}_apart_{name}", needs, mkMod "" needs text)
+  -- What uses the chunks and the non-spill sides.
   let lateName (name : String) := s!"{modName}_late_{name}"
   let needed := (chunkMods ++ sideMods).map (·.1)
   let lateMods := parts.late.map fun (name, needs, text) =>
-    own (needed ++ needs.map lateName) (lateName name) (parts.header ++ text ++ "\n" ++ footer)
-  let beside := (stepMods ++ chunkMods ++ sideMods ++ apartMods).map (fun (name, text) => (name, [], text)) ++
-    lateMods ++
-    (readBackModules modName meaning).map fun (name, needs, body) =>
-      own needs name (parts.header ++ body ++ "\n" ++ footer)
-  let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
-    s!"import {modName}_base\n" ++ parts.header ++ tail meaning.closing
-  let beside := beside.map fun (name, needs, text) => (name, baseName :: needs, text)
-  return { beside := dataMods ++ baseMod :: beside, final }
+    let allNeeds := baseName :: needed ++ needs.map lateName
+    (lateName name, allNeeds, mkMod "" allNeeds text)
+  let readBackMods := (readBackModules modName meaning).map fun (name, needs, body) =>
+    let imps :=
+      if name == s!"{modName}_defs" then s!"import {targetMod}\nimport LeanSVM.Compiler.MeaningTcb\n"
+      else ""
+    let allNeeds := baseName :: needs
+    (name, allNeeds, mkMod imps allNeeds body)
+  let workers := stepMods ++ chunkMods ++ sideMods ++ spillSideMods ++ apartMods ++ lateMods ++ readBackMods
+  let final := imports ++ "".intercalate (workers.map fun (m, _, _) => s!"import {m}\n") ++
+    s!"import {baseName}\nimport {spillName}\n" ++ parts.header ++ tail meaning.closing
+  return { beside := dataMods ++ baseMod :: spillMod :: workers, final }
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -473,6 +495,32 @@ private def nativeLibrary (leanPath : String) : IO (Except String String) := do
     return .error s!"`lean` would take `LeanSVM` from {found}, the native library is built from {built}"
   return .ok library.toString
 
+/-- Resolve the `lean` executable and its Lake environment once so every worker module runs `lean` directly
+    instead of spawning `lake env` per module. Falls back to `lake env lean` if probing fails. -/
+private def resolveLeanEnv (leanPath : String) :
+    IO (String × Array String × Array (String × Option String)) := do
+  let probe ← IO.Process.output
+    { cmd := "lake",
+      args := #["env", "sh", "-c",
+        "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$(command -v lean)\" \"${LEAN_PATH:-}\" " ++
+        "\"${LEAN_SRC_PATH:-}\" \"${LEAN_SYSROOT:-}\" \"${LD_LIBRARY_PATH:-}\" " ++
+        "\"${DYLD_LIBRARY_PATH:-}\" \"${PATH:-}\""],
+      env := #[("LEAN_PATH", some leanPath)] }
+  if probe.exitCode != 0 then
+    return ("lake", #["env", "lean"], #[("LEAN_PATH", some leanPath)])
+  match probe.stdout.splitOn "\n" with
+  | leanBin :: lp :: lsp :: sysroot :: ld :: dyld :: path :: _ =>
+    if leanBin.isEmpty || lp.isEmpty then
+      return ("lake", #["env", "lean"], #[("LEAN_PATH", some leanPath)])
+    let mut env : Array (String × Option String) := #[("LEAN_PATH", some lp)]
+    if !lsp.isEmpty then env := env.push ("LEAN_SRC_PATH", some lsp)
+    if !sysroot.isEmpty then env := env.push ("LEAN_SYSROOT", some sysroot)
+    if !ld.isEmpty then env := env.push ("LD_LIBRARY_PATH", some ld)
+    if !dyld.isEmpty then env := env.push ("DYLD_LIBRARY_PATH", some dyld)
+    if !path.isEmpty then env := env.push ("PATH", some path)
+    return (leanBin, #[], env)
+  | _ => return ("lake", #["env", "lean"], #[("LEAN_PATH", some leanPath)])
+
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
     With `native` the tactics run as native code. Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
@@ -522,15 +570,16 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.println s!"certificate : {file}"
   unless mods.beside.isEmpty do
     IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
+  let (leanCmd, leanPreArgs, leanEnv) ← resolveLeanEnv leanPath
   let compile (name : String) : IO IO.Process.Output :=
     IO.Process.output
-      { cmd := "lake",
+      { cmd := leanCmd,
         -- The text of the certificate is the same for every number of threads, and so is the proof. `weak.`: not every
         -- module imports `svm_same`.
-        args := #["env", "lean"] ++ load ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
+        args := leanPreArgs ++ load ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
           (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
-        env := #[("LEAN_PATH", some leanPath)] }
+        env := leanEnv }
   let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]

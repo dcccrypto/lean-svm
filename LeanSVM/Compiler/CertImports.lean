@@ -15,6 +15,17 @@ import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.FramePlaced
 import LeanSVM.SBPF.UniqueLabels
+import LeanSVM.Compiler.LabelTree
+import LeanSVM.Compiler.OptimizeReplay
+import LeanSVM.Compiler.ElfReplay
+import LeanSVM.Compiler.CertificateSHA256Chunks
+import LeanSVM.Compiler.LowerProgramReplay
+import LeanSVM.Compiler.LowerFactsReplay
+import LeanSVM.Compiler.LowerABIEndToEnd
+import LeanSVM.Compiler.LowerHelperABI
+import LeanSVM.Compiler.LowerStackCell
+import LeanSVM.Compiler.SpillReachability
+import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.CellCheck
 
 open Lean Elab Command in

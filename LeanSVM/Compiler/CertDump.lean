@@ -1392,12 +1392,20 @@ private def renderLabelTree : ElfReplay.LabelTree → String
     them. The first of `side` is far dearer than any other. -/
 structure CertParts where
   header : String
+  /-- Options, `noncomputable section`, and `namespace` line without `import` lines, for split modules. -/
+  bodyHeader : String
+  allocates : Bool
   /-- Data that `base` needs, in parts that may be modules of their own: name, the parts it needs, text.
       A part comes after those it needs. -/
   data : List (String × List String × String)
   base : String
+  /-- Spill and cell-check data (`frameCert`, `cellChecks.data`, `certChecks.data`), needed only by spill/cell
+      checks and `rest`. -/
+  spillBase : String
   chunks : List String
   side : List String
+  /-- Spill and cell-check theorem units, needed only by `rest`. -/
+  spillSide : List String
   /-- Theorems that need `base` only and are too dear to share the modules of `side`: name and text, each a module
       of its own. -/
   apart : List (String × String)
@@ -1410,10 +1418,33 @@ structure CertParts where
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++
-    "\n".intercalate (p.chunks ++ p.side ++ p.apart.map (·.2)) ++ "\n\n" ++
+  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ p.spillBase ++
+    "\n".intercalate (p.chunks ++ p.side ++ p.spillSide ++ p.apart.map (·.2)) ++ "\n\n" ++
     "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++
     "".intercalate (p.late.map (·.2.2)) ++ p.rest
+
+/-- Minimal imports for split worker modules (`data`, `base`, `chunks`, `steps`, `side`, `late`, non-cell `apart`):
+    no `targetMod`, no `SpillReachability`, no `CellCheck`, no `MeaningTcb`, no `ElfStepBridge`. -/
+def baseImportLines : String :=
+  "import LeanSVM.Compiler.CertChunk\n" ++
+  "import LeanSVM.Compiler.MachineReplayFast\n" ++
+  "import LeanSVM.Compiler.FramePlaced\n" ++
+  "import LeanSVM.SBPF.UniqueLabels\n" ++
+  "import LeanSVM.Compiler.LabelTree\n" ++
+  "import LeanSVM.Compiler.OptimizeReplay\n" ++
+  "import LeanSVM.Compiler.ElfReplay\n" ++
+  "import LeanSVM.Compiler.CertificateSHA256Chunks\n" ++
+  "import LeanSVM.Compiler.LowerProgramReplay\n" ++
+  "import LeanSVM.Compiler.LowerFactsReplay\n" ++
+  "import LeanSVM.Compiler.LowerABIEndToEnd\n" ++
+  "import LeanSVM.Compiler.LowerHelperABI\n" ++
+  "import LeanSVM.Compiler.LowerStackCell\n"
+
+/-- Additional imports for spill/cell data and worker modules (`spill`, `cell`, `spillSide`, `cells*`). -/
+def spillImportLines (allocates : Bool) : String :=
+  "import LeanSVM.Compiler.SpillReachability\n" ++
+  "import LeanSVM.Compiler.RuntimeFrameSafety\n" ++
+  (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
 /-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
 def importLines (targetMod : String) (allocates : Bool) : String :=
@@ -1678,16 +1709,18 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else
       "    fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       s!"      {c}LowerStackCell.CellClean.of_no_alloc certNoAlloc\n\n")
+  let bodyHeader :=
+    "\nset_option autoImplicit false\n\n" ++
+    "-- The kernel checks every theorem below and nothing here is run.\n" ++
+    "noncomputable section\n\n" ++
+    s!"namespace {modName}\n\n"
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
     s!"   ELF size: {res.elfBytes.size} B, SHA-256: {shaHex} -/\n" ++
     importLines targetMod allocates ++
-    (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
-    "set_option autoImplicit false\n\n" ++
-    "-- The kernel checks every theorem below and nothing here is run.\n" ++
-    "noncomputable section\n\n" ++
-    s!"namespace {modName}\n\n"
+    (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++
+    bodyHeader
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let encodeAt := "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
   let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++ encodeAt
@@ -1722,7 +1755,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def helperCertSpecs : _root_.List _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec :=\n" ++
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
-    renderWholeInsns res.insns ++
+    renderWholeInsns res.insns
+  let frameCertDef :=
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
   let spillData := renderSpillCert "spillCert" spillCert
@@ -2046,8 +2080,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
     "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
     "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
-  let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ regText.whole ++ narrowText.whole ++
-    lowerPre
+  let base := ownDefs ++ asmLabels ++ regText.whole ++ narrowText.whole ++ lowerPre
+  let spillBase := frameCertDef ++ cellChecks.data ++ certChecks.data
   let numbered (stem : String) (needs : List String) (texts : List String) :=
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
   let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)
@@ -2069,10 +2103,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
      ("textInsns", ["text"], textInsnsThm),
      ("elf", ["elfForm", "textInsns"], elfReplayDefs)] ++
     factParts "reg" regText ++ factParts "narrow" narrowText
-  return { header, data := data.filter (!·.2.2.isEmpty), base,
+  return { header, bodyHeader, allocates, data := data.filter (!·.2.2.isEmpty), base, spillBase,
            chunks := chunkThms ++ machThms,
-           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
-             regText.units ++ narrowText.units,
+           side := elfDefs :: pieceUnits.toList ++ tableThms ++ regText.units ++ narrowText.units,
+           spillSide := cellChecks.units ++ certChecks.units,
            apart := lowerParts ++ linkParts ++ normParts,
            late,
            steps := stepUnits,
