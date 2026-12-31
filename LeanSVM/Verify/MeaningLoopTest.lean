@@ -148,6 +148,21 @@ def pairsEntry (input : Ptr) : SolanaM Unit := do
   let p ← pairs input n tag ⟨n, 1⟩
   storeU64 input 16 (fold p n)
 
+/-- A loop without effects that returns a structure. -/
+@[noinline] def swaps (p : Pair) (bit : UInt64) : Pair :=
+  if _h : bit > 0 then swaps ⟨p.high + bit, p.low⟩ (bit / 2) else p
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
+def swapsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let p := swaps ⟨n, 1⟩ n
+  storeU64 input 16 p.low
+  storeU64 input 24 p.high
+
 /-- Every shape: a bound read from the input, halving, down to zero, and a recursive call inside a join. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
