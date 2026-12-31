@@ -195,6 +195,21 @@ def codeJoinEntry (input : Ptr) : SolanaM Unit := do
   let s ← limitFor y r code
   log64 r s 0 0 0
 
+/-! A word that is taken off and added again, with another one still off: code and source can differ in this alone,
+in what they compute and in what two facts on a path that no input takes say. -/
+
+example (x a b c : UInt64) :
+    (pure (x - (a + b) + b + c) : SolanaM UInt64) = pure (x - a + c) := by
+  svm_same [] [] []
+
+example (x a b n : UInt64) (h1 : x - (a + b) + b ≤ n) (h2 : ¬x - a ≤ n) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+example (x a b n : UInt64) (h1 : x - (b + a) + b ≤ n) (h2 : ¬x - a ≤ n) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 /-! Two paths that no input takes, each because of two facts that `svm_same` has to read in full. -/
 
 /-- A choice that stays a call. -/
@@ -1403,6 +1418,18 @@ theorem valueSplit (m x v _w : UInt64) (_chosen : (if x = 0 then m else m + x) =
 
 run_elab amongOthers ``valueSplit fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! The same where the fact with the `if` is the one that does not hold. -/
+
+set_option linter.unusedVariables false in
+theorem valueSplitDenied (m x v _w : UInt64) (_is : m + x = v) (_not : ¬(if x = 0 then m else m + x) = v) : False := by
+  by_cases h : x = 0
+  · simp only [h, ite_true, UInt64.add_zero] at _is _not
+    exact _not _is
+  · simp only [h, ite_false] at _not
+    exact _not _is
+
+run_elab amongOthers ``valueSplitDenied fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
+
 /-! A choice by a number is the side that the number picks: the other side can be anything. -/
 
 @[noinline] def choose (b x y : UInt64) : UInt64 := if b != 0 then x else y
@@ -1534,6 +1561,64 @@ run_elab joinsFamilies 8 id
 -- A small one tries all of its jumps first. The number is only in the source here, so there is no statement about all
 -- of them, and the families are what makes fewer.
 run_elab joinsFamilies 3 fun _ => 0
+
+/-! A jump passes 0 where the other passes a word that a checked addition has been made with. The source asks for that
+addition later, and by then the condition between the two paths stands only in the value that it chose. What the second
+path knows of the addition has to be in the statement. -/
+
+def storeTwo (a s : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 a >>= fun _ => storeU64 p 8 s
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+      Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let c ← Lean.Meta.mkLE x (Lean.toExpr (5 : UInt64))
+    let sum ← Lean.Meta.mkAdd y x
+    let added ← Lean.Meta.mkLE y sum
+    let jump (a s : Lean.Expr) (i : Nat) : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) a s p
+      let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let first ← Lean.Meta.withLocalDeclD `hc c fun _ => jump zero x 1
+    let second ← Lean.Meta.withLocalDeclD `hc (Lean.mkNot c) fun _ =>
+      Lean.Meta.withLocalDeclD `h added fun _ => jump y sum 1
+    let jumps := #[first, second]
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && e.bindingDomain! == Lean.mkNot c).isSome do
+        throwError "nothing is kept of the second path:\n{type}"
+      unless (type.find? fun e => e.isAppOfArity ``LE.le 4 && e.appFn!.appArg! == y && e.appArg! == sum).isSome do
+        throwError "the checked addition is not in the statement:\n{type}"
+
+/-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
+for its name is linked through the equation that defines the name, which is one of the facts. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `u word fun u => do
+  Lean.Meta.withLocalDeclD `n word fun n => do
+  Lean.Meta.withLocalDeclD `y word fun y => do
+    let fact (c : Lean.Expr) (k : LeanSVM.Compiler.Meaning.Same.Fact → Lean.MetaM Unit) : Lean.MetaM Unit :=
+      Lean.Meta.withLocalDeclD `h c fun h => do k (← LeanSVM.Compiler.Meaning.Same.factOf c h true)
+    let next ← Lean.Meta.mkAdd u (Lean.toExpr (1 : UInt64))
+    let may := LeanSVM.Compiler.Meaning.Same.mayBeSame
+    fact (← Lean.Meta.mkEq next n) fun named => do
+    fact (← Lean.Meta.mkEq n y) fun same => do
+    fact (← Lean.Meta.mkLE n y) fun below => do
+    fact (← Lean.Meta.mkLE y n) fun above => do
+      unless may #[named, same] next y do throwError "the link through the name was not seen"
+      if may #[same] next y then throwError "linked without the equation of the name"
+      unless may #[named, below, above] next y do throwError "two inequalities did not count as an equation"
+      if may #[named, below] next y then throwError "one inequality counted as an equation"
 
 end LeanSVM.Verify.MeaningJoinTest
 

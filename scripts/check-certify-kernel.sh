@@ -4,8 +4,8 @@
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
-#      (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
+#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry`, `sha256PairEntry` (two slices)
+#      and `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `joins20Entry` (more than sixteen join points in scope at once) passes.
@@ -89,6 +89,7 @@ refused() {
 }
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
+passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
@@ -155,6 +156,9 @@ refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certi
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
 passes "$ret" "$ret.rentEntry" certifiedElf_so
 refused "$ret" "$ret.rentRefusedEntry" "syscall pointer arguments are not ones the witness scans can prove"
+for d in sha256InputPointerEntry sha256InputLengthEntry sha256OverwrittenEntry; do
+  refused "$sys" "$sys.$d" "a .sol_sha256. call needs a constant count"
+done
 # A helper with a loop.
 passes "$mod" "$mod.miniMatcherEntry" certifiedElf_so
 # A whole program.

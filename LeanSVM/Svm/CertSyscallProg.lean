@@ -42,6 +42,47 @@ def sha256Entry (input : Ptr) : SolanaM Unit := do
   rawStoreU64 (input + 104) 8
   let _ ← sha256 (input + 96) 1 (input + 200)
 
+/-- Hashes two 8-byte slices, a prefix and a value. -/
+def sha256PairEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 128)
+  rawStoreU64 (input + 104) 8
+  rawStoreU64 (input + 112) input
+  rawStoreU64 (input + 120) 8
+  let _ ← sha256 (input + 96) 2 (input + 200)
+
+/-- The second slice pointer comes from the input. -/
+def sha256InputPointerEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 128)
+  rawStoreU64 (input + 104) 8
+  rawStoreU64 (input + 112) n
+  rawStoreU64 (input + 120) 8
+  let _ ← sha256 (input + 96) 2 (input + 200)
+
+/-- The second slice length comes from the input. -/
+def sha256InputLengthEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 128)
+  rawStoreU64 (input + 104) 8
+  rawStoreU64 (input + 112) input
+  rawStoreU64 (input + 120) n
+  let _ ← sha256 (input + 96) 2 (input + 200)
+
+/-- A length word of the table is overwritten by a value from the input. -/
+def sha256OverwrittenEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 128)
+  rawStoreU64 (input + 104) 8
+  rawStoreU64 (input + 112) input
+  rawStoreU64 (input + 120) 8
+  rawStoreU64 (input + 104) n
+  let _ ← sha256 (input + 96) 2 (input + 200)
+
 /-- System Program `Assign` of account 0 to the owner it already has, which `defaultCpiHandler`
     accepts without signer or writable privileges. One 144-byte buffer holds the program key (`+0`),
     account meta (`+32`), account info (`+48`) and instruction (`+104`).
