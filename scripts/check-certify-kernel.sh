@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
+# With `--native` every `--kernel-proof` below is given it.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
-#      (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
+#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry`, `sha256PairEntry` (two slices)
+#      and `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `joins20Entry` (more than sixteen join points in scope at once) passes.
@@ -16,7 +17,11 @@
 #   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
 #      offsets 0 and 32 in the entry function and in a helper.
+#   6. The joins of the parts of a check over a function's blocks take a list of 1000 (`cert-join-test.lean`).
 set -euo pipefail
+
+[[ $# -eq 0 || $* == --native ]] || { echo "usage: $0 [--native]" >&2; exit 2; }
+native=("$@")
 
 lake build lean-svm \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
@@ -30,13 +35,17 @@ work=.lake/build/check-certify-kernel
 rm -rf "$work"
 mkdir -p "$work"
 
+# The generator's joins over the blocks of a function, on a list longer than any program below has.
+lake env lean --run scripts/cert-join-test.lean > "$work/join.lean"
+lake env lean "$work/join.lean"
+
 mod=LeanSVM.Svm.RealBytesChainProg
 entry=$mod.helperCertFixtureEntry
 lake env "$bin" build "$mod" "$entry" -o "$work/good.so" --certify >/dev/null
 # The third argument is the theorem that must have been checked.
 passes() {
   local log="$work/$2.log"
-  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof | tee "$log"
+  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" | tee "$log"
   grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
     echo "FAIL: $2 did not get $3 (see $log)"
     exit 1
@@ -52,9 +61,9 @@ open(sys.argv[2], 'wb').write(data)
 PY
 # The comparison of the certificate's bytes with the supplied ones, and nothing else, is what is false.
 rejected_bytes() {
-  grep -A1 -x '  fullCert.elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
+  grep -A1 -x '  elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
 }
-if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof >"$work/bad.log" 2>&1; then
+if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof "${native[@]}" >"$work/bad.log" 2>&1; then
   echo "FAIL: the flipped .so was accepted"
   exit 1
 fi
@@ -68,7 +77,7 @@ sys=LeanSVM.Svm.CertSyscallProg
 # Programs outside the supported class must fail, each for its own reason.
 refused() {
   local module=$1 decl=$2 reason=$3 log="$work/$2.log"
-  if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof >"$log" 2>&1; then
+  if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof "${native[@]}" >"$log" 2>&1; then
     echo "FAIL: $decl was accepted"
     exit 1
   fi
@@ -80,6 +89,7 @@ refused() {
 }
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
+passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
@@ -114,7 +124,7 @@ refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$join.leftEntry" "$join.choiceEntry" "$join.quotientEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry" "$own.logEntry" "$own.hashEntry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$join.leftEntry" "$join.choiceEntry" "$join.quotientEntry" "$join.zeroStrideEntry" "$join.codeJoinEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry" "$own.logEntry" "$own.hashEntry"; do
   passes "${d%.*}" "$d" certifiedElf_so
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
@@ -146,6 +156,9 @@ refused "$ret" "$ret.deepEntry" "the program nests more than 32 calls, the certi
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
 passes "$ret" "$ret.rentEntry" certifiedElf_so
 refused "$ret" "$ret.rentRefusedEntry" "syscall pointer arguments are not ones the witness scans can prove"
+for d in sha256InputPointerEntry sha256InputLengthEntry sha256OverwrittenEntry; do
+  refused "$sys" "$sys.$d" "a .sol_sha256. call needs a constant count"
+done
 # A helper with a loop.
 passes "$mod" "$mod.miniMatcherEntry" certifiedElf_so
 # A whole program.
@@ -159,7 +172,7 @@ refused "$addr" "$addr.uncheckedLoad" "failed checkSpillProgFrame"
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
 lake env "$bin" build "$shadow" "$shadow.entry" -o "$work/shadow-good.so" --certify >/dev/null
-lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof \
+lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof "${native[@]}" \
   | tee "$work/shadow-good.log"
 python3 -I - "$work/shadow-good.so" "$work/shadow-bad.so" <<'PY'
 import hashlib, sys
@@ -170,7 +183,7 @@ want = '0f26f121d9fff902eb0c8b71a89e9ae409250711b3e677508620fb66aaeecfed'
 assert hashlib.sha256(data).hexdigest() == want, 'the ShadowCert attack no longer matches the ELF'
 open(sys.argv[2], 'wb').write(data)
 PY
-if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" --kernel-proof \
+if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" --kernel-proof "${native[@]}" \
     >"$work/shadow-bad.log" 2>&1; then
   echo "FAIL: the changed .so was accepted under shadowed names"
   exit 1

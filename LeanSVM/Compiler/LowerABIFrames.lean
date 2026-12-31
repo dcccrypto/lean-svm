@@ -629,7 +629,7 @@ def jpMapSavedTo (ctx : LowerCtx) (n t : LowerNode) (roots : List (MonoVar × Na
         | none => false
         | some blk =>
           (e.varMap.drop (livePrefixLen e.varMap blk.params.size)).all
-            (fun p => cache.check ctx n t p.2) &&
+            (fun p => cache.check p.2) &&
           e.jpMap.all (fun q => decide (q.2 ∈ ids))
 
 private theorem jpEnvRel_future_aux {ctx : LowerCtx} {n t : LowerNode} {ids : List Nat}

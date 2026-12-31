@@ -735,7 +735,9 @@ def witnessCtx (idx : UInt64) : LowerCtx :=
     cert := { nodes := .ofArray #[witnessNode, witnessSucc], entry := 0, helpers := #[] } }
 
 theorem witness_source_valid (idx : UInt64) : checkMonoProgram (witnessSource idx) = true := by
-  rfl
+  -- The check does not read the literal.
+  show checkMonoProgram (witnessSource 0) = true
+  decide
 
 theorem witness_cfg_valid (idx zero : UInt64) : checkProgramCFG (witnessTarget idx zero) = true := by
   simp [checkProgramCFG, witnessTarget, witnessEntry, witnessJoin, checkBlocksCFG_eq]

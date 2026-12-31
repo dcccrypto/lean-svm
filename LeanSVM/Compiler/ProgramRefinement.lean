@@ -1500,8 +1500,8 @@ def validateFuncRefinementFullFast (helpers : List Func) (f : Func) (alloc : All
     @validateFuncRefinementFull = @validateFuncRefinementFullFast := by
   funext helpers f alloc inCert outCert
   simp only [validateFuncRefinementFull, validateFuncRefinementFullFast,
-    validateFuncRefinementFullWith, checkAllocCert, checkAllocCertWith, checkBlocksCFG,
-    checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq, lookupLiveIndexed_eq,
+    validateFuncRefinementFullWith, checkAllocCert, checkAllocCertWith, checkBlocksCFG_eq_fun,
+    checkBlocksCFGWith, listNoDupFast_eq, lookupLiveIndexed_eq,
     ← blocksLookupEquivFast_eq, blocksLookupEquivFast, indexFirst_getElem?, findBlock?]
 
 /-- Per-function allocation & liveness certificate bundle. -/

@@ -533,6 +533,19 @@ def checkNodeLinksABI (ctx : LowerCtx) : Bool :=
   checkNodeLinks { ctx with cert := { ctx.cert with helpers := #[] } } &&
     ctx.cert.helpers.toList.all (checkHelperBinding ctx)
 
+/-- `checkNodeLinksABI` from its parts. A large certificate proves the one over all nodes block
+    by block. -/
+theorem checkNodeLinksABI_of_parts (ctx : LowerCtx)
+    (hEntry : decide (ctx.cert.entry < ctx.cert.nodes.size) = true)
+    (hNodes : ctx.cert.nodes.toList.all (checkNodeLink ctx) = true)
+    (hRodata : decide (RodataBound ctx.rodata ctx.target) = true)
+    (hHelpers : ctx.cert.helpers.toList.all (checkHelperBinding ctx) = true) :
+    checkNodeLinksABI ctx = true := by
+  have hNodes' : ctx.cert.nodes.toList.all
+      (checkNodeLink { ctx with cert := { ctx.cert with helpers := #[] } }) = true := hNodes
+  simp only [checkNodeLinksABI, checkNodeLinks, hEntry, hNodes', hRodata, hHelpers,
+    List.all_nil, Bool.and_self]
+
 /-- ABI link checking retains ordinary entry, successor, join, location, and rodata checks. -/
 theorem checkNodeLinksABI_graph (ctx : LowerCtx) (h : checkNodeLinksABI ctx = true) :
     NodeLinksValid { ctx with cert := { ctx.cert with helpers := #[] } } := by
@@ -2016,7 +2029,9 @@ def errN : LowerNode :=
 
 def fallCtx (tag : Nat) (errSrc : VReg) : LowerCtx :=
   ⟨fallSrc tag, [], fallIR tag errSrc,
-    ⟨#[callN, layoutN tag, retN tag, okN, errN], 0, #[⟨`fall, "fall", 1⟩]⟩⟩
+    { nodes := #[callN, layoutN tag, retN tag, okN, errN]
+      entry := 0
+      helpers := #[⟨`fall, "fall", 1⟩] }⟩
 
 theorem fallible_mode_checked :
     classification? (fallCtx 1 7) "fall" = some (some ⟨false, false, false, false⟩) := by
@@ -2086,7 +2101,7 @@ def unitCtx : LowerCtx :=
             ⟨1, #[], #[.constImm 5 0], .ret 5⟩ }
         helpers := #[{ fallHelper 0 with blocks := #[⟨0, #[],
           #[.constImm 3 0, .constImm 2 0], .retTagWord 2 3⟩] }] }
-    cert := { (fallCtx 0 7).cert with nodes := .ofArray #[callN,
+    cert := { (fallCtx 0 7).cert with jpMasks := JpMasks.empty _, nodes := .ofArray #[callN,
       { layoutN 0 with srcCode := unitBody },
       unitRet,
       { okN with irLoc := ⟨none, 1, 0⟩, varMap := [(1, .ctorTag 0 [.erased, .erased])] }, errN] } }
@@ -2114,7 +2129,7 @@ theorem entry_fallible_return_rejected :
 def inconsistentCtx : LowerCtx :=
   { fallCtx 1 7 with cert :=
       { (fallCtx 1 7).cert with
-        nodes := .ofArray ((fallCtx 1 7).cert.nodes.toList.toArray.push { callN with succs := [1, 3] }) } }
+        jpMasks := JpMasks.empty _, nodes := .ofArray ((fallCtx 1 7).cert.nodes.toList.toArray.push { callN with succs := [1, 3] }) } }
 
 theorem inconsistent_mode_rejected : classification? inconsistentCtx "fall" = none := by decide
 

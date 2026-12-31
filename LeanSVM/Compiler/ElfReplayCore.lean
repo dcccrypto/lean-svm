@@ -39,12 +39,13 @@ theorem collectLabelsFrom_append (seg1 seg2 : List Insn) (acc : List (String × 
 def findLabelPc (lp : List (String × Nat)) (name : String) : Except String Nat :=
   match lp.find? (fun p => p.1 == name) with | some (_, t) => .ok t | none => .error s!"undefined sBPF label: {name}"
 private abbrev raw1 (o d s : UInt8) (off : Int16) (i : UInt32) : ByteArray := pushRawInsn ByteArray.empty o d s off i
-private def encJmp (lp : List (String × Nat)) (curPc : Nat) (tgt msg : String) (o d s : UInt8) (i : UInt32) :
+private def encJmp (find : String → Except String Nat) (curPc : Nat) (tgt msg : String) (o d s : UInt8) (i : UInt32) :
     Except String ByteArray := do
-  let dlt : Int := ((← findLabelPc lp tgt) : Int) - ((curPc + 1 : Nat) : Int)
+  let dlt : Int := ((← find tgt) : Int) - ((curPc + 1 : Nat) : Int)
   if dlt < -32768 || dlt > 32767 then throw s!"{msg} offset out of Int16 range for label {tgt}: {dlt}"
   .ok (raw1 o d s (Int16.ofInt dlt) i)
-def encodeInsn (lp : List (String × Nat)) (roBase : UInt64) (roSize curPc : Nat) : Insn → Except String ByteArray
+/-- `encodeInsn` with the lookup of a jump's target as an argument, so that a certificate can use a faster one. -/
+def encodeInsnAt (find : String → Except String Nat) (roBase : UInt64) (roSize curPc : Nat) : Insn → Except String ByteArray
   | .label _ => .ok ByteArray.empty
   | .alu64Reg op d s => .ok (raw1 (alu64RegOpc op) d.idx s.idx 0 0)
   | .alu64Imm op d i => .ok (raw1 (alu64ImmOpc op) d.idx 0 0 i.toUInt32)
@@ -58,15 +59,19 @@ def encodeInsn (lp : List (String × Nat)) (roBase : UInt64) (roSize curPc : Nat
   | .ldx sz d s off => .ok (raw1 (ldxOpc sz) d.idx s.idx off 0)
   | .stx sz d s off => .ok (raw1 (stxOpc sz) d.idx s.idx off 0)
   | .stImm sz d off i => .ok (raw1 (stImmOpc sz) d.idx 0 off i.toUInt32)
-  | .ja tgt => encJmp lp curPc tgt "jump" 0x05 0 0 0
-  | .jccReg c d s tgt => encJmp lp curPc tgt "branch" (jmpBaseOpc c ||| 0x0d) d.idx s.idx 0
-  | .jccImm c d i tgt => encJmp lp curPc tgt "branch" (jmpBaseOpc c ||| 0x05) d.idx 0 i.toUInt32
+  | .ja tgt => encJmp find curPc tgt "jump" 0x05 0 0 0
+  | .jccReg c d s tgt => encJmp find curPc tgt "branch" (jmpBaseOpc c ||| 0x0d) d.idx s.idx 0
+  | .jccImm c d i tgt => encJmp find curPc tgt "branch" (jmpBaseOpc c ||| 0x05) d.idx 0 i.toUInt32
   | .callLocal tgt => do
-    let d : Int := ((← findLabelPc lp tgt) : Int) - ((curPc + 1 : Nat) : Int)
+    let d : Int := ((← find tgt) : Int) - ((curPc + 1 : Nat) : Int)
     if d == -1 then throw s!"invalid self-call (delta = -1) to label {tgt}"
     .ok (raw1 0x85 0 1 0 (Int32.ofInt d).toUInt32)
   | .callSyscall sym => .ok (raw1 0x85 0 0 0 (hashSyscallName sym))
   | .exit => .ok (raw1 0x95 0 0 0 0)
+def encodeInsn (lp : List (String × Nat)) (roBase : UInt64) (roSize curPc : Nat) (i : Insn) :
+    Except String ByteArray :=
+  encodeInsnAt (findLabelPc lp) roBase roSize curPc i
+
 def encodeSegment (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) :
     List Insn → Except String (ByteArray × Nat)
   | [] => .ok (ByteArray.empty, startPc)
@@ -115,18 +120,36 @@ theorem eq_of_sameList {α : Type} [DecidableEq α] : ∀ a b : List α, sameLis
   | _ :: _, [], h => by simp [sameList] at h
 
 /-! ### Encoding into a list of bytes, for the kernel -/
-/-- `encodeSegment` with the bytes as a list: appending lists costs the kernel the length of the first, appending
-    byte arrays costs it a push for each byte of the second. -/
-def encodeList (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) :
+/-- `encodeList` with the lookup of a jump's target as an argument. -/
+def encodeListAt (find : String → Except String Nat) (roBase : UInt64) (roSize startPc : Nat) :
     List Insn → Except String (List UInt8 × Nat)
   | [] => .ok ([], startPc)
   | insn :: rest =>
-    match encodeInsn lp roBase roSize startPc insn with
+    match encodeInsnAt find roBase roSize startPc insn with
     | .error e => .error e
     | .ok b =>
-      match encodeList lp roBase roSize (startPc + insn.slotCount) rest with
+      match encodeListAt find roBase roSize (startPc + insn.slotCount) rest with
       | .error e => .error e
       | .ok (bs, endPc) => .ok (b.data.toList ++ bs, endPc)
+
+/-- `encodeSegment` with the bytes as a list: appending lists costs the kernel the length of the first, appending
+    byte arrays costs it a push for each byte of the second. -/
+def encodeList (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) (insns : List Insn) :
+    Except String (List UInt8 × Nat) :=
+  encodeListAt (findLabelPc lp) roBase roSize startPc insns
+
+theorem encodeList_nil (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) :
+    encodeList lp roBase roSize startPc [] = .ok ([], startPc) := rfl
+
+theorem encodeList_cons (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) (insn : Insn)
+    (rest : List Insn) :
+    encodeList lp roBase roSize startPc (insn :: rest) =
+      (match encodeInsn lp roBase roSize startPc insn with
+      | .error e => .error e
+      | .ok b =>
+        match encodeList lp roBase roSize (startPc + insn.slotCount) rest with
+        | .error e => .error e
+        | .ok (bs, endPc) => .ok (b.data.toList ++ bs, endPc)) := rfl
 
 theorem append_ofList (b : ByteArray) (bs : List UInt8) :
     b ++ ByteArray.mk bs.toArray = ByteArray.mk (b.data.toList ++ bs).toArray := by
@@ -135,16 +158,17 @@ theorem append_ofList (b : ByteArray) (bs : List UInt8) :
   apply Array.ext'
   simp
 
+
 theorem encodeSegment_of_list (lp : List (String × Nat)) (roBase : UInt64) (roSize : Nat) :
     ∀ (xs : List Insn) (startPc endPc : Nat) (bs : List UInt8),
       encodeList lp roBase roSize startPc xs = .ok (bs, endPc) →
       encodeSegment lp roBase roSize startPc xs = .ok (ByteArray.mk bs.toArray, endPc)
   | [], startPc, endPc, bs, h => by
-    simp only [encodeList, Except.ok.injEq, Prod.mk.injEq] at h
+    simp only [encodeList_nil, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     rfl
   | insn :: rest, startPc, endPc, bs, h => by
-    simp only [encodeList] at h
+    simp only [encodeList_cons] at h
     split at h
     · exact nomatch h
     · rename_i b hb
@@ -162,11 +186,11 @@ theorem encodeList_append (lp : List (String × Nat)) (roBase : UInt64) (roSize 
       encodeList lp roBase roSize midPc c = .ok (y, endPc) →
       encodeList lp roBase roSize startPc (a ++ c) = .ok (x ++ y, endPc)
   | [], c, startPc, midPc, endPc, x, y, h1, h2 => by
-    simp only [encodeList, Except.ok.injEq, Prod.mk.injEq] at h1
+    simp only [encodeList_nil, Except.ok.injEq, Prod.mk.injEq] at h1
     obtain ⟨rfl, rfl⟩ := h1
     simpa only [List.nil_append] using h2
   | insn :: rest, c, startPc, midPc, endPc, x, y, h1, h2 => by
-    simp only [encodeList] at h1
+    simp only [encodeList_cons] at h1
     split at h1
     · exact nomatch h1
     · rename_i b hb
@@ -176,7 +200,7 @@ theorem encodeList_append (lp : List (String × Nat)) (roBase : UInt64) (roSize 
         simp only [Except.ok.injEq, Prod.mk.injEq] at h1
         obtain ⟨rfl, rfl⟩ := h1
         have ih := encodeList_append lp roBase roSize rest c _ _ _ _ _ ht h2
-        simp only [List.cons_append, encodeList, hb, ih, List.append_assoc]
+        simp only [List.cons_append, encodeList_cons, hb, ih, List.append_assoc]
 
 /-! ### Exact Equivalence with `SBPF.assemble` -/
 private theorem forIn_pass1_eq
@@ -236,7 +260,7 @@ theorem assemble_eq_of_encodeSegment (insns : Array Insn) (roBase : UInt64) (roS
       rw [pushRawInsn_eq_app buf, pushRawInsn_app]
       rfl
     | lddwRodata _ _ =>
-      simp only [encodeInsn] at hb
+      simp only [encodeInsn, encodeInsnAt] at hb
       split at hb
       · cases hb
       · cases hb
@@ -244,7 +268,7 @@ theorem assemble_eq_of_encodeSegment (insns : Array Insn) (roBase : UInt64) (roS
         rw [pushRawInsn_eq_app buf, pushRawInsn_app]
         rfl
     | ja tgt | jccReg _ _ _ tgt | jccImm _ _ _ tgt | callLocal tgt =>
-      obtain ⟨_, ht, hCond⟩ := except_bind_ok_elim (by simpa only [encodeInsn, encJmp] using hb)
+      obtain ⟨_, ht, hCond⟩ := except_bind_ok_elim (by simpa only [encodeInsn, encodeInsnAt, encJmp] using hb)
       split at hCond
       · cases hCond
       · cases hCond

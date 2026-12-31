@@ -363,7 +363,9 @@ def witNode5 : LowerNode :=
 
 /-- Hand-built certificate for the witness. -/
 def witCert : LowerCert :=
-  ⟨#[witNode0, witNode1, witNode2, witNode3, witNode4, witNode5], 0, #[]⟩
+  { nodes := #[witNode0, witNode1, witNode2, witNode3, witNode4, witNode5]
+    entry := 0
+    helpers := #[] }
 
 /-- The assembled witness context. -/
 def witCtx : LowerCtx := ⟨witSource, [], witTarget, witCert⟩
@@ -464,7 +466,7 @@ theorem pair_wrong_return_rejected :
 /-- Replacing the pair representation with `SvmStep.ok` fails at its constructor link. -/
 def pairWrongTagCert : LowerCert :=
   let n := { (pairCert 7).nodes[2] with varMap := [(1, .ctorTag 0 [.reg 1, .erased])] }
-  { (pairCert 7) with nodes := .ofArray ((pairCert 7).nodes.toList.toArray.set! 2 n) }
+  { (pairCert 7) with jpMasks := JpMasks.empty _, nodes := .ofArray ((pairCert 7).nodes.toList.toArray.set! 2 n) }
 
 theorem pair_wrong_tag_rejected :
     validateLowerProgram (pairSource 7) [] (pairTarget 7) pairWrongTagCert = false := by decide

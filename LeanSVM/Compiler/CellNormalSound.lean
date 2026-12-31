@@ -84,7 +84,6 @@ theorem bindParallelVals_other : ∀ (bs : List (VReg × UInt64)) (st : IRState)
 theorem FactsHold.enter {f : Facts} {st : IRState} {ps args : Array VReg} (h : FactsHold f st) :
     FactsHold (f.enter ps) (LowerProofs.bindBlockParams ps args st) := by
   unfold Facts.enter LowerProofs.bindBlockParams
-  rw [← Array.foldl_toList]
   refine h.killAll _ fun r hr => bindParallelVals_other _ _ fun mem => hr ?_
   obtain ⟨⟨p, v⟩, hp, rfl⟩ := List.mem_map.1 mem
   exact (List.of_mem_zip hp).1
@@ -315,11 +314,11 @@ theorem checkFused_sound {f : Facts} {st : IRState} {op : CmpOp} {l r : VReg} {t
   split at ok
   case h_3 => cases ok
   case h_1 op' l' r' tB' tA' eB' eA' =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at ok
+    simp only [Bool.and_eq_true, beq_iff_eq, sameArr_iff] at ok
     obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := ok
     rfl
   case h_2 op' x i tB' tA' eB' eA' =>
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at ok
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, sameArr_iff] at ok
     obtain ⟨⟨⟨⟨side, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := ok
     have cond : op'.evalU64 (st.vregs x) (signExt32 i) = op.evalU64 (st.vregs l) (st.vregs r) := by
       rcases side with ⟨⟨rfl, rfl⟩, found⟩ | ⟨⟨rfl, rfl⟩, found⟩
@@ -332,7 +331,7 @@ theorem checkTerm_sound {f : Facts} {st : IRState} {t u : Term} (h : FactsHold f
   unfold checkTerm at ok
   rw [Bool.or_eq_true] at ok
   rcases ok with same | ok
-  · rw [of_decide_eq_true same]
+  · rw [(sameTerm_iff _ _).1 same]
   split at ok
   case h_2 => cases ok
   case h_1 bop c imm tB tA eB eA =>
@@ -362,14 +361,24 @@ structure Rel (a a' : IRCursor) : Prop where
     checkTerm fend A.term B.term = true ∧
     ∀ t ∈ succs B.term, ∃ tb, findBlock? a'.func.blocks.toList t = some tb ∧ (c.at t).le (fend.enter tb.params) = true
 
+theorem factTable_get (c : FuncFacts) (id : BlockId) : ((factTable c).get id).getD {} = c.at id := by
+  have found : (factTable c).get id = (c.find? (·.1 == id)).map (·.2) := OptimizeProofs.NatTrie.get_ofList _ _ _ _
+  rw [found]
+  rfl
+
 private theorem checkFunc_parts {c : FuncFacts} {F G : Func} (h : checkFunc c F G = true) :
     F.params = G.params ∧ (c.at 0).le {} = true ∧ (findBlock? G.blocks.toList 0).isSome = true ∧
       ∀ B ∈ G.blocks.toList, ∃ A, findBlock? F.blocks.toList B.id = some A ∧
-        checkBlock c G.blocks.toList A B = true := by
+        checkBlock c.at (findBlock? G.blocks.toList) A B = true := by
+  have facts : (fun i => ((factTable c).get i).getD {}) = c.at := funext (factTable_get c)
+  have src : (blockTable F.blocks.toList).get = findBlock? F.blocks.toList := funext (blockTable_get _)
+  have dst : (blockTable G.blocks.toList).get = findBlock? G.blocks.toList := funext (blockTable_get _)
   unfold checkFunc at h
+  simp only [facts, src, dst] at h
+  unfold checkFuncWith at h
   simp only [Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, params⟩, _⟩, zero⟩, entry⟩, _⟩, all⟩ := h
-  refine ⟨by simpa using params, zero, entry, fun B hB => ?_⟩
+  refine ⟨(sameArr_iff _ _).1 params, zero, entry, fun B hB => ?_⟩
   have := List.all_eq_true.1 (by simpa only [Array.all_toList] using all) B hB
   split at this
   case h_2 => cases this
@@ -390,7 +399,7 @@ theorem Rel.enter {c : FuncFacts} {F G : Func} {id : BlockId} {B : Block} {st : 
   unfold checkBlock at block
   simp only [Bool.and_eq_true] at block
   obtain ⟨⟨_, params⟩, rest⟩ := block
-  have params : A.params = B.params := by simpa using params
+  have params : A.params = B.params := (sameArr_iff _ _).1 params
   split at rest
   case h_2 => cases rest
   case h_1 fend run =>
@@ -460,7 +469,7 @@ private theorem helper_pair : ∀ (facts : List FuncFacts) (fs gs : List Func) {
     simp only [checkFuncs, Bool.and_eq_true] at h
     have label : f.labelPrefix = g.labelPrefix := by
       have := h.1
-      unfold checkFunc at this
+      unfold checkFunc checkFuncWith at this
       simp only [Bool.and_eq_true] at this
       simpa using this.1.1.1.1.1.1.1.2
     by_cases e : f.labelPrefix = lbl
@@ -671,7 +680,7 @@ private theorem helper_pair_back : ∀ (facts : List FuncFacts) (fs gs : List Fu
     simp only [checkFuncs, Bool.and_eq_true] at h
     have label : f.labelPrefix = g.labelPrefix := by
       have := h.1
-      unfold checkFunc at this
+      unfold checkFunc checkFuncWith at this
       simp only [Bool.and_eq_true] at this
       simpa using this.1.1.1.1.1.1.1.2
     by_cases e : g.labelPrefix = lbl

@@ -66,10 +66,7 @@ private def dischargeSection (entry : String) (so : ByteArray) (certified calls 
   s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
   "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq))\n" ++
   "    neverErr0\n\n" ++
-  "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
-  CertDump.renderByteDefs "suppliedElf" so ++
-  "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
-  s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
+  "theorem supplied_eq : fullCert.elfBytes = suppliedElf := suppliedBytes\n\n" ++
   (if certified then
     -- Each premise is a declaration of its own: Lean's time limit is per declaration.
     s!"theorem certExtern : {c}LowerRefusal.checkExternNodes fullCert.lowerReplay.ctx = true := by\n" ++
@@ -194,6 +191,10 @@ def everyImport : List String :=
     than are compiled at a time, so that one dear module does not hold back the rest. -/
 private def sideModules : Nat := 32
 
+/-- The most lowering chunks in one module, whatever the number of jobs: the kernel's memory grows much faster
+than the number of theorems that one process checks. -/
+private def chunksPerModule : Nat := 100
+
 /-- Texts joined into modules: each takes those that follow it until it is `size` bytes long. -/
 private def pack (size : Nat) (texts : List String) : List String :=
   let (done, last) := texts.foldl (init := (([] : List String), "")) fun (done, last) t =>
@@ -257,7 +258,8 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
 private def splitDataAbove : Nat := 40000000
 
 /-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
-    lowering chunks, these go into `jobs` modules of their own, and the other theorems that need the base only into
+    lowering chunks, these go into `jobs` modules of their own (more for a large program,
+    `chunksPerModule`), and the other theorems that need the base only into
     up to `sideModules` more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
@@ -283,12 +285,22 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
       | _ => false) then
     unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
         Sha256Witness.checkSha256Args res.optProg do
-      throw "syscall pointer arguments are not ones the witness scans can prove"
+      throw <| "syscall pointer arguments are not ones the witness scans can prove" ++
+        if HostSafeCert.programUsesSyscall res.optProg "sol_sha256" then
+          s!"; a `sol_sha256` call needs a constant count of at most {Sha256Witness.maxSlices} slices, each with " ++
+            "a pointer into the input and a constant length, written earlier in the same block"
+        else ""
   let some d := ev.monoProg.decls.head? | .error "lowered program has no declarations"
   unless d.name == ev.monoProg.entry do
     throw "lowered entry declaration is not first"
   unless d.params.length == 1 do throw "lowered entry does not take a single pointer"
   let parts ← CertDump.renderCursorCertParts modName targetMod entryStr res
+  -- The comparison with the file needs the bytes only, so it is a part of its own.
+  let parts := { parts with late := parts.late ++ [("supplied", [],
+    "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
+    CertDump.renderByteDefs "suppliedElf" so ++
+    "theorem suppliedBytes : elfBytes = suppliedElf :=\n" ++
+    "  _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n")] }
   let footer := s!"end {modName}\n"
   unless parts.rest.endsWith footer do
     throw "unexpected generated module footer"
@@ -297,7 +309,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let imports := proofImports ++ (if calls then callImports else "")
   let tail (text : String) := rest ++
     dischargeSection entryStr so (statesCertifiedElf res) calls text ++ footer
-  let count := min jobs parts.chunks.length
+  let count := max (min jobs parts.chunks.length) ((parts.chunks.length + chunksPerModule - 1) / chunksPerModule)
   if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail meaning.whole }
     return { beside := [], final := imports ++ whole.whole }
@@ -345,7 +357,16 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let own (needs : List String) (name body : String) :=
     let others := "".intercalate (needs.map fun n => s!"import {n}\n")
     (name, needs, imports ++ s!"import {modName}_base\n" ++ others ++ body)
-  let beside := (stepMods ++ chunkMods ++ sideMods).map (fun (name, text) => (name, [], text)) ++
+  let apartMods := parts.apart.map fun (name, text) =>
+    (s!"{modName}_apart_{name}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ text ++ "\n" ++ footer)
+  -- What uses the chunks and the sides.
+  let lateName (name : String) := s!"{modName}_late_{name}"
+  let needed := (chunkMods ++ sideMods).map (·.1)
+  let lateMods := parts.late.map fun (name, needs, text) =>
+    own (needed ++ needs.map lateName) (lateName name) (parts.header ++ text ++ "\n" ++ footer)
+  let beside := (stepMods ++ chunkMods ++ sideMods ++ apartMods).map (fun (name, text) => (name, [], text)) ++
+    lateMods ++
     (readBackModules modName meaning).map fun (name, needs, body) =>
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
@@ -431,10 +452,32 @@ def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Na
     .error s!"unexpected axioms: {axs}"
   return axs
 
+/-- The library with `LeanSVM` as native code, for `lean --load-dynlib`.
+
+    lake builds it here from the current sources, so it is not older than the `.olean` files. `lean` takes the native
+    code of a module without a look at its `.olean`, so the `.olean` files that it finds on `leanPath` must be the ones
+    of the same build. -/
+private def nativeLibrary (leanPath : String) : IO (Except String String) := do
+  let query ← IO.Process.output { cmd := "lake", args := #["-q", "query", "LeanSVM:shared"] }
+  unless query.exitCode == 0 do
+    return .error s!"lake could not build the native library:\n{query.stdout}{query.stderr}"
+  let library : System.FilePath := query.stdout.trimAscii.toString
+  let env ← IO.Process.output
+    { cmd := "lake", args := #["env", "printenv", "LEAN_PATH"], env := #[("LEAN_PATH", some leanPath)] }
+  -- `lean` takes the first directory of the path that has the package.
+  let found ← (env.stdout.trimAscii.toString.splitOn ":").findM? fun d => do
+    return (← (System.FilePath.mk d / "LeanSVM").pathExists) || (← (System.FilePath.mk d / "LeanSVM.olean").pathExists)
+  let some found := found | return .error "no `LeanSVM` on `LEAN_PATH`"
+  let built := (library.parent.getD ".") / "lean"
+  unless (← IO.FS.realPath found) == (← IO.FS.realPath built) do
+    return .error s!"`lean` would take `LeanSVM` from {found}, the native library is built from {built}"
+  return .ok library.toString
+
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
-    Returns the process exit code. -/
+    With `native` the tactics run as native code. Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) :
+    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
+    (threads : Nat := 1) :
     IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
@@ -459,6 +502,15 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     return 1
   let dir : System.FilePath :=
     ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
+  -- The other modules of this certificate are found beside `file`.
+  let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
+  let mut load : Array String := #[]
+  if native then
+    match ← nativeLibrary leanPath with
+    | .ok library => load := #[s!"--load-dynlib={library}"]
+    | .error why =>
+      IO.eprintln s!"kernel-proof FAIL ({entry}): {why}"
+      return 1
   -- Process ids are reused, so drop anything an earlier run left here.
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
@@ -470,12 +522,13 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.println s!"certificate : {file}"
   unless mods.beside.isEmpty do
     IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
-  -- The other modules of this certificate are found beside `file`.
-  let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
-        args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
+        -- The text of the certificate is the same for every number of threads, and so is the proof. `weak.`: not every
+        -- module imports `svm_same`.
+        args := #["env", "lean"] ++ load ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
+          (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
   let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))

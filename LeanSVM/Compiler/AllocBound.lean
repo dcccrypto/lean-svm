@@ -42,7 +42,7 @@ theorem table_block {p cert f need bid b} (h : Table p cert f need)
   have id : b.id = bid := by
     have := List.find?_some find
     simpa using this
-  have := List.all_eq_true.mp h b mem
+  have := List.all_eq_true.mp ((checkFunc_eq p cert need f).symm.trans h) b mem
   simp only [Bool.and_eq_true, decide_eq_true_eq] at this
   exact id ▸ this
 

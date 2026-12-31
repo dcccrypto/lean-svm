@@ -33,6 +33,7 @@ import LeanSVM.Compiler.CertChunk
 import LeanSVM.Compiler.CellCheck
 import LeanSVM.Compiler.FramePlaced
 import LeanSVM.SBPF.UniqueLabels
+import LeanSVM.Compiler.LabelTree
 
 set_option autoImplicit false
 
@@ -40,6 +41,7 @@ namespace LeanSVM.Compiler.CertDump
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerCertificate
 open MachineReplayFast HostSafeCert StrictElfDischargeCursor
+open LeanSVM.Compiler.OptimizeProofs (NatTrie)
 
 deriving instance Repr for LeanSVM.Compiler.CellNormal.Facts
 
@@ -169,8 +171,8 @@ private def renderFactsCert {α : Type} [Repr α] (name type : String) (entries 
     wrapLines 2 116 ("_root_.List.flatten [" ++ ", ".intercalate ((List.range n).map (s!"{name}_{·}")) ++ "]") ++
     "\n\n"
 
-/-- The blocks of one declaration of a fact check: Lean's time limit is per declaration. -/
-private def factGroupSize : Nat := 32
+/-- The blocks of one declaration of a fact check: Lean's time limit and the kernel's memory are per declaration. -/
+private def factGroupSize : Nat := 16
 
 /-- The groups of a function's blocks, a theorem each by `group k offset blocks`, and the term that puts them
     together with `join` over the blocks left after the last one. -/
@@ -193,7 +195,28 @@ private structure FactText where
   /-- Names all of `data`. -/
   whole : String
   units : List String
+  /-- Per function, what puts its units together. -/
+  joins : List String
+  /-- The call sites of all functions. It uses all of `joins`. -/
+  sites : String
+  /-- Per helper, the check of the facts at its entry. They use `sites`. -/
+  entries : List String
+  /-- Puts all together. -/
   glue : String
+
+/-- Texts in at most `n` parts of about as many each, in their order. -/
+private def inGroups (n : Nat) (texts : List String) : List String :=
+  let size := max 1 ((texts.length + n - 1) / n)
+  (List.range ((texts.length + size - 1) / size)).map fun k => "".intercalate ((texts.drop (k * size)).take size)
+
+/-- The parts of one fact certificate's checks that are modules of their own. -/
+private def factParts (tag : String) (f : FactText) : List (String × List String × String) :=
+  -- So many modules for the functions, and as many for the helpers' entries.
+  let count := 4
+  let joins := (inGroups count f.joins).zipIdx.map fun (t, k) => (s!"{tag}Joins{k}", ([] : List String), t)
+  let sites := s!"{tag}Sites"
+  joins ++ (sites, joins.map (·.1), f.sites) ::
+    (inGroups count f.entries).zipIdx.map fun (t, k) => (s!"{tag}Entries{k}", [sites], t)
 
 /-- One fact certificate (`reg` or `narrow`) and its two checks. The certificate is one part per function, so
     that a function is checked against its own entries; the call sites are stated per function and read
@@ -280,7 +303,10 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
   { data := parts.zipWith (· ++ ·) (perFunc.map (·.1)),
     whole,
     units := perFunc.flatMap (·.2.1),
-    glue := "".intercalate (perFunc.map (·.2.2)) ++ sitesAll ++ "".intercalate helpers ++
+    joins := perFunc.map (·.2.2),
+    sites := sitesAll,
+    entries := helpers,
+    glue :=
   s!"def checked{kind}Facts : {fr}Checked{kind}Facts rawProg :=\n" ++
   s!"  {fr}Checked{kind}Facts.ofParts rawProg {cert} (by decide +kernel) {tag}PartFunc_0\n" ++
   s!"    {names} (by kernel_rfl)\n\n" }
@@ -385,7 +411,7 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String × String
         piece := (maskRanges st.before m).map fun ranges =>
           { num, before, after, cert := mask, blocks := st.before.blocks.size, ranges }
       data := data ++ s!"def {name} : _root_.LeanSVM.Compiler.OptStep × " ++
-        "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert :=\n" ++
+        "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert := data_term%\n" ++
         s!"  ⟨⟨{fmtCompact 4 (reprStr st.kind)}, {before}, {after}⟩,\n  {certText}⟩\n\n"
       traceSteps := traceSteps.push { name, data, pieces := piece }
       names := names.push name
@@ -519,6 +545,36 @@ private def renderSpillRun (tag args blk : String) (cert : SpillReachability.Spi
       s!"  {r}spillNodeRun_step (n := {spillPieceStmts}) {tag}Piece_{k} {tag}Run_{k + 1}\n"
   return (out, states[pieces]!.2.2)
 
+/-- The theorems `name 0 … name (parts.size - 1)`, one per range `(start, length)` of neighbouring ranges, joined
+in pairs by `lemmaName`: the text of the proof, its start and its length. -/
+private partial def joinRanges (lemmaName : String) (name : Nat → String) (parts : Array (Nat × Nat))
+    (lo hi : Nat) : String × Nat × Nat :=
+  if hi ≤ lo + 1 then
+    let (start, len) := parts[lo]!
+    (name lo, start, len)
+  else
+    let mid := (lo + hi) / 2
+    let (a, start, m) := joinRanges lemmaName name parts lo mid
+    let (b, _, n) := joinRanges lemmaName name parts mid hi
+    (s!"({lemmaName} {start} {m} {n}\n    {a}\n    {b})", start, m + n)
+
+/-- The proofs of a list check over `ranges` and over the rest of the list, as one, by the `add` and `step`
+lemmas of `CertChunk`. -/
+def renderJoined (add step : String) (ranges : Array (Nat × Nat)) (part : Nat → String) (rest : String) :
+    String :=
+  let ch := "_root_.LeanSVM.Compiler.CertChunk."
+  if ranges.isEmpty then rest else
+    let (proof, start, len) := joinRanges (ch ++ add) part ranges 0 ranges.size
+    s!"({ch}{step} {start} {len}\n    {proof}\n    {rest})"
+
+/-- The theorem that writes out `list.filterMap self`, from its parts. The kernel compares the parts with the
+written list: the elaborator would recurse once per element (`scripts/cert-join-test.lean`). -/
+def renderFilterMapAll (theoremName list self : String) (value : List Nat) (ranges : Array (Nat × Nat))
+    (part : Nat → String) (rest : String) : String :=
+  s!"theorem {theoremName} : {list}.filterMap {self} = {reprStr value} :=\n  " ++
+  "_root_.Eq.trans " ++
+  renderJoined "filterMap_take_add" "filterMap_drop_step" ranges part rest ++ " (by kernel_rfl)\n"
+
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
 private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
     (certV : SpillReachability.SpillProgCert) (p : Program) (fc : SpillReachability.SpillFuncCert) (f : Func) :
@@ -570,6 +626,7 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
     (if g.2.2 then s!"  {ch}all_take_one {g.1} (by decide +kernel) {name}Check_{u}_{g.1}_Block\n"
      else "  by decide +kernel\n")
   let longs := "".intercalate (groups.filterMap fun g => if g.2.2 then some (longText g.1) else none)
+  let ranges := (groups.map fun g => (g.1, g.2.1)).toArray
   -- The clean blocks: one decision, or with a long block a group at a time.
   let cleanThm : String :=
     if !anyLong then
@@ -584,16 +641,15 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
           s!"by\n  rw [{ch}filterMap_take_one {g.1} (by decide +kernel), {name}Clean_{u}_{g.1}_Self]\n  kernel_rfl\n"
         else "by decide +kernel\n"))
       let last := blocks.length
-      let selfAll := reprStr (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
+      let selfAll := (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
       parts ++
       s!"theorem {name}SelfRest_{u} : ({fName}.blocks.toList.drop {last}).filterMap {self} = [] := by decide +kernel\n" ++
-      s!"theorem {name}SelfAll_{u} : {fName}.blocks.toList.filterMap {self} = {selfAll} :=\n  " ++
-      (groups.zipIdx.foldr (init := s!"{name}SelfRest_{u}") fun (g, k) rest =>
-        s!"({ch}filterMap_drop_step {g.1} {g.2.1} {name}Selves_{u}_{k}\n    {rest})") ++ "\n" ++
+      renderFilterMapAll s!"{name}SelfAll_{u}" s!"{fName}.blocks.toList" self selfAll ranges
+        (s!"{name}Selves_{u}_" ++ toString ·) s!"{name}SelfRest_{u}" ++
       s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean :=\n" ++
       s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
-  let allText := groups.zipIdx.foldr (init := s!"{name}Rest_{u}") fun (g, k) rest =>
-    s!"({ch}all_drop_step {g.1} {g.2.1}\n    {name}Blocks_{u}_{k} {rest})"
+  let allText := renderJoined "all_take_add" "all_drop_step" ranges (s!"{name}Blocks_{u}_" ++ toString ·)
+    s!"{name}Rest_{u}"
   -- The data's checks and the long blocks are one unit, and every other group of blocks is one of its own.
   { data :=
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
@@ -620,12 +676,25 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
 
 /-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
     declaration's time limit. -/
-private def renderCellFields (param : VReg) : String :=
+private def renderCellFields (param : VReg) (helpers : Nat) : List String × String :=
   let c := "_root_.LeanSVM.Compiler."
   let hs := "(normProg.helpers.toList.map " ++ c ++ "CellCheck.noSpill)"
   let ec := "(" ++ c ++ "CellCheck.noSpill normProg.entry)"
+  -- A theorem for each function: the check of all of them together passes the memory of one declaration.
+  let n := c ++ "CellNormal."
+  let parts := s!"(List.range rawProg.helpers.toList.length).all\n    ({n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList)"
+  let normTheorems :=
+    s!"theorem cellNorm_entry : {n}checkFirst cellFacts rawProg.entry normProg.entry = true := by decide +kernel\n" ::
+    ((List.range helpers).map fun i =>
+      s!"theorem cellNorm_{i} : {n}checkAt cellFacts.tail rawProg.helpers.toList normProg.helpers.toList {i} = true := by\n" ++
+      "  decide +kernel\n")
+  let chain := (List.range helpers).foldl (fun t i => s!"({n}all_range_succ {t} cellNorm_{i})")
+    s!"({n}all_range_zero _)"
+  let normProof :=
+    s!"\n  {n}checkNormal_of_parts cellNorm_entry (by decide +kernel) (by decide +kernel)\n" ++
+    s!"    (show {parts} = true from\n    {chain}) (by decide +kernel)"
   let fields : List (String × String × String) := [
-    ("hNorm", s!"{c}CellNormal.checkNormal cellFacts rawProg normProg = true", "by decide +kernel"),
+    ("hNorm", s!"{c}CellNormal.checkNormal cellFacts rawProg normProg = true", normProof),
     ("hAllocates", "normProg.allocates = true", "by decide +kernel"),
     ("hLayout", s!"{c}RuntimeFrameSafety.checkFrameLayout cellFrame normProg = true", "by decide +kernel"),
     ("hFrames", s!"{c}RuntimeFrameSafety.checkCertFrames cellFrame {ec}\n    {hs} = true", "by decide +kernel"),
@@ -636,11 +705,15 @@ private def renderCellFields (param : VReg) : String :=
       s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
-  "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
+  let checks (ofNorm : Bool) := (fields.filter fun (n, _, _) => (n == "hNorm") == ofNorm).map
+    fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n"
+  -- `hNorm` alone uses the theorems about the functions.
+  (normTheorems ++ checks false,
+  "".intercalate (checks true) ++
   "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
   "  norm := normProg\n  facts := cellFacts\n  frame := cellFrame\n  spill := cellSpill\n" ++
   s!"  entryParam := {param}\n  hSpill := cellSpillCheck\n" ++
-  "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n"
+  "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n")
 
 /-- `checkSpillProgFrame` for one program, a function per declaration
     (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. The units state the program
@@ -675,11 +748,14 @@ private def renderSpillChecks (name frame ec hs cert prog goalEc goalHs goalProg
     units := head :: nodes.flatMap (·.units),
     compose :=
       "".intercalate (nodes.map (·.compose)) ++
-      s!"theorem {name}Size : {goalProg}.helpers.size = {n} := by decide +kernel\n" ++
-      s!"theorem {name} : {r}checkSpillProgFrame {goal} = true :=\n" ++
+      s!"theorem {name}Size : {prog}.helpers.size = {n} := by decide +kernel\n" ++
+      s!"theorem {name}All : {r}checkSpillProgFrame {all} = true :=\n" ++
       s!"  {r}checkSpillProgFrame_of_nodes {name}Head {name}Node_0 fun i hi => match i, hi with\n" ++
       "".intercalate ((List.range n).map helper) ++
-      s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n\n" }
+      s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n" ++
+      -- The kernel alone compares the two spellings: the elaborator recurses through every helper.
+      s!"theorem {name} : {r}checkSpillProgFrame {goal} = true :=\n" ++
+      s!"  (show {r}checkSpillProgFrame {goal}\n    = {r}checkSpillProgFrame {all} by kernel_rfl).trans {name}All\n\n" }
 
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
@@ -966,6 +1042,93 @@ private def packData (limit : Nat) (texts : List String) : List String :=
     else (done, last ++ t)
   (if last.isEmpty then done else last :: done).reverse
 
+/-- A certificate writes the table of join point registers when some node captures more join points
+than this, counting those that these capture. Without the table the kernel computes that closure at
+every node that writes a register. -/
+private def jpTableAbove : Nat := 32
+
+private def regBits (m : Nat) (rs : List Nat) : Nat := rs.foldl (fun m r => m ||| (1 <<< r)) m
+
+/-- The registers that `avoids` inspects, as bits. -/
+private partial def repRegs : VarRep → Nat
+  | .joinedStep tag payload => regBits 0 [tag, payload]
+  | .joinedPair tag v1 v2 => regBits 0 [tag, v1, v2]
+  | .joinedStruct tag okRep errReg => regBits (repRegs okRep) [tag, errReg]
+  | .reg s | .boolReg s => regBits 0 [s]
+  | .ctorTag _ fs => fs.foldl (fun m f => m ||| repRegs f) 0
+  | _ => 0
+
+/-- The number of join points in `seen` and those that the ones in `work` capture. -/
+private partial def closureSize (kids : Nat → List Nat) : List Nat → Std.HashSet Nat → Nat
+  | [], seen => seen.size
+  | j :: work, seen =>
+    let new := ((kids j).filter (!seen.contains ·)).eraseDups
+    closureSize kids (new ++ work) (seen.insertMany new)
+
+private def capturedBy (c : LowerCert) (i : Nat) : List Nat :=
+  (c.nodes[i]?).map (fun n => n.jpMap.map Prod.snd) |>.getD []
+
+/-- The entries of the table of `c`: for each join node the registers of its closure. -/
+private def jpMaskEntries (c : LowerCert) : List (Nat × Nat) := Id.run do
+  let nodes := c.nodes.toList
+  let joins := (nodes.foldl (init := (∅ : Std.HashSet Nat)) fun s n =>
+    n.jpMap.foldl (fun s q => s.insert q.2) s).toList.toArray.qsort (· > ·) |>.toList
+  let mut masks : Std.HashMap Nat Nat := Std.HashMap.ofList <| joins.map fun j =>
+    (j, ((c.nodes[j]?).map fun n => n.varMap.foldl (fun m p => m ||| repRegs p.2) 0).getD 0)
+  let mut changed := true
+  while changed do
+    changed := false
+    for j in joins do
+      let old := masks.getD j 0
+      let new := (capturedBy c j).foldl (fun m k => m ||| masks.getD k 0) old
+      if new != old then
+        masks := masks.insert j new
+        changed := true
+  return joins.map fun j => (j, masks.getD j 0)
+
+private def renderTrie : NatTrie Nat → String
+  | .leaf => ".leaf"
+  | .node h e o =>
+    let here := match h with
+      | none => ".none"
+      | some m => s!"(.some 0x{String.ofList (Nat.toDigits 16 m)})"
+    s!"(.node {here}\n {renderTrie e}\n {renderTrie o})"
+
+/-- The table in parts of `depth` levels, each checked by a theorem of its own: the definitions, then
+the theorems. `key` and `scale` say which numbers the part holds (`NatTrie.all`). -/
+private def renderJpPart (check : String) : Nat → String → Nat → Nat → NatTrie Nat →
+    List String × List String
+  | depth, name, key, scale, t =>
+    let trie := "_root_.LeanSVM.Compiler.OptimizeProofs.NatTrie"
+    let stmt := s!"theorem jpOk{name} : {trie}.all {check} jpT{name} {key} {scale} = true :="
+    match depth, t with
+    | d + 1, .node h e o =>
+      let (ed, et) := renderJpPart check d (name ++ "0") key (2 * scale) e
+      let (od, ot) := renderJpPart check d (name ++ "1") (key + scale) (2 * scale) o
+      let here := match h with
+        | none => ".none"
+        | some m => s!"(.some 0x{String.ofList (Nat.toDigits 16 m)})"
+      (ed ++ od ++ [s!"def jpT{name} : {trie} _root_.Nat :=\n  .node {here} jpT{name}0 jpT{name}1\n"],
+       et ++ ot ++ [stmt ++ s!"\n  {trie}.all_node (by decide +kernel) jpOk{name}0 jpOk{name}1\n"])
+    | _, _ =>
+      ([s!"def jpT{name} : {trie} _root_.Nat := data_term%\n  {renderTrie t}\n"],
+       [stmt ++ " by\n  decide +kernel\n"])
+
+/-- The table of join point registers of `c` and its checks, or `none` if all closures are small. -/
+private def renderJpMasks (c : LowerCert) : Option String :=
+  let big := c.nodes.toList.any fun n =>
+    let ids := (n.jpMap.map Prod.snd).eraseDups
+    closureSize (capturedBy c) ids (Std.HashSet.ofList ids) > jpTableAbove
+  if !big then none
+  else
+    let table := (jpMaskEntries c).foldl (fun t (j, m) => NatTrie.insert m 64 j t) NatTrie.leaf
+    let nodes := "⟨nodeBlocks, nodeBlocks_full⟩"
+    let pre := "_root_.LeanSVM.Compiler.LowerCertificate."
+    let (defs, thms) := renderJpPart s!"({pre}maskNodeOk {nodes} jpT)" 3 "" 0 1 table
+    some <| "-- The registers of each join point with those it captures (`checkJpMasks`).\n" ++
+      "\n".intercalate defs ++ "\n" ++ "\n".intercalate thms ++ "\n" ++
+      s!"def jpMasks : {pre}JpMasks {nodes} :=\n  ⟨jpT, jpOk⟩\n\n"
+
 /-- The data of the lowering certificate: `src` and `vars` are the shared definitions, `blocks` one text
     per block of nodes, which needs both, `mono` is `monoProg` and `cert` is `lowerCert` from its blocks. -/
 private structure LowerText where
@@ -973,6 +1136,8 @@ private structure LowerText where
   mono : String
   vars : String
   blocks : List String
+  /-- With a table of join point registers, `nodeBlocks` and the table, which need the blocks. -/
+  masks : String
   cert : String
 
 /-- `monoProg` and `lowerCert`. A node is written in its block; `named` are the nodes that something
@@ -1015,6 +1180,7 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
   -- `rest_b` is the nodes from block `b` on: the walk over all of them.
   let rests := (List.range blockCount).reverse.map fun b =>
     s!"def rest_{b} : {ty} :=\n  block_{b} ++ rest_{b + 1}"
+  let masked := renderJpMasks c
   let hs := c.helpers.toList.map renderHelperBinding
   let hsStr :=
     if hs.isEmpty then "#[]"
@@ -1023,10 +1189,12 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
     mono := inline srcText #[] monoText,
     vars := "\n".intercalate varDefs.toList ++ "\n\n",
     blocks,
-    cert := s!"{blockList}\n\n" ++
+    masks := (masked.map (s!"{blockList}\n\n" ++ ·)).getD "",
+    cert := (if masked.isSome then "" else s!"{blockList}\n\n") ++
       s!"def rest_{blockCount} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
       "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-        s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩" }
+        s!"\{ nodes := ⟨nodeBlocks, nodeBlocks_full⟩, entry := {c.entry},\n    helpers := {hsStr}" ++
+        (if masked.isSome then ",\n    jpMasks := jpMasks }" else " }") }
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. The last list proves those tables, one field each. -/
@@ -1053,12 +1221,24 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
   let tableThms := fields.map fun (f, _) =>
     s!"theorem abiTables_{f} :\n" ++
     s!"    ({c}LowerABIEndToEnd.buildABITables {ctxText}).{f} = abiTables.{f} := by kernel_rfl"
+  -- The links of the nodes, a theorem per block: one over all nodes does not finish on a large program.
+  let linkPred := s!"({c}LowerCertificate.checkNodeLink {ctxText})"
+  let blockCount := blocksOf ctx.cert
+  let linkThms := (List.range blockCount).map fun b =>
+    s!"theorem linkOk_{b} : block_{b}.all {linkPred} = true := by decide +kernel"
+  let linkJoin :=
+    s!"theorem linksRest_{blockCount} : rest_{blockCount}.all {linkPred} = true := _root_.rfl\n" ++
+    "\n".intercalate ((List.range blockCount).reverse.map fun b =>
+      s!"theorem linksRest_{b} : rest_{b}.all {linkPred} = true :=\n" ++
+      s!"  {c}CertChunk.all_of_split (a := block_{b}) (b := rest_{b + 1}) (by kernel_rfl) " ++
+        s!"linkOk_{b} linksRest_{b + 1}") ++ "\n\n"
   (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
     s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
     s!"    regFactsCert narrowFactsCert {ctxText}\n\n",
   -- Chunk `k` is `chunkSize` nodes of block `k / (64 / chunkSize)`.
-  (List.range (chunkCount ctx.cert)).map fun k =>
-    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel",
+  ((List.range (chunkCount ctx.cert)).map fun k =>
+    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel") ++
+    linkThms,
   s!"theorem restOk_{blocksOf ctx.cert} : rest_{blocksOf ctx.cert}.all nodePred = true := _root_.rfl\n" ++
   "\n".intercalate ((List.range (blocksOf ctx.cert)).reverse.map fun b =>
     let first := b * perBlock
@@ -1077,7 +1257,7 @@ private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables
   s!"    ({pred}) = true :=\n" ++
   s!"  {c}LowerStackCell.all_checkCellNode_of_tables\n" ++
   s!"    ({c}LowerStackCell.ABITables.eq_of_fields\n      " ++
-    " ".intercalate (fields.map fun (f, _) => s!"abiTables_{f}") ++ ") nodesOk\n\n", tableThms)
+    " ".intercalate (fields.map fun (f, _) => s!"abiTables_{f}") ++ ") nodesOk\n\n" ++ linkJoin, tableThms)
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -1145,7 +1325,7 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
       s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
-      s!"  {w}blocksFrom_piece2 {name}Piece_{k} {name}From_{k + 1}\n") ++
+      s!"  {w}blocksFrom_piece2 ({w}labelsFound_of_unique _ asmLabels) {name}Piece_{k} {name}From_{k + 1}\n") ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
     s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
     s!"({name}From_0 #[] _root_.rfl)\n"
@@ -1203,6 +1383,10 @@ private def renderOptChain (name raw opt : String) (rendered : List RenderedStep
       s!"    (by kernel_rfl) {name}Step_{k}\n")
   (units, join)
 
+private def renderLabelTree : ElfReplay.LabelTree → String
+  | .leaf => ".leaf"
+  | .node h key pc l r => s!"(.node {h} {key} {pc} {renderLabelTree l} {renderLabelTree r})"
+
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
     theorems of the others need, `chunks` and `side` are theorems that need nothing but `base`, `rest` uses
     them. The first of `side` is far dearer than any other. -/
@@ -1214,14 +1398,22 @@ structure CertParts where
   base : String
   chunks : List String
   side : List String
+  /-- Theorems that need `base` only and are too dear to share the modules of `side`: name and text, each a module
+      of its own. -/
+  apart : List (String × String)
+  /-- Declarations that may use `chunks` and `side`, and that `rest` uses, in parts that may be modules of their
+      own: name, the parts it needs, text. A part comes after those it needs. -/
+  late : List (String × List String × String)
   /-- The optimizer's steps, apart from `base`; `rest` needs all of them. -/
   steps : List StepUnit
   rest : String
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++
-    "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ p.rest
+  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++
+    "\n".intercalate (p.chunks ++ p.side ++ p.apart.map (·.2)) ++ "\n\n" ++
+    "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++
+    "".intercalate (p.late.map (·.2.2)) ++ p.rest
 
 /-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
 def importLines (targetMod : String) (allocates : Bool) : String :=
@@ -1232,6 +1424,7 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
   "import LeanSVM.Compiler.FramePlaced\n" ++
   "import LeanSVM.SBPF.UniqueLabels\n" ++
+  "import LeanSVM.Compiler.LabelTree\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
@@ -1360,15 +1553,19 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     let rest := List.range' i (helperSpecs.length - i)
     let replays := ", ".intercalate (rest.map (s!"machHelper_{·}"))
     let next := if i + 1 < helperSpecs.length then s!"machChain_{i + 1}" else "_root_.trivial"
-    sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" s!"machHelperFast_{i}" hOffs[i]!
-      (codeSize helperSpecs[i]!) ++
     s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
     s!"    [{replays}] {hOffs[i]!} :=\n" ++
     "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels (by decide +kernel),\n" ++
+    "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels\n" ++
+    s!"     (_root_.LeanSVM.Compiler.MachineReplayWalk.label_of_checkFrameCode helperCertSpec_{i} wholeInsns\n" ++
+    s!"       {hOffs[i]!} {codeSize helperSpecs[i]!} _ machHelperFast_{i}Code (by decide +kernel)),\n" ++
     s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
-  let machChains :=
+  let machSizes :=
     sizeThm "machSizeEntry" "machEntry" "entryCertSpec" "machEntryFast" 0 (codeSize entrySpec) ++
+    "".intercalate ((List.range helperSpecs.length).map fun i =>
+      sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" s!"machHelperFast_{i}" hOffs[i]!
+        (codeSize helperSpecs[i]!))
+  let machChains :=
     "".intercalate ((List.range helperSpecs.length).reverse.map chainThm)
   let hChainProof :=
     if helperSpecs.isEmpty then "_root_.trivial"
@@ -1492,8 +1689,22 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
-  let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++
-    "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
+  let encodeAt := "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
+  let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++ encodeAt
+  -- The pieces are encoded with a tree of the labels: `findLabelPc` walks them all, comparing names.
+  let encodeTree := "_root_.LeanSVM.Compiler.ElfReplay.encodeListAt labelTree.find " ++ encodeAt
+  let labelNames := labelRes.1.map fun p => (p.1.toList, p.2)
+  let labelTree := ElfReplay.LabelTree.build (labelNames.map ElfReplay.LabelTree.entry) .leaf
+  let labelData :=
+    "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
+    "def labelNames : _root_.List (_root_.List _root_.Char × _root_.Nat) :=\n  data_term% " ++
+    wrapLines 4 116 (collapseSpaces (reprStr labelNames)) ++ "\n\n" ++
+    "def labelTree : _root_.LeanSVM.Compiler.ElfReplay.LabelTree :=\n  data_term% " ++
+    wrapLines 4 116 (renderLabelTree labelTree) ++ "\n\n" ++
+    "theorem labelTable : ∀ name pc, labelTree.find name = .ok pc →\n" ++
+    "    _root_.LeanSVM.Compiler.ElfReplay.findLabelPc finalLabels name = .ok pc :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.LabelTree.findLabelPc_of_tree finalLabels labelNames labelTree\n" ++
+    "    (by decide +kernel) (by kernel_rfl)\n\n"
   let abi := LowerABIEndToEnd.buildABITables ctx
   let lowerText := renderLowerData ev.monoProg ev.lowerCert (abi.badBodyNodes.map (·.id))
   let progDefs :=
@@ -1512,7 +1723,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
     renderWholeInsns res.insns ++
-    "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
   let spillData := renderSpillCert "spillCert" spillCert
@@ -1525,9 +1735,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
      ("lowerKinds", "LowerABIEndToEnd.checkFunctionKinds rawProg"),
      ("lowerRoot", "LowerABIEndToEnd.checkRootBindingABI monoProg monoRodata rawProg lowerCert"),
      ("lowerLinks", "LowerHelperABI.checkNodeLinksABI ⟨monoProg, monoRodata, rawProg, lowerCert⟩"),
-     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n    (_root_.Option.none :: [" ++
-       ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
-         s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
+     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+       "    (_root_.Option.none :: lowerHelperReplays.map (·.label?))")]
   let regText :=
     renderFactPart "reg" res.rawProg rf s!"{rc}RegFactsCert" s!"{rc}useReach" s!"{rc}checkFunc"
       s!"{rc}checkHelperEntry" "reg"
@@ -1573,7 +1782,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     pieceUnits := pieceUnits.push <|
       s!"def pieceI_{k} : _root_.List _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr xs) ++ "\n\n" ++
       s!"def pieceB_{k} : _root_.List _root_.UInt8 :=\n" ++ fmtCompact 2 (reprStr bytes.data.toList) ++ "\n\n" ++
-      s!"theorem pieceOk_{k} : {encodeText} {pc} pieceI_{k}\n    = .ok (pieceB_{k}, {next}) := by kernel_rfl\n"
+      s!"theorem pieceOk_{k} : {encodeText} {pc} pieceI_{k}\n    = .ok (pieceB_{k}, {next}) :=\n" ++
+      "  _root_.LeanSVM.Compiler.ElfReplay.encodeList_of_encodeListAt labelTree.find finalLabels labelTable _ _ _ _ _\n" ++
+      s!"    (show {encodeTree} {pc} pieceI_{k}\n      = .ok (pieceB_{k}, {next}) by kernel_rfl)\n"
     pieces := pieces.push (pc, next)
     pc := next
   let endPc := pc
@@ -1598,7 +1809,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaTail.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n"
-  let textDefs :=
+  let textWitnessDefs :=
     "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
     s!"  ⟨wholeInsns.toList, [], 0, finalLabels, {labelRes.2}, by decide +kernel⟩\n\n" ++
     restDefs ++
@@ -1607,20 +1818,27 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"  ⟨textRestI_0, 0, {endPc}, _root_.ByteArray.mk textRestB_0.toArray,\n" ++
     "   _root_.LeanSVM.Compiler.ElfReplay.encodeSegment_of_list _ _ _ _ _ _ _ textRestOk_0⟩\n\n" ++
     "theorem textSize : textWitness.bytes.size = textRestB_0.length := by\n" ++
-    "  show (textRestB_0.toArray).size = _\n  rw [_root_.List.size_toArray]\n" ++
-    s!"theorem textLen : textRestB_0.length = {res.textBytes} := by decide +kernel\n" ++
+    "  show (textRestB_0.toArray).size = _\n  rw [_root_.List.size_toArray]\n"
+  let textLenThm := s!"theorem textLen : textRestB_0.length = {res.textBytes} := by decide +kernel\n"
+  let elfFormThm :=
     "theorem elfForm : elfBytes = _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata\n" ++
     "    textWitness.bytes.size ++ textWitness.bytes ++\n" ++
     "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size := by\n" ++
     "  rw [textSize, textLen]\n" ++
     "  apply _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList\n" ++
     "  simp only [textWitness, _root_.ByteArray.data_append, _root_.Array.toList_append]\n" ++
-    "  decide +kernel\n" ++
+    "  decide +kernel\n"
+  let textInsnsThm :=
     "theorem textInsns : textWitness.insns = wholeInsns.toList :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.eq_of_sameList _ _ (by decide +kernel)\n\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.eq_of_sameList _ _ (by decide +kernel)\n\n"
+  let elfReplayDefs :=
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
+    -- Looking each call's target up by name costs calls times labels; the encoder has found them all.
+    "theorem asmCallOffsets : _root_.LeanSVM.SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+    "    (_root_.LeanSVM.SBPF.AssembleBridge.collectLabelsFrom wholeInsns.toList [] 0).1 wholeInsns.toList 0 = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.callOffsetsFitInt32_of_replay elfReplay (by decide +kernel)\n" ++
     "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by\n" ++ toLength ++ "  all_goals decide\n" ++
     "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by\n" ++
     toLength ++ "  all_goals decide\n" ++
@@ -1630,32 +1848,81 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
     "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
     "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
+  let cellFields := if allocates then renderCellFields cellParam res.rawProg.helpers.size else ([], "")
+  -- The checks of the lowering that need the data only.
+  let lowerTheorem (name : String) : String :=
+    let (_, stmt) := (lowerChecks.find? (·.1 == name)).getD ("", "")
+    s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n"
+  let lowerParts :=
+    [("lowerMono", lowerTheorem "lowerMono"),
+     -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
+     ("lowerCertProg", lowerTheorem "lowerCertProg" ++
+       "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
+       "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n"),
+     ("lowerRest", lowerTheorem "lowerRodata" ++ lowerTheorem "lowerKinds" ++ lowerTheorem "lowerRoot"),
+     ("machCFG",
+       "theorem machCFG : _root_.LeanSVM.Compiler.checkProgramCFG optProg = true := by decide +kernel\n")]
+  -- The functions of the cell check, in this many modules.
+  let normModules := 8
+  let normParts := (List.range normModules).filterMap fun k =>
+    let mine := cellFields.1.zipIdx.filterMap fun (t, i) => if i % normModules == k then some t else none
+    if mine.isEmpty then none else some (s!"cells{k}", "".intercalate mine)
+  -- The parts of `lowerLinks` and of `lowerCoverage` that need the data only. The second is stated over the
+  -- helpers' labels written out, which the declarations that have them are compared with in `rest`.
+  let linkCtx := "({ source := monoProg, rodata := monoRodata, target := rawProg, cert := lowerCert } :\n" ++
+    "    _root_.LeanSVM.Compiler.LowerCertificate.LowerCtx)"
+  let lh := "_root_.LeanSVM.Compiler.LowerHelperABI."
+  let coverageLabels := "[" ++ ",\n     ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+    s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "]"
+  let linkParts :=
+    [("links", s!"theorem lowerLinksEntry : " ++
+       s!"_root_.Decidable.decide ({linkCtx}.cert.entry < {linkCtx}.cert.nodes.size) = true := by\n" ++
+       "  decide +kernel\n" ++
+     s!"theorem lowerLinksRodata : _root_.Decidable.decide (_root_.LeanSVM.Compiler.LowerCertificate.RodataBound " ++
+       s!"{linkCtx}.rodata {linkCtx}.target) = true := by\n" ++
+       "  decide +kernel\n" ++
+     s!"theorem lowerLinksHelpers : " ++
+       s!"{linkCtx}.cert.helpers.toList.all ({lh}checkHelperBinding {linkCtx}) = true := by\n" ++
+       "  decide +kernel\n"),
+     ("coverage", "theorem lowerCoverageLabels : " ++
+       "_root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+       s!"    (_root_.Option.none :: {coverageLabels}) = true := by kernel_rfl\n")]
   let replayDefs :=
-    regText.glue ++ narrowText.glue ++ lowerPost ++ textDefs ++
+    regText.glue ++ narrowText.glue ++ lowerPost ++
+    -- Named, so that the statement of `lowerCoverage` is the type of the field it fills: for a large
+    -- program the elaborator does not finish comparing it with the list of labels written out.
+    "def lowerHelperReplays : _root_.List (_root_.LeanSVM.Compiler.LowerProgramReplay.LowerFunctionReplay lowerCert\n" ++
+    "    (_root_.LeanSVM.Compiler.LowerStackCell.checkCellNode checkedRegFacts.cert checkedNarrowFacts.cert\n" ++
+    "      ⟨monoProg, monoRodata, rawProg, lowerCert⟩)) :=\n" ++
+    "  [" ++ String.intercalate ",\n" helperLowerDefs ++ "]\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "".intercalate (lowerChecks.map fun (name, stmt) =>
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
+    "theorem lowerLinks : _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI " ++
+    "⟨monoProg, monoRodata, rawProg, lowerCert⟩ = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.LowerHelperABI.checkNodeLinksABI_of_parts _ lowerLinksEntry\n" ++
+    "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
+    "    lowerLinksRodata lowerLinksHelpers\n" ++
+    "theorem lowerHelperLabels : lowerHelperReplays.map (·.label?) =\n" ++
+    s!"    {coverageLabels} := by kernel_rfl\n" ++
+    "theorem lowerCoverage : _root_.LeanSVM.Compiler.LowerProgramReplay.checkNodeCoverage lowerCert\n" ++
+    "    (_root_.Option.none :: lowerHelperReplays.map (·.label?)) = true := by\n" ++
+    "  rw [lowerHelperLabels]; exact lowerCoverageLabels\n" ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
-    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), lowerCoverage⟩\n\n" ++
+    "   lowerHelperReplays, (by kernel_rfl), lowerCoverage⟩\n\n" ++
     optCertText ++
     entryOpt.2 ++ "".intercalate (helperOpt.map (·.2)) ++
+    -- The two arrays are equal, so no `Decidable` run: the elaborator does not finish on a large program.
     "theorem optPruned : _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers optProg.helpers\n" ++
     "    (_root_.LeanSVM.Compiler.removeDeadHelpers\n" ++
-    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true := by\n" ++
-    "  decide +kernel\n" ++
+    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers_of_eq (by kernel_rfl)\n" ++
     "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
     "  ⟨rawProg, optProg, optCert, optEntry,\n" ++
     "   [" ++ ", ".intercalate ((List.range helperOpt.length).map (s!"optHelper_{·}")) ++ "],\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), optPruned, (by kernel_rfl)⟩\n\n" ++
-    "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    entryMach.2 ++
-    "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
-    "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
-    "".intercalate helperMachList ++
     machChains ++
     "theorem machWhole : wholeInsns = _root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns optProg\n" ++
     "    entryCertSpec.toFuncCert\n" ++
@@ -1668,7 +1935,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  ⟨optProg, wholeInsns,\n" ++
     "   machEntry,\n" ++
     "   [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"machHelper_{·}")) ++ "],\n" ++
-    "   by decide +kernel, (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   machCFG, (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
     "   machWhole⟩\n\n" ++
@@ -1677,7 +1944,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames frameCert\n" ++
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
     cellChecks.compose ++
-    (if allocates then renderCellFields cellParam else "") ++
+    cellFields.2 ++
     certChecks.compose ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
@@ -1731,7 +1998,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
       "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
-      "    h, asmLabels, _root_.Bool.true_and]\n" ++
+      "    h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
@@ -1745,6 +2012,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "      _root_.LeanSVM.SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
       "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : _root_.UInt64) else 0).toNat +\n" ++
       "        optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat)) = true := by\n" ++
+      "  have h : machReplay.whole = wholeInsns := _root_.rfl\n" ++
+      "  simp only [h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n"
     else "") ++
     -- The older statement is not written for a program that calls others.
@@ -1781,16 +2050,31 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     lowerPre
   let numbered (stem : String) (needs : List String) (texts : List String) :=
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
+  let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)
   let data : List (String × List String × String) :=
-    [("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
-    numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks) ++
+    [("labels", [], labelData), ("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
+    nodeParts ++
+    [("jpMasks", nodeParts.map (·.1), lowerText.masks)] ++
     [("spill", [], spillData), ("cell", ["programs"], cellData)] ++
     numbered "regFacts" ["programs"] (packData factModuleBytes regText.data) ++
     numbered "narrowFacts" ["programs"] (packData factModuleBytes narrowText.data)
+  let late : List (String × List String × String) :=
+    [("mach", [], entryMach.2 ++
+        "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
+        "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
+        "".intercalate helperMachList ++ machSizes),
+     ("text", [], textWitnessDefs),
+     ("textLen", ["text"], textLenThm),
+     ("elfForm", ["textLen"], elfFormThm),
+     ("textInsns", ["text"], textInsnsThm),
+     ("elf", ["elfForm", "textInsns"], elfReplayDefs)] ++
+    factParts "reg" regText ++ factParts "narrow" narrowText
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
              regText.units ++ narrowText.units,
+           apart := lowerParts ++ linkParts ++ normParts,
+           late,
            steps := stepUnits,
            rest := replayDefs }
 

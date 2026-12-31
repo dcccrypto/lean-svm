@@ -84,9 +84,15 @@ theorem findLabelIdx_of_unique (whole : Array Insn) (name : String) (offset : Na
     findLabelIdx whole name = some offset :=
   findLabelList_of_unique _ _ h (by rwa [Array.getElem?_toList])
 
+theorem labelsFound_of_unique (whole : Array Insn)
+    (h : uniqueLabels (labelNames whole.toList) = true) :
+    LabelsFound (findLabelIdx whole) (fun i => whole[i]?) :=
+  fun i name at_ => findLabelIdx_of_unique whole name i h at_
+
 end LeanSVM.Compiler.MachineReplayWalk
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk.checkFramePlaced_of_unique"
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique"
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk.labelsFound_of_unique"

@@ -104,7 +104,7 @@ def optProg : Program :=
 }
 
 def lowerCert : LowerCert :=
-  ⟨.ofArray #[
+  { nodes := .ofArray #[
   ⟨0, (subCode (monoProg.decls[0]!).body []), ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct (none)⟩,
   ⟨1, (subCode (monoProg.decls[0]!).body [0]), ⟨none, 0, 0⟩, [(1, .erased), (0, .reg 0)], [], some 0, .mem, [2],
   .direct (none)⟩,
@@ -230,7 +230,8 @@ def lowerCert : LowerCert :=
   ⟨33, (subCode (monoProg.decls[0]!).body [0, 0, 1, 0, 0, 2, 0, 0]), ⟨none, 2, 0⟩, [(8, .ctorTag 1 [.constScalar 1,
   .erased]), (7, .constScalar 1), (6, .reg 3), (5, .reg 2), (3, .reg 1), (4, .erased), (2, .ctorTag 0 [.reg 1,
   .erased]), (1, .erased), (0, .reg 0)], [], some 0, .ret, [], .direct (none)⟩
-], 0, #[⟨`LeanSVM.Svm.RealBytesChainProg.helperAddTen, "fn_0_", 18⟩]⟩
+],
+      entry := 0, helpers := #[⟨`LeanSVM.Svm.RealBytesChainProg.helperAddTen, "fn_0_", 18⟩] }
 
 -- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)
 def regFactsCert : LowerRegFacts.RegFactsCert :=

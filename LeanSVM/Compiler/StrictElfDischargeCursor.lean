@@ -435,8 +435,9 @@ def cursorWitnessFunc : Func :=
     nextVReg := 3, stackAllocBytes := 0, blocks := #[cursorWitnessBlock] }
 def cursorWitnessProg : Program := { entry := cursorWitnessFunc, helpers := #[], rodata := ByteArray.empty }
 def cursorWitnessLowerCert : LowerCertificate.LowerCert :=
-  ⟨.ofArray #[⟨0, cursorWitnessCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .layout, [1], .direct none⟩,
-     ⟨1, .ret 2, ⟨none, 0, 0⟩, [(2, .ctorTag 0 [.erased, .erased])], [], some 0, .ret, [], .direct none⟩], 0, #[]⟩
+  { nodes := .ofArray #[⟨0, cursorWitnessCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .layout, [1], .direct none⟩,
+     ⟨1, .ret 2, ⟨none, 0, 0⟩, [(2, .ctorTag 0 [.erased, .erased])], [], some 0, .ret, [], .direct none⟩],
+      entry := 0, helpers := #[] }
 def cursorWitnessLowerReplay : LowerProgramReplay :=
   ⟨cursorWitnessMono, [], cursorWitnessProg, cursorWitnessLowerCert,
    CheckedRegFacts.ofParts cursorWitnessProg (LowerRegFacts.computeRegFacts cursorWitnessProg)

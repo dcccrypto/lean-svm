@@ -23,6 +23,19 @@ theorem all_drop_step {α : Type} {p : α → Bool} {l : List α} (k n : Nat)
   rw [← List.take_append_drop n (l.drop k), List.drop_drop]
   exact all_append_true h t
 
+/-- Two neighbouring ranges. A certificate joins a thousand ranges in pairs: a chain of `all_drop_step` that long
+passes the elaborator's recursion bound. -/
+theorem all_take_add {α : Type} {p : α → Bool} {l : List α} (k m n : Nat)
+    (a : ((l.drop k).take m).all p = true) (b : ((l.drop (k + m)).take n).all p = true) :
+    ((l.drop k).take (m + n)).all p = true := by
+  rw [List.take_add, List.drop_drop]
+  exact all_append_true a b
+
+theorem filterMap_take_add {α β : Type} {f : α → Option β} {l : List α} {x y : List β} (k m n : Nat)
+    (a : ((l.drop k).take m).filterMap f = x) (b : ((l.drop (k + m)).take n).filterMap f = y) :
+    ((l.drop k).take (m + n)).filterMap f = x ++ y := by
+  rw [List.take_add, List.drop_drop, List.filterMap_append, a, b]
+
 theorem all_take_one {α : Type} [Inhabited α] {p : α → Bool} {l : List α} (i : Nat) (hi : i < l.length)
     (h : p l[i]! = true) : ((l.drop i).take 1).all p = true := by
   rw [List.drop_eq_getElem_cons hi]
@@ -83,7 +96,7 @@ end of `whole`, so nothing has to be generated or compared a second time. -/
 open MachineReplayFast MachineReplayWalk in
 theorem codeL_of_checkFrameCode {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat}
     (h : checkFrameCode s whole offset size = true) : s.codeL = codeAt whole offset size :=
-  Array.toList_inj.mp (of_decide_eq_true h)
+  MachineReplayWalk.generate_eq_of_checkFrameCode s whole offset size h
 
 open MachineReplayFast MachineReplayWalk in
 theorem drop_of_slice {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat} {rest : List SBPF.Insn}

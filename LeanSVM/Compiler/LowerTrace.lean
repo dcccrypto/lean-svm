@@ -217,7 +217,10 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
-    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p, ⟨.ofArray #[], 0, #[]⟩⟩
+    let ctx : LowerCtx := ⟨⟨.anonymous, []⟩, [], p,
+      { nodes := .ofArray #[]
+        entry := 0
+        helpers := #[] }⟩
     let n : LowerNode := ⟨0, .unreach, loc, vars, jpMap, depth, .mem, [], kont⟩
     if let some a := LowerMemory.access? ctx n then
       if fn == a.name then return (.mem, a.rep, advance loc 1)
@@ -606,7 +609,8 @@ where
           } (some best)
 
 private def context (source : MonoProgram) (p : Program) : ReplayM LowerCtx := do
-  return ⟨source, [], p, ⟨(← get).nodes, 0, (← get).helpers⟩⟩
+  return ⟨source, [], p, 
+    { nodes := (← get).nodes, entry := 0, helpers := (← get).helpers }⟩
 
 def node (code : MonoCode) (loc : IRLoc) (vars : VarMap) (rule : LowerRule)
     (kont : KontMode) (jpMap : List (MonoVar × Nat)) (depth : Option Nat)
@@ -656,7 +660,7 @@ private def inlineCaptures (source : MonoProgram) (p : Program) (probe : LowerNo
   let ctx ← context source p
   let resume ← requireSome "missing replay inline resume" ctx.cert.nodes[id]?
   let cache := LowerInline.mkSavedToCache ctx probe resume
-  let saved := vars.filter (fun q => q.1 != dst && cache.check ctx probe resume q.2)
+  let saved := vars.filter (fun q => q.1 != dst && cache.check q.2)
   let resume := { resume with varMap := resume.varMap.filter (fun q => q.1 == dst) ++ saved }
   modify fun st => { st with nodes := st.nodes.set! id resume }
   return resume
@@ -2580,7 +2584,10 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨pruneVarMaps m root st.helpers (finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert :=
+          { nodes := pruneVarMaps m root st.helpers (finish st).nodes
+            entry := root
+            helpers := st.helpers }
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
@@ -2609,7 +2616,10 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨pruneVarMaps m root st.helpers (finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert :=
+          { nodes := pruneVarMaps m root st.helpers (finish st).nodes
+            entry := root
+            helpers := st.helpers }
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
@@ -2752,7 +2762,7 @@ def replayCert (source : MonoProgram) (p : Program) (fuel : Nat) (code : MonoCod
     (depth : Option Nat) : Except String LowerCert :=
   match (replay source p fuel code loc vars jpMap kont depth none).run {} with
   | .error msg => .error msg
-  | .ok (root, st) => .ok (LowerCert.mk st.nodes root #[])
+  | .ok (root, st) => .ok ({ nodes := st.nodes, entry := root, helpers := #[] })
 
 /-- A join body uses two ordered parameters and the captured entry pointer. -/
 def capturedJoinBody : MonoCode :=

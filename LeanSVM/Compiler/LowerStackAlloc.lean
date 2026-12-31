@@ -1822,7 +1822,10 @@ def clockAllocNext : LowerNode :=
     varMap := [(1, .ctorTag 0 [.reg 1, .erased]), (0, .reg 0)] }
 
 def clockAllocCtx : LowerCtx :=
-  ⟨witnessMonoProgram, witnessRodata, witnessProgram, ⟨#[clockAllocNode, clockAllocNext], 0, #[]⟩⟩
+  ⟨witnessMonoProgram, witnessRodata, witnessProgram,
+    { nodes := #[clockAllocNode, clockAllocNext]
+      entry := 0
+      helpers := #[] }⟩
 
 theorem clock_node_accepted : checkStackAllocNode clockAllocCtx clockAllocNode = true := by
   decide

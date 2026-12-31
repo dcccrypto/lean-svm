@@ -434,7 +434,7 @@ def cellWitnessIR : Program :=
 
 def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
   let cont := match witnessEntry with | .letBind _ _ b => b | _ => .unreach
-  ⟨.ofArray #[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
+  { nodes := .ofArray #[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
      ⟨1, mixUnitBody, ⟨some "mixUnit", 0, 0⟩, [(10, .reg 0)], [], some 1, .control, [2, 4], .direct none⟩,
      ⟨2, .letBind 11 (.ctor 0 [.erased, .erased]) (.ret 11), ⟨some "mixUnit", 1, 0⟩,
        [(10, .reg 0)], [], some 1, .layout, [3], .direct none⟩,
@@ -451,7 +451,8 @@ def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
      ⟨9, cont, ⟨none, 2, 1⟩, [(1, .ctorTag 1 [.reg 3, .erased])], [], some 0, .control, [10], .direct none⟩,
      ⟨10, .ret 2, ⟨none, 2, 1⟩, [(2, .reg 3), (3, .erased)], [], some 0, .ret, [], .direct none⟩,
      ⟨11, .ret 13, ⟨some "mixUnit", 2, 0⟩, [(13, .ctorTag 0 [.ctorTag 0 [], .erased])], [], some 1,
-       .fallibleRet, List.range 12, .direct none⟩], 0, #[⟨`mixUnit, "mixUnit", 1⟩]⟩
+       .fallibleRet, List.range 12, .direct none⟩],
+      entry := 0, helpers := #[⟨`mixUnit, "mixUnit", 1⟩] }
 
 private def witnessRegFacts : CheckedRegFacts cellWitnessIR :=
   CheckedRegFacts.ofParts cellWitnessIR (computeRegFacts cellWitnessIR)
