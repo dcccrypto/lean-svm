@@ -186,10 +186,9 @@ theorem checker_refuses_longer_copy :
         checkDataLenBounds c (spanProg 15 (copy 1 0 3 0 16)))) = some (true, false, false) := by
   decide +kernel
 
-/-- Calls that take a list of slices, and calls nobody knows, have no row and stay refused. -/
-theorem slices_refused :
-    ["sol_sha256", "sol_keccak256", "sol_blake3", "sol_create_program_address", "sol_try_find_program_address",
-      "sol_memmove_", "sol_unknown"].all
+/-- Calls nobody knows have no row and stay refused. -/
+theorem unknown_refused :
+    ["sol_memmove_", "sol_unknown"].all
       (fun sym => (syscallSpans sym).isEmpty && !accepted (spanProg 16 [.syscall (some 14) sym #[1, 2, 2, 2, 2]])) =
         true := by
   decide +kernel
@@ -215,7 +214,7 @@ theorem statement_covers_spans (st : IRState) (h1 : st.vregs 1 = 0x400000060) (h
     intro sym args sp addr w hEq hR hO hSp hAddr hW hPos
     subst hEq
     simp only [StmtAccessInBounds, hR, hO, Bool.false_eq_true, ↓reduceIte] at h
-    have := h sp hSp (by omega)
+    have := h.1 sp hSp (by omega)
     rw [hAddr, hW] at this
     exact (accountDataAccessInBounds_iff_checkReadRegions _ _ _).mp this
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hs

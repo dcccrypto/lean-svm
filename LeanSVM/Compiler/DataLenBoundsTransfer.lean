@@ -392,7 +392,7 @@ theorem refineCmpTrue_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IR
     split
     · exact hEnv
     · refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, fun slot' s' hs' => ?_,
-        hEnv.hIxPre, hEnv.hIxMin, hEnv.hNum, hEnv.hWalk, hEnv.hUsed⟩
+        hEnv.hIxPre, hEnv.hIxMin, hEnv.hNum, hEnv.hWalk, hEnv.hUsed, hEnv.hWords⟩
       by_cases hEq : slot' = slot
       · subst hEq
         have hss : s' = s := Option.some.inj (hs'.symm.trans hSlot)
@@ -475,6 +475,19 @@ private theorem alloc_used {layout : DataLenLayout} {mem : UInt64 → UInt8} {us
         omega
     · cases h
   · cases h
+
+private theorem storeWord_env {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {mem' : UInt64 → UInt8}
+    {base : VReg} {off : Int} {w : Nat} {k : PtrKind}
+    (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem')
+    (hCell : layout.stackTop ≤ stackCell.toNat → loadBytes mem' stackCell .b8 = loadBytes st.mem stackCell .b8)
+    (hWords : ∀ c ∈ (env.storeWord base off w k).words, WordHolds layout mem' (st.vregs c.base) c) :
+    DataLenEnvHolds layout (env.storeWord base off w k) (st.setMem mem') := by
+  have h := dataLenEnv_setMem_of_cell hEnv hAg hCell hWords
+  unfold DataLenEnv.storeWord at h ⊢
+  cases hk : env.getReg base
+  all_goals
+    rw [hk] at h
+    exact h
 
 /-- Single plain statement soundness: preserves `DataLenEnvHolds` and enforces `StmtAccessInBounds`
     against the dynamic live account regions `layout.liveRegions st.mem`. -/
@@ -626,8 +639,8 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       cases hChk
       have hHa := checkWrite_preserves_headers (val := st.vregs val) hEnv hMa
         (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
-      exact ⟨checkMemAccess_sound hEnv hMa,
-        dataLenEnv_setMem_of_cell hEnv hHa (checkWrite_keeps_cell hEnv hMa), rfl, rfl, hHa⟩
+      exact ⟨checkMemAccess_sound hEnv hMa, storeWord_env hEnv hHa (checkWrite_keeps_cell hEnv hMa)
+        (storeWord_sound hEnv hMa (hEnv.hRegs val) hHa), rfl, rfl, hHa⟩
   | storeImm sz base off imm =>
     simp only [checkAndStepStmtCore] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -643,8 +656,8 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       cases hChk
       have hHa := checkWrite_preserves_headers (val := signExt32 imm) hEnv hMa
         (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
-      exact ⟨checkMemAccess_sound hEnv hMa,
-        dataLenEnv_setMem_of_cell hEnv hHa (checkWrite_keeps_cell hEnv hMa), rfl, rfl, hHa⟩
+      exact ⟨checkMemAccess_sound hEnv hMa, storeWord_env hEnv hHa (checkWrite_keeps_cell hEnv hMa)
+        (storeWord_sound hEnv hMa rfl hHa), rfl, rfl, hHa⟩
   | loadStack sz d off =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -667,8 +680,9 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     have hAddr := signExt16_add_toNat (a := st.stackPtr) (off := off) (by omega) (by omega)
     have hHa : layout.HeadersAgree st.mem (storeBytes st.mem (st.stackPtr + signExt16 off) sz (st.vregs val)) :=
       headersAgree_below_acc (by omega)
-    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa fun _ =>
-      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega), rfl, rfl, hHa⟩
+    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa (fun _ =>
+      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)) (fun _ h => by cases h),
+      rfl, rfl, hHa⟩
   | storeStackImm sz off imm =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -680,8 +694,9 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     have hAddr := signExt16_add_toNat (a := st.stackPtr) (off := off) (by omega) (by omega)
     have hHa : layout.HeadersAgree st.mem (storeBytes st.mem (st.stackPtr + signExt16 off) sz (signExt32 imm)) :=
       headersAgree_below_acc (by omega)
-    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa fun _ =>
-      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega), rfl, rfl, hHa⟩
+    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa (fun _ =>
+      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)) (fun _ h => by cases h),
+      rfl, rfl, hHa⟩
   | stackAddr d off =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -710,7 +725,12 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       headersAgree_below_acc (by rw [hCell]; decide)
     have hKeep := fun n => alloc_used (mem := st.mem) (size := size) hEnv.hUsed (n := n)
     refine ⟨trivial, dataLenEnv_setReg_sound
-      (dataLenEnv_setMem_of_headersAgree hEnv hHa fun n h => (hKeep n h).1) ?_, rfl, rfl, hHa⟩
+      (dataLenEnv_setMem_of_headersAgree hEnv hHa (fun n h => (hKeep n h).1) fun c hc => ?_) ?_, rfl, rfl, hHa⟩
+    · obtain ⟨hMem, hBuf⟩ := List.mem_filter.mp hc
+      obtain ⟨hAt, hEnd⟩ := wordInBuf_at hEnv hBuf
+      exact word_kept hEnv hHa hMem (loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by
+        show stackCell.toNat + 8 < 2 ^ 64
+        omega) (by omega) (by omega))
     cases h : allocUsed env.used size with
     | none => trivial
     | some n => exact (hKeep n h).2

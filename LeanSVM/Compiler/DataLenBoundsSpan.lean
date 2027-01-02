@@ -1,8 +1,9 @@
 /-
   LeanSVM.Compiler.DataLenBoundsSpan
   The host calls of `syscallSpans` (`sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_get_return_data`,
-  `sol_secp256k1_recover`) under `checkDataLenBounds` (`aeyakovenko/lean-svm#332`): an accepted span is in bounds, and
-  what an accepted call writes misses every header the check relies on and the count in `stackCell`.
+  `sol_secp256k1_recover`, the hashes and the address derivation) under `checkDataLenBounds`
+  (`aeyakovenko/lean-svm#332`): an accepted span is in bounds, so is every slice that an accepted table names, and what
+  an accepted call writes misses every header the check relies on and the count in `stackCell`.
 -/
 import LeanSVM.Compiler.DataLenBoundsSyscall
 import LeanSVM.Compiler.SpillCell
@@ -15,7 +16,7 @@ open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
 open LeanSVM.Compiler.Proofs LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
-open LeanSVM.Compiler.SpillReachability (Away writeU32_away writeBytes_away memset_away memcpy_away)
+open LeanSVM.Compiler.SpillReachability (Away writeU8_away writeU32_away writeBytes_away memset_away memcpy_away)
 
 /-! ### 1. Arguments and lengths -/
 
@@ -34,7 +35,7 @@ theorem SpanLen.known_eq {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
   have hk := argKind_holds hEnv args
   cases len with
   | bytes n => exact Option.some.inj h
-  | arg i | ifArg i n =>
+  | arg i | ifArg i n | pairs i =>
     have hi := hk i
     simp only [SpanLen.known] at h
     split at h
@@ -76,6 +77,87 @@ theorem span_in_bounds {layout : DataLenLayout} {env : DataLenEnv} {st : IRState
   obtain ⟨r, hAddr, hMa⟩ := checkSpan_access hEnv hOk hPos
   rw [hAddr]
   exact checkMemAccess_sound_width hEnv hMa
+
+/-- An accepted slice that is not empty is in bounds. -/
+theorem slice_in_bounds {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {v l : UInt64} {ptr len : PtrKind}
+    (hEnv : DataLenEnvHolds layout env st) (hPtr : PtrKindHolds layout st.mem v ptr)
+    (hLen : PtrKindHolds layout st.mem l len) (hOk : checkSlice env ptr len = true) (hPos : 0 < l.toNat) :
+    AccountDataAccessInBounds (layout.liveRegions st.mem) v l.toNat := by
+  cases len with
+  | constVal c =>
+    change l = c at hLen
+    subst hLen
+    have hOk : (l == 0 || checkMemAccess env false ptr 0 l.toNat) = true := hOk
+    rcases Bool.or_eq_true _ _ |>.mp hOk with h0 | h
+    · rw [eq_of_beq h0] at hPos
+      exact absurd hPos (by simp)
+    · have h := checkMemAccess_sound_value (off := 0) hEnv hPtr h
+      rwa [show signExt16 (0 : Int16) = 0 from rfl, UInt64.add_zero] at h
+  | ixLen =>
+    obtain rfl := eq_of_beq (show (ptr == .ixData 0) = true from hOk)
+    change l = UInt64.ofNat layout.ixLen at hLen
+    obtain ⟨_, _, hv⟩ := hPtr
+    have hl : l.toNat ≤ layout.ixLen := by
+      rw [hLen, UInt64.toNat_ofNat']
+      exact Nat.mod_le _ _
+    refine access_in_bounds_of_disjoint fun s hs => Or.inr ?_
+    have hDp := s.dataPtr_toNat
+    have hD := layout.hIxDisj s hs
+    omega
+  | slotDataLen slot =>
+    obtain rfl := eq_of_beq (show (ptr == .slotData slot 0) = true from hOk)
+    obtain ⟨s, hs, _, _, hv⟩ := hPtr
+    obtain ⟨s', hs', hl⟩ := hLen
+    obtain rfl : s' = s := Option.some.inj (hs'.symm.trans hs)
+    have hDp := s'.dataPtr_toNat
+    have hCur : s'.curDataLen st.mem = l.toNat := by
+      unfold SlotLayout.curDataLen
+      rw [hl]
+    exact access_in_bounds_of_slot hEnv.hLive hs (by omega) (by omega)
+  | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _ | ixData _ | progId | numAccs
+  | stackPtr | stackBuf _ | rodataPtr | cmpLen _ _ _ | unknown => cases hOk
+
+theorem wordAt_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg} {off : Nat} {k : PtrKind}
+    (hEnv : DataLenEnvHolds layout env st) (h : env.wordAt r off = some k) :
+    PtrKindHolds layout st.mem (loadBytes st.mem (st.vregs r + UInt64.ofNat off) .b8) k := by
+  obtain ⟨c, hc, rfl⟩ := Option.map_eq_some_iff.mp h
+  have hAt := List.find?_some hc
+  simp only [Bool.and_eq_true, beq_iff_eq] at hAt
+  have hW := hEnv.hWords c (List.mem_of_find?_eq_some hc)
+  rwa [WordHolds, hAt.1, hAt.2] at hW
+
+/-- Both words of every pair in an accepted table are known, and the pair is accepted. -/
+theorem slice_checked {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {args : Array VReg}
+    (hEnv : DataLenEnvHolds layout env st) (hOk : checkSlices env args = true) {i : Nat}
+    (hi : i < (callArg st args 1).toNat) :
+    ∃ ptr len, PtrKindHolds layout st.mem (slicePtr st.mem (callArg st args 0) i) ptr ∧
+      PtrKindHolds layout st.mem (sliceLen st.mem (callArg st args 0) i) len ∧ checkSlice env ptr len = true := by
+  unfold checkSlices at hOk
+  split at hOk
+  · rename_i r n hr hn
+    have hCount := argKind_holds hEnv args 1
+    rw [hn] at hCount
+    change callArg st args 1 = n at hCount
+    have hTable : callArg st args 0 = st.vregs r := by simp [callArg, hr]
+    have hAll := List.all_eq_true.mp (Bool.and_eq_true _ _ |>.mp hOk).2 i (List.mem_range.mpr (hCount ▸ hi))
+    split at hAll
+    · rename_i ptr len hp hl
+      have hp := wordAt_sound hEnv hp
+      have hl := wordAt_sound hEnv hl
+      rw [← hTable] at hp hl
+      exact ⟨ptr, len, hp, hl, hAll⟩
+    · cases hAll
+  · cases hOk
+
+/-- Every slice that is not empty in an accepted table is in bounds, as the memory holds it at the call. -/
+theorem slices_in_bounds {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {args : Array VReg}
+    (hEnv : DataLenEnvHolds layout env st) (hOk : checkSlices env args = true) :
+    ∀ i < (callArg st args 1).toNat, 0 < (sliceLen st.mem (callArg st args 0) i).toNat →
+      AccountDataAccessInBounds (layout.liveRegions st.mem) (slicePtr st.mem (callArg st args 0) i)
+        (sliceLen st.mem (callArg st args 0) i).toNat := by
+  intro i hi hPos
+  obtain ⟨_, _, hPtr, hLen, h⟩ := slice_checked hEnv hOk hi
+  exact slice_in_bounds hEnv hPtr hLen h hPos
 
 /-! ### 2. An accepted write misses the headers and the cell -/
 
@@ -195,6 +277,120 @@ private theorem memcpy_cpiHandler {dst src len : UInt64} {s s' : SvmState}
   · cases h
     exact loop _ _
 
+private theorem sha256_writes {table n out rc : UInt64} {s s' : SvmState}
+    (h : sysSha256 table n out s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler ∧ ∀ p, Away out 32 p → s'.mem p = s.mem p := by
+  unfold sysSha256 at h
+  split at h
+  · cases h
+  · cases h
+    exact ⟨writeBytes_cpiHandler, fun _ hp => writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) hp⟩
+
+private theorem keccak256_writes {table n out rc : UInt64} {s s' : SvmState}
+    (h : sysKeccak256 table n out s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler ∧ ∀ p, Away out 32 p → s'.mem p = s.mem p := by
+  unfold sysKeccak256 at h
+  split at h
+  · cases h
+  · cases h
+    exact ⟨writeBytes_cpiHandler, fun _ hp => writeBytes_away _ _ _ _ (Nat.le_of_eq (Keccak256.hash_length _)) hp⟩
+
+private theorem blake3_writes {table n out rc : UInt64} {s s' : SvmState}
+    (h : sysBlake3 table n out s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler ∧ ∀ p, Away out 32 p → s'.mem p = s.mem p := by
+  unfold sysBlake3 at h
+  split at h
+  · cases h
+  · cases h
+    exact ⟨writeBytes_cpiHandler, fun _ hp => writeBytes_away _ _ _ _ (Nat.le_of_eq (Blake3.hash_length _)) hp⟩
+
+private theorem createAddress_writes {table n prog out rc : UInt64} {s s' : SvmState}
+    (h : sysCreateProgramAddress table n prog out s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler ∧ ∀ p, Away out 32 p → s'.mem p = s.mem p := by
+  unfold sysCreateProgramAddress at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  dsimp only at h
+  split at h
+  · split at h
+    · cases h
+    cases h
+    exact ⟨writeBytes_cpiHandler, fun _ hp => writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) hp⟩
+  · cases h
+    exact ⟨rfl, fun _ _ => rfl⟩
+
+private theorem findAddress_writes {table n prog out bumpOut rc : UInt64} {s s' : SvmState}
+    (h : sysTryFindProgramAddress table n prog out bumpOut s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler ∧ ∀ p, Away out 32 p → Away bumpOut 1 p → s'.mem p = s.mem p := by
+  unfold sysTryFindProgramAddress at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+    exact ⟨rfl, fun _ _ _ => rfl⟩
+  unfold tryFindPdaDecoded at h
+  dsimp only at h
+  generalize hf : tryFindPda _ _ = found at h
+  cases found with
+  | none =>
+    cases h
+    exact ⟨rfl, fun _ _ _ => rfl⟩
+  | some r =>
+    obtain ⟨digest, bump⟩ := r
+    unfold applyPdaResult at h
+    dsimp only at h
+    split at h
+    · cases h
+    cases h
+    refine ⟨writeBytes_cpiHandler, fun p hp hq => ?_⟩
+    rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) hp]
+    exact writeU8_away _ _ _ _ hq
+
+/-- A call that takes a list of slices changes no byte outside the spans it writes, and keeps the CPI handler. -/
+private theorem sliceCall_frame {sym : String} {st : IRState} {args : Array VReg} {md md' : SvmMeta} {rv : UInt64}
+    {mem' : UInt64 → UInt8} (hTakes : takesSlices sym = true)
+    (hCall : solanaSyscallSem.call sym (evalCallArgs st args) st.mem md = some (rv, mem', md')) :
+    md'.cpiHandler = md.cpiHandler ∧ ∀ p,
+      (∀ sp ∈ syscallSpans sym, sp.isWrite = true →
+        Away (callArg st args sp.ptr) (sp.len.width (callArg st args)) p) →
+      mem' p = st.mem p := by
+  have e2 : (evalCallArgs st args).2.2.1 = callArg st args 2 := by
+    simp only [evalCallArgs, callArg]
+    split
+    all_goals simp [*]
+  have e3 : (evalCallArgs st args).2.2.2.1 = callArg st args 3 := by
+    simp only [evalCallArgs, callArg]
+    split
+    all_goals simp [*]
+  have e4 : (evalCallArgs st args).2.2.2.2 = callArg st args 4 := by
+    simp only [evalCallArgs, callArg]
+    split
+    all_goals simp [*]
+  simp only [takesSlices, Bool.or_eq_true, beq_iff_eq] at hTakes
+  rcases hTakes with (((rfl | rfl) | rfl) | rfl) | rfl
+  all_goals
+    simp only [solanaSyscallSem, e2, e3, e4] at hCall
+    split at hCall
+    case h_2 => cases hCall
+    rename_i hR
+    cases hCall
+  · exact ⟨(sha256_writes hR).1, fun p hp => (sha256_writes hR).2 p
+      (hp ⟨true, 2, .bytes 32⟩ (by simp [syscallSpans]) rfl)⟩
+  · exact ⟨(keccak256_writes hR).1, fun p hp => (keccak256_writes hR).2 p
+      (hp ⟨true, 2, .bytes 32⟩ (by simp [syscallSpans]) rfl)⟩
+  · exact ⟨(blake3_writes hR).1, fun p hp => (blake3_writes hR).2 p
+      (hp ⟨true, 2, .bytes 32⟩ (by simp [syscallSpans]) rfl)⟩
+  · exact ⟨(createAddress_writes hR).1, fun p hp => (createAddress_writes hR).2 p
+      (hp ⟨true, 3, .bytes 32⟩ (by simp [syscallSpans]) rfl)⟩
+  · exact ⟨(findAddress_writes hR).1, fun p hp => (findAddress_writes hR).2 p
+      (hp ⟨true, 3, .bytes 32⟩ (by simp [syscallSpans]) rfl) (hp ⟨true, 4, .bytes 1⟩ (by simp [syscallSpans]) rfl)⟩
+
 /-- A call of `syscallSpans` changes no byte outside the spans it writes, and keeps the CPI handler. -/
 theorem spanCall_frame {sym : String} {st : IRState} {args : Array VReg} {md md' : SvmMeta} {rv : UInt64}
     {mem' : UInt64 → UInt8} (hSym : (!(syscallSpans sym).isEmpty) = true)
@@ -203,6 +399,8 @@ theorem spanCall_frame {sym : String} {st : IRState} {args : Array VReg} {md md'
       (∀ sp ∈ syscallSpans sym, sp.isWrite = true →
         Away (callArg st args sp.ptr) (sp.len.width (callArg st args)) p) →
       mem' p = st.mem p := by
+  by_cases hTakes : takesSlices sym = true
+  · exact sliceCall_frame hTakes hCall
   have e0 : (evalCallArgs st args).1 = callArg st args 0 := by
     simp only [evalCallArgs, callArg]
     split
@@ -313,6 +511,15 @@ theorem spanCall_frame {sym : String} {st : IRState} {args : Array VReg} {md md'
           cases hR
           exact ⟨rfl, fun _ _ => rfl⟩
     · cases hCall
+  split at hSym
+  · rename_i h
+    exact absurd (by simp [takesSlices, h]) hTakes
+  split at hSym
+  · rename_i h
+    exact absurd (by simp [takesSlices, h]) hTakes
+  split at hSym
+  · rename_i h
+    exact absurd (by simp [takesSlices, h]) hTakes
   · cases hSym
 
 /-- A call of `syscallSpans` whose spans are accepted keeps the headers, the cell and the CPI handler. -/

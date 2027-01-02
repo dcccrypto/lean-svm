@@ -54,11 +54,21 @@ def SpanLen.width (val : Nat → UInt64) : SpanLen → Nat
   | .bytes n => n
   | .arg i => (val i).toNat
   | .ifArg i n => if val i == 0 then 0 else n
+  | .pairs i => 16 * (val i).toNat
+
+/-- The pointer of pair `i` of a table of slices. -/
+def slicePtr (mem : UInt64 → UInt8) (table : UInt64) (i : Nat) : UInt64 :=
+  loadBytes mem (table + UInt64.ofNat (16 * i)) .b8
+
+/-- The length of pair `i` of a table of slices. -/
+def sliceLen (mem : UInt64 → UInt8) (table : UInt64) (i : Nat) : UInt64 :=
+  loadBytes mem (table + UInt64.ofNat (16 * i + 8)) .b8
 
 /-- Memory-access safety predicate for a single IR statement executed at `st`.
     Covers all 6 direct IR memory instructions AND memory-reading (`sol_log_`,
     `sol_set_return_data`) / stack-writing (`sol_get_clock_sysvar`, `sol_get_rent_sysvar`)
-    syscalls, and every span of the calls in `syscallSpans`. Pure scalar syscalls read/write no
+    syscalls, and every span of the calls in `syscallSpans`, with the slices that the table of a
+    `takesSlices` call names in the memory of `st`. Pure scalar syscalls read/write no
     memory, and CPI memory safety is enforced by Agave `sysInvokeSignedC` and post-CPI
     re-validation after `scrubDataLen`.  It speaks about account regions only;
     `DataLenBoundsIxSound` has the same spans against the end of the instruction data. -/
@@ -84,8 +94,12 @@ def StmtAccessInBounds (regions : List (Ptr × AccountRegion)) (st : IRState) : 
         AccountDataAccessInBounds regions (st.vregs args[0])
           (if sym == "sol_get_clock_sysvar" then 40 else 24)
     else
-      ∀ sp ∈ syscallSpans sym, 0 < sp.len.width (callArg st args) →
-        AccountDataAccessInBounds regions (callArg st args sp.ptr) (sp.len.width (callArg st args))
+      (∀ sp ∈ syscallSpans sym, 0 < sp.len.width (callArg st args) →
+        AccountDataAccessInBounds regions (callArg st args sp.ptr) (sp.len.width (callArg st args))) ∧
+      (takesSlices sym = true → ∀ i < (callArg st args 1).toNat,
+        0 < (sliceLen st.mem (callArg st args 0) i).toNat →
+        AccountDataAccessInBounds regions (slicePtr st.mem (callArg st args 0) i)
+          (sliceLen st.mem (callArg st args 0) i).toNat)
   | _ => True
 
 /-! ### 2. Concrete Account-Slot Layout & Dynamic Live Data-Length -/

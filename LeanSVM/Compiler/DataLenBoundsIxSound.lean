@@ -5,8 +5,8 @@
 
   `StmtAccessInBounds` speaks about account regions only.  `checkDataLenBounds_ix_loads` adds that
   every load is entirely below the `ix_len` field, or inside `[ix_len field, ixBase + ix_len)`.
-  `checkDataLenBounds_ix_spans` says the same of every span of a host call in `syscallSpans`
-  (`aeyakovenko/lean-svm#332`).
+  `checkDataLenBounds_ix_spans` says the same of every span of a host call in `syscallSpans`, and
+  `checkDataLenBounds_ix_slices` of every slice that its table names (`aeyakovenko/lean-svm#332`).
 -/
 import LeanSVM.Compiler.DataLenBoundsSound
 
@@ -86,13 +86,11 @@ def ProgramIdAccessInBounds (layout : DataLenLayout) (addr : Ptr) (w : Nat) : Pr
 
 /-- An access the checker accepts through an instruction-data pointer stays inside `ix`. -/
 theorem checkMemAccess_ix_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
-    {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat} {o : Int}
+    {isWrite : Bool} {v : UInt64} {off : Int16} {w : Nat} {o : Int}
     (hEnv : DataLenEnvHolds layout env st)
-    (hKind : env.getReg base = .ixData o)
-    (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
-    IxAccessInBounds layout (st.vregs base + signExt16 off) w := by
-  have hb := hEnv.hRegs base
-  rw [hKind] at hb hChk
+    (hb : PtrKindHolds layout st.mem v (.ixData o))
+    (hChk : checkMemAccess env isWrite (.ixData o) off.toInt w = true) :
+    IxAccessInBounds layout (v + signExt16 off) w := by
   rcases hb with ⟨hLo, hHi, hVNat⟩
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
@@ -102,7 +100,7 @@ theorem checkMemAccess_ix_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
   have hMin := hEnv.hIxMin
   simp only [checkMemAccess, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hChk
   have hR := hChk.2
-  have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+  have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
   unfold IxAccessInBounds
   omega
 
@@ -127,41 +125,38 @@ private theorem below_ix_of_slot {layout : DataLenLayout} {mem : UInt64 → UInt
 /-- Every access the checker accepts is entirely below the instruction data (the `ix_len` field
     and what follows), entirely inside `ix_len` plus `ix`, or inside `program_id`. -/
 theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
-    {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
-    (hEnv : DataLenEnvHolds layout env st)
-    (hFold : env.getReg base = .inputPtr → (off.toInt = 0 ∧ w = 8) ∨ 0 < layout.slots.length)
-    (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
-    (st.vregs base + signExt16 off).toNat + w ≤ layout.ixBase.toNat - 8 ∨
-      IxAccessInBounds layout (st.vregs base + signExt16 off) w ∨
-      ProgramIdAccessInBounds layout (st.vregs base + signExt16 off) w := by
-  have hb := hEnv.hRegs base
+    {isWrite : Bool} {v : UInt64} {k : PtrKind} {off : Int16} {w : Nat}
+    (hEnv : DataLenEnvHolds layout env st) (hb : PtrKindHolds layout st.mem v k)
+    (hFold : k = .inputPtr → (off.toInt = 0 ∧ w = 8) ∨ 0 < layout.slots.length)
+    (hChk : checkMemAccess env isWrite k off.toInt w = true) :
+    (v + signExt16 off).toNat + w ≤ layout.ixBase.toNat - 8 ∨
+      IxAccessInBounds layout (v + signExt16 off) w ∨
+      ProgramIdAccessInBounds layout (v + signExt16 off) w := by
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hInGe := layout.hInputGe
   have hInNW := layout.hInputNW
   have hIxGe := layout.hIxGe
-  cases hk : env.getReg base with
-  | ixData o => exact Or.inr (Or.inl (checkMemAccess_ix_sound hEnv hk hChk))
+  cases k with
+  | ixData o => exact Or.inr (Or.inl (checkMemAccess_ix_sound hEnv hb hChk))
   | progId =>
     refine Or.inr (Or.inr ?_)
-    rw [hk] at hb hChk
-    change (st.vregs base).toNat = layout.ixBase.toNat + layout.ixLen at hb
+    change v.toNat = layout.ixBase.toNat + layout.ixLen at hb
     simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
     rcases hChk with ⟨_, h1, h2⟩
     have hNW := layout.hProgNW
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     unfold ProgramIdAccessInBounds
     omega
   | inputPtr =>
     refine Or.inl ?_
-    have hF := hFold hk
-    rw [hk] at hb hChk
-    have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hb
+    have hF := hFold rfl
+    have hVNat : v.toNat = layout.inputBase.toNat := congrArg UInt64.toNat hb
     simp only [checkMemAccess, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
       decide_eq_true_eq] at hChk
     by_cases h0 : off.toInt = 0 ∧ w = 8
-    · have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    · have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
       omega
     · have hPos : 0 < layout.slots.length := hF.resolve_left h0
       have hs : layout.slots[0]? = some layout.slots[0] := List.getElem?_eq_getElem hPos
@@ -179,13 +174,12 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
           decide_eq_true_eq] at hSlot
         all_goals rcases hSlot with ⟨_, _⟩ | ⟨_, _⟩
         all_goals omega
-      have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+      have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
       exact below_ix_of_slot hEnv.hLive hs (hEnv.hMinLen 0 _ hs) (by omega) hSlot
   | slotBase slot =>
     refine Or.inl ?_
-    rw [hk] at hb hChk
     rcases hb with ⟨s, hs, hEq⟩
-    have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
+    have hVNat : v.toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
     have hNW := s.hNoWrap
     have hM : maxTrackedDataOff.toNat = 10485760 := rfl
     simp only [checkMemAccess] at hChk
@@ -195,11 +189,10 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
       all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
       all_goals rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     exact below_ix_of_slot hEnv.hLive hs (hEnv.hMinLen slot s hs) (by omega) hChk
   | slotData slot off0 =>
     refine Or.inl ?_
-    rw [hk] at hb hChk
     rcases hb with ⟨s, hs, hOffLo, hOffHi, hVNat⟩
     have hNW := s.hNoWrap
     have hMin := hEnv.hMinLen slot s hs
@@ -213,33 +206,29 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
       all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
       all_goals rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     omega
   | stackPtr =>
     refine Or.inl ?_
-    rw [hk] at hb hChk
     rcases hb with ⟨hLo, hHi⟩
     have hTop := layout.hStackTop
     have hw : w ≤ 1024 := of_decide_eq_true hChk
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     omega
   | stackBuf room =>
     refine Or.inl ?_
-    rw [hk] at hb hChk
     have hEnd := stackBuf_end hb hChk
     have hCell : stackCell.toNat = 0x20003FFF8 := by decide
     omega
   | rodataPtr =>
     refine Or.inl ?_
-    rw [hk] at hb hChk
     simp only [PtrKindHolds] at hb
     simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
     rcases hChk with ⟨_, h1, h2⟩
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     omega
   | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown
   | ixLen | numAccs =>
-    rw [hk] at hChk
     simp [checkMemAccess] at hChk
 
 /-- A header read through a walk slot is below the instruction data. -/
@@ -285,7 +274,7 @@ theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
     rename_i hOk
     simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
     rcases hOk with ⟨hMa, hF⟩ | hWalk
-    · refine checkMemAccess_ix_dichotomy hEnv (fun hk => ?_) hMa
+    · refine checkMemAccess_ix_dichotomy hEnv (hEnv.hRegs base) (fun hk => ?_) hMa
       rw [hk] at hF
       simp only [foldedBaseOk, bne_self_eq_false, Bool.false_or, Bool.or_eq_true, Bool.and_eq_true,
         beq_iff_eq, decide_eq_true_eq] at hF
@@ -293,6 +282,58 @@ theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
       · exact Or.inl h
       · exact Or.inr (Nat.lt_of_lt_of_le h hMinSlots)
     · exact Or.inl (walkReadOk_below_ix hEnv hWalk)
+
+/-- Without an offset the input pointer serves for the account count only. -/
+private theorem input_access {env : DataLenEnv} {isWrite : Bool} {w : Nat}
+    (h : checkMemAccess env isWrite .inputPtr (0 : Int16).toInt w = true) : (0 : Int16).toInt = 0 ∧ w = 8 := by
+  rw [show (0 : Int16).toInt = 0 from rfl] at h ⊢
+  refine ⟨rfl, ?_⟩
+  cases isWrite
+  all_goals
+    simp only [checkMemAccess, checkSlotBaseAccess, Bool.not_false, Bool.not_true, Bool.true_and, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, false_or] at h
+    omega
+
+/-- An accepted slice that is not empty is below the instruction data, inside it, or inside `program_id`. -/
+private theorem slice_ix {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {v l : UInt64} {ptr len : PtrKind}
+    (hEnv : DataLenEnvHolds layout env st) (hPtr : PtrKindHolds layout st.mem v ptr)
+    (hLen : PtrKindHolds layout st.mem l len) (hOk : checkSlice env ptr len = true) (hPos : 0 < l.toNat) :
+    v.toNat + l.toNat ≤ layout.ixBase.toNat - 8 ∨ IxAccessInBounds layout v l.toNat ∨
+      ProgramIdAccessInBounds layout v l.toNat := by
+  cases len with
+  | constVal c =>
+    change l = c at hLen
+    subst hLen
+    have hOk : (l == 0 || checkMemAccess env false ptr 0 l.toNat) = true := hOk
+    rcases Bool.or_eq_true _ _ |>.mp hOk with h0 | h
+    · rw [eq_of_beq h0] at hPos
+      exact absurd hPos (by simp)
+    · have h := checkMemAccess_ix_dichotomy (off := 0) hEnv hPtr (fun hk => Or.inl (input_access (hk ▸ h))) h
+      rwa [show signExt16 (0 : Int16) = 0 from rfl, UInt64.add_zero] at h
+  | ixLen =>
+    obtain rfl := eq_of_beq (show (ptr == .ixData 0) = true from hOk)
+    change l = UInt64.ofNat layout.ixLen at hLen
+    obtain ⟨_, _, hv⟩ := hPtr
+    have hl : l.toNat ≤ layout.ixLen := by
+      rw [hLen, UInt64.toNat_ofNat']
+      exact Nat.mod_le _ _
+    refine Or.inr (Or.inl ?_)
+    unfold IxAccessInBounds
+    omega
+  | slotDataLen slot =>
+    obtain rfl := eq_of_beq (show (ptr == .slotData slot 0) = true from hOk)
+    obtain ⟨s, hs, _, _, hv⟩ := hPtr
+    obtain ⟨s', hs', hl⟩ := hLen
+    obtain rfl : s' = s := Option.some.inj (hs'.symm.trans hs)
+    have hMem := List.mem_of_getElem? hs
+    have hLe := hEnv.hLive s' hMem
+    have hD := layout.hIxDisj s' hMem
+    have hCur : s'.curDataLen st.mem = l.toNat := by
+      unfold SlotLayout.curDataLen
+      rw [hl]
+    exact Or.inl (by omega)
+  | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _ | ixData _ | progId | numAccs
+  | stackPtr | stackBuf _ | rodataPtr | cmpLen _ _ _ | unknown => cases hOk
 
 /-- At any cursor satisfying `CursorInv`, every span that the next host call reads or writes is below the instruction
     data, inside it, or inside `program_id`. -/
@@ -315,15 +356,31 @@ theorem cursorInv_span_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
     obtain ⟨env2, hCore, _⟩ := Option.map_eq_some_iff.mp hOne
     obtain ⟨r, hAddr, hMa⟩ := checkSpan_access hEnv (spans_checked hCore hSp) hPos
     rw [hAddr]
-    refine checkMemAccess_ix_dichotomy hEnv (fun hk => Or.inl ?_) hMa
-    rw [hk, show (0 : Int16).toInt = 0 from rfl] at hMa
-    refine ⟨rfl, ?_⟩
-    cases hW : sp.isWrite
-    all_goals
-      rw [hW] at hMa
-      simp only [checkMemAccess, checkSlotBaseAccess, Bool.not_false, Bool.not_true, Bool.true_and, Bool.false_and,
-        Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, false_or] at hMa
-      omega
+    exact checkMemAccess_ix_dichotomy hEnv (hEnv.hRegs r) (fun hk => Or.inl (input_access (hk ▸ hMa))) hMa
+
+/-- Slice `i` of the table of a host call is below the instruction data, inside it, or inside `program_id`. -/
+def SliceIxInBounds (layout : DataLenLayout) (st : IRState) (args : Array VReg) (i : Nat) : Prop :=
+  let ptr := slicePtr st.mem (callArg st args 0) i
+  let len := (sliceLen st.mem (callArg st args 0) i).toNat
+  ptr.toNat + len ≤ layout.ixBase.toNat - 8 ∨ IxAccessInBounds layout ptr len ∨ ProgramIdAccessInBounds layout ptr len
+
+theorem cursorInv_slice_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert}
+    {c : IRCursor} {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt}
+    (hInv : CursorInv cert layout prog h0 noCpi fcert c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hTakes : takesSlices sym = true)
+    {i : Nat} (hi : i < (callArg c.st args 1).toNat) (hPos : 0 < (sliceLen c.st.mem (callArg c.st args 0) i).toNat) :
+    SliceIxInBounds layout c.st args i := by
+  rcases hInv with ⟨_, _, _, _, env, _, _, _, hChk, _, hEnv, _, _, _⟩
+  rw [hStmts] at hChk
+  simp only [checkAndStepStmts] at hChk
+  cases hOne : checkAndStepStmt cert.minSlots fcert.rank prog.helpers.toList cert.helpers env
+      (.syscall dst? sym args) with
+  | none => simp [hOne] at hChk
+  | some env1 =>
+    obtain ⟨env2, hCore, _⟩ := Option.map_eq_some_iff.mp hOne
+    obtain ⟨_, _, hPtr, hLen, h⟩ := slice_checked hEnv (slices_checked hCore hTakes) hi
+    exact slice_ix hEnv hPtr hLen h hPos
 
 /-- Instruction-data safety for the one-argument entry: every load at every reachable cursor is
     below the instruction data, inside `ix_len` plus `ix`, or inside `program_id`. -/
@@ -411,6 +468,46 @@ theorem checkDataLenBounds_ix_spans_ix {cert : DataLenBoundsCert} {layout : Data
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
   · exact cursorInv_span_ix h1 hStmts hSp hPos
   · exact cursorInv_span_ix h1 hStmts hSp hPos
+
+/-- `checkDataLenBounds_ix_loads` for the slices that the table of a host call names. -/
+theorem checkDataLenBounds_ix_slices {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
+    {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hValid : ValidDataLenEntryState cert layout prog x)
+    (hCpi : CpiHostBounded layout x.hostState)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0)
+    (hReach : IRReachWithCalls prog (initCursor prog x b0) c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hTakes : takesSlices sym = true)
+    {i : Nat} (hi : i < (callArg c.st args 1).toNat) (hPos : 0 < (sliceLen c.st.mem (callArg c.st args 0) i).toNat) :
+    SliceIxInBounds layout c.st args i := by
+  have hProg' := hProg
+  simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
+  have hInv0 := entry_cursorInv_of_env (noCpi := false) hProg hValid.toValidDataLenMemState
+    (entry_init_env_holds hProg'.1.1 hValid) (fun h => by cases h) hBlk0
+  obtain ⟨_, h1 | ⟨_, h1⟩⟩ :=
+    reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
+  · exact cursorInv_slice_ix h1 hStmts hTakes hi hPos
+  · exact cursorInv_slice_ix h1 hStmts hTakes hi hPos
+
+/-- `checkDataLenBounds_ix_slices` for the two-argument (SIMD-0321) entry. -/
+theorem checkDataLenBounds_ix_slices_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
+    {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hIxAbi : usesIxParam cert = true)
+    (hValid : ValidDataLenMemState cert layout prog x)
+    (hCpi : CpiHostBounded layout x.hostState)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0)
+    (hReach : IRReachWithCalls prog (initCursorIx prog x layout.ixBase b0) c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hTakes : takesSlices sym = true)
+    {i : Nat} (hi : i < (callArg c.st args 1).toNat) (hPos : 0 < (sliceLen c.st.mem (callArg c.st args 0) i).toNat) :
+    SliceIxInBounds layout c.st args i := by
+  have hInv0 := entry_cursorInv_ix (noCpi := false) hProg hIxAbi hValid (fun h => by cases h) hBlk0
+  obtain ⟨_, h1 | ⟨_, h1⟩⟩ :=
+    reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
+  · exact cursorInv_slice_ix h1 hStmts hTakes hi hPos
+  · exact cursorInv_slice_ix h1 hStmts hTakes hi hPos
 
 end LeanSVM.Compiler.DataLenBounds
 

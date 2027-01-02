@@ -354,7 +354,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
         · exact Nat.zero_le _
       | ult | ule | slt | sle | sgt | sge => exact Nat.zero_le _
     exact ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre,
-      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum, hEnv.hWalk, hEnv.hUsed⟩
+      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum, hEnv.hWalk, hEnv.hUsed, hEnv.hWords⟩
   | numAccs =>
     change v = UInt64.ofNat layout.slots.length at hk
     dsimp only [refineKind]
@@ -366,7 +366,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
       subst hop'
       have h : v = bound := eq_of_beq hCmp
       refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
-        fun n hn => ?_, hEnv.hWalk, hEnv.hUsed⟩
+        fun n hn => ?_, hEnv.hWalk, hEnv.hUsed, hEnv.hWords⟩
       cases hn
       rw [← h, hk, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
     · exact hEnv

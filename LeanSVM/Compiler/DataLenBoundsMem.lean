@@ -215,25 +215,23 @@ theorem stackBuf_end {layout : DataLenLayout} {env : DataLenEnv} {mem : UInt64 �
 
 /-- General bounds soundness for any access width `w` (covering direct IR loads/stores with
     `w ∈ {1, 2, 4, 8}`, and the spans that syscalls read and write). -/
-theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
-    {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
-    (hEnv : DataLenEnvHolds layout env st)
-    (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
-    AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off) w := by
-  have hBase := hEnv.hRegs base
+theorem checkMemAccess_sound_value {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {isWrite : Bool} {v : UInt64} {k : PtrKind} {off : Int16} {w : Nat}
+    (hEnv : DataLenEnvHolds layout env st) (hBase : PtrKindHolds layout st.mem v k)
+    (hChk : checkMemAccess env isWrite k off.toInt w = true) :
+    AccountDataAccessInBounds (layout.liveRegions st.mem) (v + signExt16 off) w := by
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hM : maxTrackedDataOff.toNat = 10485760 := rfl
-  cases hk : env.getReg base with
+  cases k with
   | inputPtr =>
-    rw [hk] at hBase hChk
     simp only [checkMemAccess, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
       decide_eq_true_eq] at hChk
-    have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hBase
+    have hVNat : v.toNat = layout.inputBase.toNat := congrArg UInt64.toNat hBase
     have hInNW := layout.hInputNW
     rcases hChk with ⟨_, h0, hw8⟩ | hSlot
-    · have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    · have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
       refine access_in_bounds_of_disjoint fun s hsMem => Or.inl ?_
       have hDp := s.dataPtr_toNat
       have hD := layout.hInputDisj s hsMem
@@ -256,12 +254,11 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
             decide_eq_true_eq] at hSlot
           all_goals rcases hSlot with ⟨_, _⟩ | ⟨_, _⟩
           all_goals omega
-        have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+        have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
         exact slotBase_access_sound hEnv.hLive hs (hEnv.hMinLen 0 s hs) (by omega) hSlot
   | slotBase slot =>
-    rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hEq⟩
-    have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
+    have hVNat : v.toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
     have hNW := s.hNoWrap
     simp only [checkMemAccess] at hChk
     have hOffGe : 0 ≤ off.toInt := by
@@ -270,10 +267,9 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
       all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
       all_goals rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     exact slotBase_access_sound hEnv.hLive hs (hEnv.hMinLen slot s hs) (by omega) hChk
   | slotData slot off0 =>
-    rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hOffLo, hOffHi, hVNat⟩
     have hNW := s.hNoWrap
     have hMin := hEnv.hMinLen slot s hs
@@ -284,10 +280,9 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
       all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
       all_goals rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     exact slot_access_of_eff hEnv.hLive hs hMin (by omega) hChk
   | ixData off0 =>
-    rw [hk] at hBase hChk
     rcases hBase with ⟨hOffLo, hOffHi, hVNat⟩
     simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true'] at hChk
     rcases hChk with ⟨_, hR⟩
@@ -296,46 +291,49 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     have hIxGe := layout.hIxGe
     have hM1 : maxTrackedIxOff.toNat = 1280 := rfl
     have hEff : -8 ≤ off0 + off.toInt := by omega
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     refine access_in_bounds_of_disjoint fun s hsMem => Or.inr ?_
     have hDp := s.dataPtr_toNat
     have hD := layout.hIxDisj s hsMem
     omega
   | progId =>
-    rw [hk] at hBase hChk
-    change (st.vregs base).toNat = layout.ixBase.toNat + layout.ixLen at hBase
+    change v.toNat = layout.ixBase.toNat + layout.ixLen at hBase
     simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
     rcases hChk with ⟨_, h1, h2⟩
     have hNW := layout.hProgNW
     have hIxGe := layout.hIxGe
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     refine access_in_bounds_of_disjoint fun s hsMem => Or.inr ?_
     have hDp := s.dataPtr_toNat
     have hD := layout.hIxDisj s hsMem
     omega
   | stackPtr =>
-    rw [hk] at hBase hChk
     rcases hBase with ⟨hLo, hHi⟩
     have hTop := layout.hStackTop
     have hw : w ≤ 1024 := of_decide_eq_true hChk
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
   | stackBuf room =>
-    rw [hk] at hBase hChk
     have hEnd := stackBuf_end hBase hChk
     have hCell : stackCell.toNat = 0x20003FFF8 := by decide
     exact access_in_bounds_below_acc (by omega)
   | rodataPtr =>
-    rw [hk] at hBase hChk
     simp only [PtrKindHolds] at hBase
     simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
     rcases hChk with ⟨_, h1, h2⟩
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
   | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown
   | ixLen | numAccs =>
-    rw [hk] at hChk
     simp [checkMemAccess] at hChk
+
+/-- The same for the value of a register. -/
+theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
+    (hEnv : DataLenEnvHolds layout env st)
+    (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
+    AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off) w :=
+  checkMemAccess_sound_value hEnv (hEnv.hRegs base) hChk
 
 theorem checkMemAccess_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {isWrite : Bool} {base : VReg} {off : Int16} {sz : MemSize}
@@ -589,26 +587,19 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
 
-/-- No accepted store touches the count in `stackCell`: frames end below `stackTop`, buffers end at the
-    cell, and account data is above it. -/
-theorem checkWrite_keeps_cell {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
-    {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64}
+/-- An accepted store through a pointer into an account writes at or above `ACC_MEM_LO`. -/
+theorem accWrite_above {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {base : VReg} {off : Int16} {w : Nat}
     (hEnv : DataLenEnvHolds layout env st)
-    (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true)
-    (hTop : layout.stackTop ≤ stackCell.toNat) :
-    loadBytes (storeBytes st.mem (st.vregs base + signExt16 off) sz val) stackCell .b8 =
-      loadBytes st.mem stackCell .b8 := by
+    (hChk : checkMemAccess env true (env.getReg base) off.toInt w = true)
+    (hKind : match env.getReg base with | .inputPtr | .slotBase _ | .slotData _ _ => True | _ => False) :
+    ACC_MEM_LO.toNat ≤ (st.vregs base + signExt16 off).toNat ∧
+      (st.vregs base + signExt16 off).toNat + 8 < 2 ^ 64 := by
   have hBase := hEnv.hRegs base
-  have hw8 := rodataStride_le_8 sz
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hM : maxTrackedDataOff.toNat = 10485760 := rfl
-  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  suffices h : (st.vregs base + signExt16 off).toNat + rodataStride sz ≤ stackCell.toNat ∨
-      (stackCell.toNat + 8 ≤ (st.vregs base + signExt16 off).toNat ∧
-        (st.vregs base + signExt16 off).toNat + 8 < 2 ^ 64) by
-    exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
   cases hk : env.getReg base with
   | inputPtr =>
     rw [hk] at hBase hChk
@@ -649,6 +640,34 @@ theorem checkWrite_keeps_cell {layout : DataLenLayout} {env : DataLenEnv} {st : 
       all_goals omega
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     omega
+  | stackPtr | stackBuf _ | ixLen | numAccs | progId | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _
+  | slotStride _ | constVal _ | cmpLen _ _ _ | unknown =>
+    rw [hk] at hKind
+    exact hKind.elim
+
+/-- No accepted store touches the count in `stackCell`: frames end below `stackTop`, buffers end at the
+    cell, and account data is above it. -/
+theorem checkWrite_keeps_cell {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64}
+    (hEnv : DataLenEnvHolds layout env st)
+    (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true)
+    (hTop : layout.stackTop ≤ stackCell.toNat) :
+    loadBytes (storeBytes st.mem (st.vregs base + signExt16 off) sz val) stackCell .b8 =
+      loadBytes st.mem stackCell .b8 := by
+  have hBase := hEnv.hRegs base
+  have hw8 := rodataStride_le_8 sz
+  have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
+  have hoLe : off.toInt < 32768 := Int16.toInt_lt off
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  suffices h : (st.vregs base + signExt16 off).toNat + rodataStride sz ≤ stackCell.toNat ∨
+      (stackCell.toNat + 8 ≤ (st.vregs base + signExt16 off).toNat ∧
+        (st.vregs base + signExt16 off).toNat + 8 < 2 ^ 64) by
+    exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
+  cases hk : env.getReg base with
+  | inputPtr | slotBase _ | slotData _ _ =>
+    have := accWrite_above hEnv hChk (by rw [hk]; trivial)
+    omega
   | stackPtr =>
     rw [hk] at hBase
     rcases hBase with ⟨hLo, hHi⟩
@@ -661,5 +680,106 @@ theorem checkWrite_keeps_cell {layout : DataLenLayout} {env : DataLenEnv} {st : 
   | constVal _ | cmpLen _ _ _ | unknown =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
+
+/-- A word in a stack buffer whose bytes a memory change leaves alone stays known. -/
+theorem word_kept {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {mem' : UInt64 → UInt8} {c : WordFact}
+    (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem') (hMem : c ∈ env.words)
+    (hLoad : loadBytes mem' (st.vregs c.base + UInt64.ofNat c.off) .b8 =
+      loadBytes st.mem (st.vregs c.base + UInt64.ofNat c.off) .b8) :
+    WordHolds layout mem' (st.vregs c.base) c := by
+  unfold WordHolds
+  rw [hLoad]
+  exact ptrKindHolds_of_headersAgree hAg (hEnv.hWords c hMem)
+
+/-- Where a word of a stack buffer lies. -/
+theorem wordInBuf_at {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {c : WordFact}
+    (hEnv : DataLenEnvHolds layout env st) (h : env.wordInBuf c = true) :
+    (st.vregs c.base + UInt64.ofNat c.off).toNat = (st.vregs c.base).toNat + c.off ∧
+      (st.vregs c.base).toNat + c.off + 8 ≤ stackCell.toNat := by
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+  unfold DataLenEnv.wordInBuf at h
+  split at h
+  · rename_i room hk
+    have hB := hEnv.hRegs c.base
+    rw [hk] at hB
+    change (st.vregs c.base).toNat + room ≤ stackCell.toNat at hB
+    have hOff := of_decide_eq_true h
+    refine ⟨?_, by omega⟩
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show c.off < 2 ^ 64 by omega),
+      Nat.mod_eq_of_lt (by omega)]
+  · cases h
+
+/-- After an accepted store the words that `storeWord` keeps or records are right. -/
+theorem storeWord_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64} {k : PtrKind}
+    (hEnv : DataLenEnvHolds layout env st)
+    (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true)
+    (hk : PtrKindHolds layout st.mem val k)
+    (hAg : layout.HeadersAgree st.mem (storeBytes st.mem (st.vregs base + signExt16 off) sz val)) :
+    ∀ c ∈ (env.storeWord base off.toInt (rodataStride sz) k).words,
+      WordHolds layout (storeBytes st.mem (st.vregs base + signExt16 off) sz val) (st.vregs c.base) c := by
+  have hw8 := rodataStride_le_8 sz
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+  have hKept : ∀ c ∈ env.words.filter (fun c => env.wordInBuf c && env.storeMisses base off.toInt (rodataStride sz) c),
+      WordHolds layout (storeBytes st.mem (st.vregs base + signExt16 off) sz val) (st.vregs c.base) c := by
+    intro c hc
+    simp only [List.mem_filter, Bool.and_eq_true] at hc
+    obtain ⟨hMem, hBuf, hMiss⟩ := hc
+    obtain ⟨hAt, hEnd⟩ := wordInBuf_at hEnv hBuf
+    refine word_kept hEnv hAg hMem ?_
+    unfold DataLenEnv.storeMisses at hMiss
+    split at hMiss
+    · rename_i room hr
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq] at hMiss
+      obtain ⟨hBase, hSep⟩ := hMiss
+      have hB := hEnv.hRegs base
+      rw [hr] at hB hChk
+      change (st.vregs base).toNat + room ≤ stackCell.toNat at hB
+      simp only [checkMemAccess, decide_eq_true_eq] at hChk
+      have hW := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+      rw [hBase] at hAt hEnd ⊢
+      exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
+    · rename_i hr
+      have := accWrite_above hEnv hChk (by rw [hr]; trivial)
+      exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
+    · rename_i hr
+      have := accWrite_above hEnv hChk (by rw [hr]; trivial)
+      exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
+    · rename_i hr
+      have := accWrite_above hEnv hChk (by rw [hr]; trivial)
+      exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega)
+    · cases hMiss
+  intro c hc
+  unfold DataLenEnv.storeWord at hc
+  dsimp only at hc
+  split at hc
+  · rename_i room hr
+    dsimp only at hc
+    split at hc
+    · rename_i hNew
+      rcases List.mem_cons.mp hc with rfl | hc
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hNew
+        obtain rfl : sz = .b8 := by
+          cases sz
+          all_goals first | rfl | cases hNew.1
+        rw [hr] at hChk
+        simp only [checkMemAccess, decide_eq_true_eq] at hChk
+        have hB := hEnv.hRegs base
+        rw [hr] at hB
+        change (st.vregs base).toNat + room ≤ stackCell.toNat at hB
+        have hW := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+        have hAt : st.vregs base + UInt64.ofNat off.toInt.toNat = st.vregs base + signExt16 off := by
+          refine UInt64.toNat_inj.mp ?_
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show off.toInt.toNat < 2 ^ 64 by omega),
+            Nat.mod_eq_of_lt (by omega)]
+          omega
+        unfold WordHolds
+        dsimp only
+        rw [hAt, loadBytes_storeBytes_b8_same]
+        exact ptrKindHolds_of_headersAgree hAg hk
+      · exact hKept c hc
+    · exact hKept c hc
+  · exact hKept c hc
 
 end LeanSVM.Compiler.DataLenBounds

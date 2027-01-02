@@ -127,13 +127,13 @@ theorem stmts_eq_core (numSlots curRank : Nat) (helpers : List Func)
         · simp only [checkAndStepStmtCore] at h
           split at h
           · cases h
-            exact walk_setOpt dst env hw
+            exact walk_setOpt dst env.dropWords hw
           · split at h
             · split at h
               · split at h
                 · split at h
                   · cases h
-                    exact walk_setOpt dst env hw
+                    exact walk_setOpt dst env.dropWords hw
                   · cases h
                 · cases h
               · cases h
@@ -141,7 +141,7 @@ theorem stmts_eq_core (numSlots curRank : Nat) (helpers : List Func)
               · split at h
                 · split at h
                   · cases h
-                    exact walk_setOpt dst env hw
+                    exact walk_setOpt dst env.dropWords hw
                   · cases h
                 · cases h
               · split at h
@@ -149,7 +149,7 @@ theorem stmts_eq_core (numSlots curRank : Nat) (helpers : List Func)
                   exact walk_setOpt dst env.scrubDataLen rfl
                 · split at h
                   · cases h
-                    exact walk_setOpt dst env hw
+                    exact walk_setOpt dst env.dropWords hw
                   · cases h
       · cases hN
     simp only [checkAndStepStmts, coreStmts, hStep.1]

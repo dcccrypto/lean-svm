@@ -193,6 +193,10 @@ theorem usedLe_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {a b : Op
   | none => cases hle
   | some n => exact ⟨(ha n rfl).1, Nat.le_trans (ha n rfl).2 (of_decide_eq_true hle)⟩
 
+/-- The 8-byte word that `c` describes, behind the value `v` of its base, has the kind it states. -/
+def WordHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) (c : WordFact) : Prop :=
+  PtrKindHolds layout mem (loadBytes mem (v + UInt64.ofNat c.off) .b8) c.kind
+
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where
   hLive   : layout.LiveBoundsIntact st.mem
@@ -204,6 +208,12 @@ structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRSt
   hNum    : ∀ n, env.numAccs = some n → layout.slots.length = n
   hWalk   : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2
   hUsed   : ∀ n, env.used = some n → layout.UsedBound st.mem n
+  hWords  : ∀ c ∈ env.words, WordHolds layout st.mem (st.vregs c.base) c
+
+theorem words_setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) :
+    (env.setReg r k).words = DataLenEnv.wordsKill env.words r := by
+  cases k
+  all_goals rfl
 
 /-- A walk fact survives a write to a register it neither describes nor mentions. -/
 theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v x : UInt64}
@@ -260,7 +270,7 @@ theorem addWalk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
   · exact hEnv
   · rename_i hne
     refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
-      hEnv.hNum, fun p hp => ?_, hEnv.hUsed⟩
+      hEnv.hNum, fun p hp => ?_, hEnv.hUsed, hEnv.hWords⟩
     rcases List.mem_cons.mp hp with rfl | hp
     · exact h fun he => hne (beq_iff_eq.mpr he)
     · exact hEnv.hWalk p hp
@@ -290,12 +300,17 @@ theorem dataLenEnv_setReg_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
     rw [walk_setReg]
     exact walkKill_sound hEnv.hWalk
   hUsed := fun n hn => hEnv.hUsed n (by rwa [used_setReg] at hn)
+  hWords := fun c hc => by
+    rw [words_setReg, DataLenEnv.wordsKill, List.mem_filter, bne_iff_ne] at hc
+    rw [IRState.setVReg_ne st d c.base v hc.2]
+    exact hEnv.hWords c hc.1
 
 theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {mem' : UInt64 → UInt8}
     (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem') {used : Option Nat}
-    (hUsed : ∀ n, used = some n → layout.UsedBound mem' n) :
-    DataLenEnvHolds layout { env with used := used } (st.setMem mem') where
+    (hUsed : ∀ n, used = some n → layout.UsedBound mem' n) {words : List WordFact}
+    (hWords : ∀ c ∈ words, WordHolds layout mem' (st.vregs c.base) c) :
+    DataLenEnvHolds layout { env with used := used, words := words } (st.setMem mem') where
   hLive := fun s hs => by
     unfold SlotLayout.curDataLen
     rw [IRState.setMem_mem, (hAg.1 s hs).1]
@@ -313,23 +328,25 @@ theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLe
   hNum := hEnv.hNum
   hWalk := hEnv.hWalk
   hUsed := hUsed
+  hWords := hWords
 
-/-- A write that keeps the count in `stackCell` keeps the whole environment. -/
+/-- A write that keeps the count in `stackCell` keeps the environment, with the words that are still known. -/
 theorem dataLenEnv_setMem_of_cell {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {mem' : UInt64 → UInt8}
     (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem')
-    (hCell : layout.stackTop ≤ stackCell.toNat → loadBytes mem' stackCell .b8 = loadBytes st.mem stackCell .b8) :
-    DataLenEnvHolds layout env (st.setMem mem') :=
-  dataLenEnv_setMem_of_headersAgree hEnv hAg fun n hn =>
+    (hCell : layout.stackTop ≤ stackCell.toNat → loadBytes mem' stackCell .b8 = loadBytes st.mem stackCell .b8)
+    {words : List WordFact} (hWords : ∀ c ∈ words, WordHolds layout mem' (st.vregs c.base) c) :
+    DataLenEnvHolds layout { env with words := words } (st.setMem mem') :=
+  dataLenEnv_setMem_of_headersAgree hEnv hAg (fun n hn =>
     have h := hEnv.hUsed n hn
-    ⟨h.1, hCell h.1 ▸ h.2⟩
+    ⟨h.1, hCell h.1 ▸ h.2⟩) hWords
 
 theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IRState}
     (hle : a.le b = true) (ha : DataLenEnvHolds layout a st) :
     DataLenEnvHolds layout b st := by
   simp only [DataLenEnv.le, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
     List.all_eq_true] at hle
-  rcases hle with ⟨⟨⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩, hWalkLe⟩, hUsedLe⟩
+  rcases hle with ⟨⟨⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩, hWalkLe⟩, hUsedLe, hWordsLe⟩
   have hPreA : b.preCpi = true → a.preCpi = true := fun hbp => by
     rcases hPre with hbf | hap
     · rw [hbp] at hbf
@@ -338,7 +355,7 @@ theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IR
   refine ⟨ha.hLive, fun hbp => ?_, fun r => ?_, fun slot s hs => ?_,
     fun hbp => ha.hIxPre (hPreA hbp), Nat.le_trans (of_decide_eq_true hIxLe) ha.hIxMin,
     fun n hn => ?_, fun p hp => ha.hWalk p (by simpa using hWalkLe p hp),
-    usedLe_sound hUsedLe ha.hUsed⟩
+    usedLe_sound hUsedLe ha.hUsed, fun c hc => ha.hWords c (by simpa using hWordsLe c hc)⟩
   · rcases hPre with hbf | hap
     · rw [hbp] at hbf
       cases hbf
@@ -365,7 +382,8 @@ theorem scrubDataLen_holds {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
     DataLenEnvHolds layout env.scrubDataLen (st.setMem mem') := by
   refine ⟨hLive', (fun h => by cases h), fun r => ?_,
     fun _ _ _ => by simp [DataLenEnv.scrubDataLen, DataLenEnv.getMinLen, assocGet],
-    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum, (fun _ h => by cases h), fun _ h => by cases h⟩
+    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum, (fun _ h => by cases h), (fun _ h => by cases h),
+    fun _ h => by cases h⟩
   have hMap : env.scrubDataLen.regs =
       env.regs.map (fun p => (p.1, if p.2.dependsOnDataLen then .unknown else p.2)) := by
     unfold DataLenEnv.scrubDataLen
@@ -439,7 +457,8 @@ theorem ofParams_sound {layout : DataLenLayout} {f : Func} {paramKinds : Array P
       { regs := [], minLen := paramMinLens, preCpi := paramPreCpi, used := used }
       { vregs := fun _ => 0, mem := mem, stackPtr := sp, rodataBase := ro, rodataBytes := roBytes } := by
     refine ⟨hLive, hPre, fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds], fun slot s hs => ?_,
-      hIx, Nat.zero_le _, (fun _ h => by cases h), (fun _ h => by cases h), hUsed⟩
+      hIx, Nat.zero_le _, (fun _ h => by cases h), (fun _ h => by cases h), hUsed,
+      fun _ h => by cases h⟩
     unfold DataLenEnv.getMinLen
     cases hget : assocGet paramMinLens slot with
     | none => simp
@@ -468,7 +487,8 @@ private theorem fold_unknown_holds {layout : DataLenLayout}
         exact hE.hIxMin,
       fun n h => hE.hNum n (by rwa [numAccs_setReg] at h),
       fun p hp => hE.hWalk p (List.mem_filter.mp (walk_setReg env kv.1 kv.2 ▸ hp)).1,
-      fun n h => hE.hUsed n (by rwa [used_setReg] at h)⟩
+      fun n h => hE.hUsed n (by rwa [used_setReg] at h),
+      fun c hc => hE.hWords c (List.mem_filter.mp (words_setReg env kv.1 kv.2 ▸ hc)).1⟩
     by_cases hr : r = kv.1
     · subst hr
       rw [getReg_setReg_same, hkv]
@@ -486,7 +506,7 @@ private theorem entry_base_holds {cert : DataLenBoundsCert} {layout : DataLenLay
   ⟨layout.liveBounds_of_init hValid.hHeaders, fun _ => hValid.hHeaders,
     fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds],
     fun _ _ _ => by simp [DataLenEnv.getMinLen, assocGet], fun _ => hValid.hIxHeaders,
-    Nat.zero_le _, fun _ h => (by cases h), (fun _ h => by cases h), hValid.hUsed⟩
+    Nat.zero_le _, fun _ h => (by cases h), (fun _ h => by cases h), hValid.hUsed, fun _ h => by cases h⟩
 
 private theorem paramKinds_get {kinds : Array PtrKind} {l : List PtrKind} (hl : kinds.toList = l)
     (i : Nat) (hi : i < l.length) : kinds[i]! = l[i] := by

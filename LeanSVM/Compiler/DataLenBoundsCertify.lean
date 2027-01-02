@@ -6,8 +6,9 @@
   A `PASS` is an IR-level fact about the optimized `SbfIR` program. See `DataLenBoundsSound` for
   its premises.  A rejection means "not proven", not "out of bounds".  Accesses through a stack buffer (a
   `Clock` or `Rent` read, `stackAlloc`) are checked against the buffer (`lean-svm#265`); refused are those
-  through a buffer taken in a loop, taken after a CPI, or whose address went through memory.  Refused are also host calls
-  that take a list of slices (hashes, address derivation), and memory calls whose length is no constant (`lean-svm#332`).
+  through a buffer taken in a loop, taken after a CPI, or whose address went through memory.  Refused are also memory
+  calls whose length is no constant, and hashes and address derivation whose table of slices is not stored word by word
+  through the register that the call gets (`lean-svm#332`).
 -/
 import LeanSVM.Compiler.DataLenBoundsInfer
 

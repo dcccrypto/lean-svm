@@ -79,7 +79,7 @@ theorem writeU32_away (s : SvmState) (w a : UInt64) (v : UInt32) (h : Away w 4 a
   rw [CompileProofs.svmState_writeU32_eq_storeBytes]
   exact storeBytes_eq_outside _ _ .b4 _ a fun _ hj => h.ne hj
 
-private theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away w 1 a) :
+theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away w 1 a) :
     (s.writeU8 w v).mem a = s.mem a := by
   have ne : a ≠ w := by simpa using h.ne (k := 0) (by decide)
   exact ite_eq_right (by simpa using ne)

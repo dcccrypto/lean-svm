@@ -19,8 +19,10 @@
     so the duplicate branch of the walk is infeasible and is not checked.
   - `stackAlloc` (`alloc`): a buffer is `stackBuf room`, and only an access inside it is accepted.  Its
     address comes from the count in `stackCell`, so `used` bounds that count (`lean-svm#265`).
-  - A host call in `syscallSpans` (memory calls, return data, signer recovery) is judged by the bytes it reads and
-    writes, each span like a load or store of its length (`lean-svm#332`)
+  - A host call in `syscallSpans` (memory calls, return data, signer recovery, hashes, address derivation) is judged by
+    the bytes it reads and writes, each span like a load or store of its length (`lean-svm#332`)
+  - A table of slices, as hashes and address derivation read it, is known from the words stored through the register
+    that the call gets (`words`): every pointer with its length
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
@@ -127,6 +129,13 @@ def listNoDupNat : List Nat → Bool
   | [] => true
   | x :: xs => !(xs.contains x) && listNoDupNat xs
 
+/-- What the check knows of the 8-byte word at `off` bytes behind register `base` (`lean-svm#332`). -/
+structure WordFact where
+  base : VReg
+  off  : Nat
+  kind : PtrKind
+  deriving Repr, DecidableEq, Inhabited
+
 /-- `a ⊑ b` for a bound on the bytes `alloc` has taken, where `none` claims nothing. -/
 def usedLe (a b : Option Nat) : Bool :=
   match b with
@@ -144,7 +153,8 @@ def usedJoin (a b : Option Nat) : Option Nat :=
 /-- Per-block abstract environment mapping IR `VReg`s to `PtrKind`, recording proven lower
     bounds `minLen[slot] ≤ slot.curDataLen`, and tracking whether no CPI has run yet (`preCpi`).
     `ixMin ≤ ix_len` and `numAccs` (exact account count) are facts about the immutable transaction,
-    so they survive CPI.  `used` bounds the bytes `alloc` has taken, which a CPI makes unknown. -/
+    so they survive CPI.  `used` bounds the bytes `alloc` has taken, which a CPI makes unknown.
+    `words` holds what was stored into stack buffers, until something may have overwritten it. -/
 structure DataLenEnv where
   regs   : List (VReg × PtrKind) := []
   minLen : List (Nat × Nat) := []
@@ -153,6 +163,7 @@ structure DataLenEnv where
   numAccs : Option Nat := none
   walk   : List (VReg × WalkFact) := []
   used   : Option Nat := none
+  words  : List WordFact := []
   deriving Repr, BEq, DecidableEq, Inhabited
 
 namespace DataLenEnv
@@ -160,10 +171,14 @@ namespace DataLenEnv
 def getReg (env : DataLenEnv) (r : VReg) : PtrKind :=
   (assocGet env.regs r).getD .unknown
 
+/-- The facts about words that do not go through register `r`. -/
+def wordsKill (words : List WordFact) (r : VReg) : List WordFact :=
+  words.filter (fun c => c.base != r)
+
 def setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) : DataLenEnv :=
   match k with
-  | .unknown => { env with regs := assocErase env.regs r, walk := walkKill env.walk r }
-  | _ => { env with regs := assocSet env.regs r k, walk := walkKill env.walk r }
+  | .unknown => { env with regs := assocErase env.regs r, walk := walkKill env.walk r, words := wordsKill env.words r }
+  | _ => { env with regs := assocSet env.regs r k, walk := walkKill env.walk r, words := wordsKill env.words r }
 
 /-- Record a walk fact for `d`.  A fact mentioning `d` itself is not recorded. -/
 def addWalk (env : DataLenEnv) (d : VReg) (f : WalkFact) : DataLenEnv :=
@@ -178,6 +193,36 @@ def raiseMinLen (env : DataLenEnv) (slot : Nat) (bound : Nat) : DataLenEnv :=
   if nxt == 0 then env
   else { env with minLen := assocSet env.minLen slot nxt }
 
+/-- Forget every stored word. -/
+def dropWords (env : DataLenEnv) : DataLenEnv := { env with words := [] }
+
+/-- The word of `c` lies in the buffer its base points into, so below `stackCell` and the accounts. -/
+def wordInBuf (env : DataLenEnv) (c : WordFact) : Bool :=
+  match env.getReg c.base with
+  | .stackBuf room => decide (c.off + 8 ≤ room)
+  | _ => false
+
+/-- The store of `w` bytes at `[base + off]` misses the word of `c`: another place behind the same register, or the
+    accounts. -/
+def storeMisses (env : DataLenEnv) (base : VReg) (off : Int) (w : Nat) (c : WordFact) : Bool :=
+  match env.getReg base with
+  | .stackBuf _ => c.base == base && (decide (c.off + 8 ≤ off.toNat) || decide (off.toNat + w ≤ c.off))
+  | .slotData _ _ | .slotBase _ | .inputPtr => true
+  | _ => false
+
+/-- The environment behind a store of `w` bytes of kind `kind` at `[base + off]`.  A word is recorded only in a stack
+    buffer. -/
+def storeWord (env : DataLenEnv) (base : VReg) (off : Int) (w : Nat) (kind : PtrKind) : DataLenEnv :=
+  let kept := env.words.filter (fun c => env.wordInBuf c && env.storeMisses base off w c)
+  match env.getReg base with
+  | .stackBuf _ =>
+    { env with words := if w == 8 && kind != .unknown then ⟨base, off.toNat, kind⟩ :: kept else kept }
+  | _ => { env with words := kept }
+
+/-- What is known of the word at `off` bytes behind register `r`. -/
+def wordAt (env : DataLenEnv) (r : VReg) (off : Nat) : Option PtrKind :=
+  (env.words.find? (fun c => c.base == r && c.off == off)).map (·.kind)
+
 /-- Forget all proven `minLen` bounds, `data_len`-derived registers, `preCpi` and `used` (after CPI).
     Maps invalidated entries to `.unknown` in place so shadowed duplicate keys are never exposed. -/
 def scrubDataLen (env : DataLenEnv) : DataLenEnv :=
@@ -186,7 +231,8 @@ def scrubDataLen (env : DataLenEnv) : DataLenEnv :=
     minLen := []
     preCpi := false
     walk := []
-    used := none }
+    used := none
+    words := [] }
 
 /-- Subsumption `a ⊑ b`: every fact guaranteed by `b` is at least as strongly guaranteed by `a`. -/
 def le (a b : DataLenEnv) : Bool :=
@@ -194,7 +240,8 @@ def le (a b : DataLenEnv) : Bool :=
     b.regs.all (fun p => PtrKind.le (a.getReg p.1) p.2) &&
     b.minLen.all (fun p => decide (p.2 ≤ a.getMinLen p.1))) &&
   (decide (b.ixMin ≤ a.ixMin) && (b.numAccs == none || a.numAccs == b.numAccs)) &&
-  b.walk.all (fun p => a.walk.contains p) && usedLe a.used b.used
+  b.walk.all (fun p => a.walk.contains p) &&
+  (usedLe a.used b.used && b.words.all (fun c => a.words.contains c))
 
 /-- Least upper bound `a ⊔ b` for worklist certificate synthesis. -/
 def join (a b : DataLenEnv) : DataLenEnv :=
@@ -206,7 +253,8 @@ def join (a b : DataLenEnv) : DataLenEnv :=
   { regs := regs', minLen := minLen', preCpi := a.preCpi && b.preCpi, ixMin := min a.ixMin b.ixMin
     numAccs := if a.numAccs == b.numAccs then a.numAccs else none
     walk := a.walk.filter (fun p => b.walk.contains p)
-    used := usedJoin a.used b.used }
+    used := usedJoin a.used b.used
+    words := a.words.filter (fun c => b.words.contains c) }
 
 /-- Check that all slot references in `env` lie strictly below `numSlots`. -/
 def slotsInRange (numSlots : Nat) (env : DataLenEnv) : Bool :=
@@ -280,12 +328,13 @@ def stackOutOk (sym : String) (k : PtrKind) : Bool :=
   | .stackBuf room => decide (stackOutLen sym ≤ room)
   | _ => false
 
-/-- How many bytes a host call reads or writes at a pointer: a constant, the value of argument `i`, or a constant
-    unless argument `i` is zero. -/
+/-- How many bytes a host call reads or writes at a pointer: a constant, the value of argument `i`, a constant unless
+    argument `i` is zero, or a table of as many `(pointer, length)` pairs as argument `i` says. -/
 inductive SpanLen where
   | bytes (n : Nat)
   | arg (i : Nat)
   | ifArg (i n : Nat)
+  | pairs (i : Nat)
 
 /-- The bytes that a host call reads or writes from the pointer in argument `ptr` on. -/
 structure Span where
@@ -294,8 +343,8 @@ structure Span where
   len : SpanLen
 
 /-- The spans of the host calls that read and write only at pointers among their arguments (`lean-svm#332`).
-    `sol_get_return_data` with length zero touches no memory.  The calls that take a list of slices (hashes, address
-    derivation) have no row: what they read depends on pointers in memory. -/
+    `sol_get_return_data` with length zero touches no memory.  The calls of `takesSlices` also read the slices that
+    their table names. -/
 def syscallSpans (sym : String) : List Span :=
   if sym == "sol_memcpy_" then [⟨true, 0, .arg 2⟩, ⟨false, 1, .arg 2⟩]
   else if sym == "sol_memset_" then [⟨true, 0, .arg 2⟩]
@@ -303,7 +352,19 @@ def syscallSpans (sym : String) : List Span :=
   else if sym == "sol_get_return_data" then [⟨true, 0, .arg 1⟩, ⟨true, 2, .ifArg 1 32⟩]
   else if sym == "sol_secp256k1_recover" then
     [⟨false, 0, .bytes 32⟩, ⟨false, 2, .bytes 64⟩, ⟨true, 3, .bytes 64⟩]
+  else if sym == "sol_sha256" || sym == "sol_keccak256" || sym == "sol_blake3" then
+    [⟨false, 0, .pairs 1⟩, ⟨true, 2, .bytes 32⟩]
+  else if sym == "sol_create_program_address" then
+    [⟨false, 0, .pairs 1⟩, ⟨false, 2, .bytes 32⟩, ⟨true, 3, .bytes 32⟩]
+  else if sym == "sol_try_find_program_address" then
+    [⟨false, 0, .pairs 1⟩, ⟨false, 2, .bytes 32⟩, ⟨true, 3, .bytes 32⟩, ⟨true, 4, .bytes 1⟩]
   else []
+
+/-- The host calls that read a list of slices: argument 0 points to a table of `(pointer, length)` pairs, argument 1
+    is how many there are. -/
+def takesSlices (sym : String) : Bool :=
+  sym == "sol_sha256" || sym == "sol_keccak256" || sym == "sol_blake3" ||
+    sym == "sol_create_program_address" || sym == "sol_try_find_program_address"
 
 /-- Syscalls that may perform CPI and therefore invalidate cached `data_len` bounds. -/
 def isCpiSyscall (sym : String) : Bool :=
@@ -367,12 +428,35 @@ def SpanLen.known (kind : Nat → PtrKind) : SpanLen → Option Nat
   | .ifArg i n => match kind i with
     | .constVal v => some (if v == 0 then 0 else n)
     | _ => none
+  | .pairs i => match kind i with
+    | .constVal v => some (16 * v.toNat)
+    | _ => none
 
 /-- A span of a host call is empty, or an access of its length at its pointer is accepted. -/
 def checkSpan (env : DataLenEnv) (args : Array VReg) (sp : Span) : Bool :=
   match sp.len.known (argKind env args) with
   | some w => w == 0 || checkMemAccess env sp.isWrite (argKind env args sp.ptr) 0 w
   | none => false
+
+/-- A slice may be read: its length is a known constant that is in bounds, or it is the whole instruction data, or the
+    whole data of an account. -/
+def checkSlice (env : DataLenEnv) (ptr len : PtrKind) : Bool :=
+  match len with
+  | .constVal v => v == 0 || checkMemAccess env false ptr 0 v.toNat
+  | .ixLen => ptr == .ixData 0
+  | .slotDataLen slot => ptr == .slotData slot 0
+  | _ => false
+
+/-- Every slice that the table of a call names may be read.  Both words of each pair must be known, so there are no more
+    pairs than words. -/
+def checkSlices (env : DataLenEnv) (args : Array VReg) : Bool :=
+  match args[0]?, argKind env args 1 with
+  | some r, .constVal n =>
+    decide (n.toNat ≤ env.words.length) && (List.range n.toNat).all fun i =>
+      match env.wordAt r (16 * i), env.wordAt r (16 * i + 8) with
+      | some ptr, some len => checkSlice env ptr len
+      | _, _ => false
+  | _, _ => false
 
 /-- An access folded into the input pointer (other than the account-count read) is into account 0,
     so the certificate must require that account to exist.  Otherwise it could reach past `ix_len`. -/
@@ -624,54 +708,58 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     else
       let resKind := if sz == .b8 then loadKind numSlots env.preCpi bk disp else .unknown
       some (env.setReg d resKind)
-  | .store sz base off _ =>
+  | .store sz base off val =>
     if checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) &&
-        foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then some env
+        foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then
+      some (env.storeWord base off.toInt (rodataStride sz) (env.getReg val))
     else none
-  | .storeImm sz base off _ =>
+  | .storeImm sz base off imm =>
     if checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) &&
-        foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then some env
+        foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then
+      some (env.storeWord base off.toInt (rodataStride sz) (.constVal (signExt32 imm)))
     else none
   | .loadStack _ d _ => some (env.setReg d .unknown)
-  | .storeStack _ _ _ => some env
-  | .storeStackImm _ _ _ => some env
+  | .storeStack _ _ _ => some env.dropWords
+  | .storeStackImm _ _ _ => some env.dropWords
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
   | .alloc d size =>
     let used := allocUsed env.used size
-    some ({ env with used := used }.setReg d (if used.isSome then .stackBuf size.toInt.toNat else .unknown))
+    some ({ env with used := used, words := env.words.filter env.wordInBuf }.setReg d
+      (if used.isSome then .stackBuf size.toInt.toNat else .unknown))
   | .callTagWord t w lbl args =>
     -- as `.call`, but nothing is claimed about the two results
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | some hf =>
       match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
-      | some p => some (({ env with used := p.2.retUsed }.setReg t .unknown).setReg w .unknown)
+      | some p => some (({ env with used := p.2.retUsed, words := [] }.setReg t .unknown).setReg w .unknown)
       | none => none
     | none => none
   | .syscall dst? sym args =>
     if isPureSyscall sym then
-      some (match dst? with | some d => env.setReg d .unknown | none => env)
+      some (match dst? with | some d => env.dropWords.setReg d .unknown | none => env.dropWords)
     else if isMemReadSyscall sym then
       if h1 : 1 < args.size then
         match env.getReg args[1] with
         | .constVal lenVal =>
           if decide (lenVal.toNat ≤ 1024) &&
               checkMemAccess env false (env.getReg args[0]) 0 lenVal.toNat then
-            some (match dst? with | some d => env.setReg d .unknown | none => env)
+            some (match dst? with | some d => env.dropWords.setReg d .unknown | none => env.dropWords)
           else none
         | _ => none
       else none
     else if isStackOutSyscall sym then
       if h0 : 0 < args.size then
         if stackOutOk sym (env.getReg args[0]) then
-          some (match dst? with | some d => env.setReg d .unknown | none => env)
+          some (match dst? with | some d => env.dropWords.setReg d .unknown | none => env.dropWords)
         else none
       else none
     else if isCpiSyscall sym then
       let env1 := env.scrubDataLen
       some (match dst? with | some d => env1.setReg d .unknown | none => env1)
-    else if !(syscallSpans sym).isEmpty && (syscallSpans sym).all (checkSpan env args) then
-      some (match dst? with | some d => env.setReg d .unknown | none => env)
+    else if !(syscallSpans sym).isEmpty && (syscallSpans sym).all (checkSpan env args) &&
+        (!takesSlices sym || checkSlices env args) then
+      some (match dst? with | some d => env.dropWords.setReg d .unknown | none => env.dropWords)
     else
       none
   | .call dst? lbl args =>
@@ -679,7 +767,7 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     | some hf =>
       match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
       | some p =>
-        let env1 := { env with used := p.2.retUsed }
+        let env1 := { env with used := p.2.retUsed, words := [] }
         some (match dst? with | some d => env1.setReg d p.2.retKind | none => env1)
       | none => none
     | none => none

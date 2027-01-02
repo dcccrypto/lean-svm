@@ -252,7 +252,7 @@ private theorem contract_of_call {numSlots curRank : Nat} {helpers : List Func}
     {lbl : String} {args : Array VReg} {hf : Func} (hHelper : findHelper? helpers lbl = some hf)
     (hOne : checkAndStepStmt numSlots curRank helpers helperCerts env (.call dst? lbl args) = some env1) :
     ∃ q, helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) = some q ∧
-      optSetReg { env with used := q.2.retUsed } dst? q.2.retKind = env1 := by
+      optSetReg { env with used := q.2.retUsed, words := [] } dst? q.2.retKind = env1 := by
   simp only [checkAndStepStmt_call, checkAndStepStmtCore] at hOne
   rw [show helpers.find? (fun h => h.labelPrefix == lbl) = some hf from hHelper] at hOne
   dsimp only at hOne
@@ -268,7 +268,7 @@ private theorem contract_of_callTagWord {numSlots curRank : Nat} {helpers : List
     {lbl : String} {args : Array VReg} {hf : Func} (hHelper : findHelper? helpers lbl = some hf)
     (hOne : checkAndStepStmt numSlots curRank helpers helperCerts env (.callTagWord t w lbl args) = some env1) :
     ∃ q, helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) = some q ∧
-      ({ env with used := q.2.retUsed }.setReg t .unknown).setReg w .unknown = env1 := by
+      ({ env with used := q.2.retUsed, words := [] }.setReg t .unknown).setReg w .unknown = env1 := by
   simp only [checkAndStepStmt, checkAndStepStmtCore] at hOne
   rw [show helpers.find? (fun h => h.labelPrefix == lbl) = some hf from hHelper] at hOne
   dsimp only at hOne
@@ -428,14 +428,14 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
         fun st hst => hSub st (hStmtsEq ▸ List.mem_cons_of_mem _ hst)
       have mkNonCpi : (layout.HeadersAgree c.st.mem mem' ∧ CellKept layout c.st.mem mem') ∧
             env'.cpiHandler = c.env.cpiHandler →
-          optSetReg env dst? .unknown = env1 →
+          optSetReg env.dropWords dst? .unknown = env1 →
           CursorInv cert layout prog h0 noCpi fcert
             { c with stmts := rest, st := hostResult c.st dst? rv mem', env := env' } ∧
           (noCpi = true → layout.HeadersAgree c.st.mem (hostResult c.st dst? rv mem').mem) := by
         intro ⟨⟨hHa, hCell⟩, hHnd'⟩ hEq1
         rw [← hEq1] at hStmts
         exact ⟨⟨hFuncOk, hHnd'.trans hHnd, hNoCpi, blk, _, envEnd, hBlk, hSub',
-          hStmts, hTerm, hostResult_envHolds (dataLenEnv_setMem_of_cell hEnv hHa hCell),
+          hStmts, hTerm, hostResult_envHolds (dataLenEnv_setMem_of_cell hEnv hHa hCell fun _ h => by cases h),
           hRo' ▸ hRo, hSp ▸ hStkLo, hSp ▸ hStkHi⟩, fun _ => by simpa [hMemEq] using hHa⟩
       split at hOne
       · rename_i hPure
@@ -486,7 +486,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
             · split at hOne
               · rename_i hSpans
                 simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
-                exact mkNonCpi (spans_preserve hEnv hCall hSpans.1 hSpans.2) (Option.some.inj hOne)
+                exact mkNonCpi (spans_preserve hEnv hCall hSpans.1.1 hSpans.1.2) (Option.some.inj hOne)
               · cases hOne
   · intro c dst? lbl args rest hf blk0 ce rv mem' env' hStmtsEq hHelper _ hBlk0
       _ hRet ihSegs noCpi fcert _ hInv
@@ -530,8 +530,8 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
           simp only [evalIRTerm] at hEvalRet
           split at hEvalRet
           all_goals cases hEvalRet
-      have hBase := dataLenEnv_setMem_of_headersAgree hEnv hHaMem
-        (hMemE ▸ retUsed_holds (hEndEq ▸ hTermCe) hEnvCe (.inl ⟨_, hEvalRet⟩))
+      have hBase := dataLenEnv_setMem_of_headersAgree (words := []) hEnv hHaMem
+        (hMemE ▸ retUsed_holds (hEndEq ▸ hTermCe) hEnvCe (.inl ⟨_, hEvalRet⟩)) fun _ h => by cases h
       have hSub' : ∀ st ∈ rest, st ∈ blk.stmts.toList :=
         fun st hst => hSub st (hStmtsEq ▸ List.mem_cons_of_mem _ hst)
       have hHndPost : env'.cpiHandler = h0.cpiHandler := hEnvE ▸ hCeHnd
@@ -567,8 +567,8 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
       have hHaMem : layout.HeadersAgree c.st.mem mem' := by
         have h1 := hCeHa rfl
         simpa [initFuncIRState, bindParallelVals_mem, hMemE] using h1
-      have hBase := dataLenEnv_setMem_of_headersAgree hEnv hHaMem
-        (hMemE ▸ retUsed_holds (hEndEq ▸ hTermCe) hEnvCe (.inr ⟨_, _, hEvalRet⟩))
+      have hBase := dataLenEnv_setMem_of_headersAgree (words := []) hEnv hHaMem
+        (hMemE ▸ retUsed_holds (hEndEq ▸ hTermCe) hEnvCe (.inr ⟨_, _, hEvalRet⟩)) fun _ h => by cases h
       have hSub' : ∀ st ∈ rest, st ∈ blk.stmts.toList :=
         fun st hst => hSub st (hStmtsEq ▸ List.mem_cons_of_mem _ hst)
       exact ⟨⟨hFuncOk, hEnvE ▸ hCeHnd, hNoCpi, blk, _, envEnd, hBlk, hSub', hStmts, hTerm,
@@ -675,7 +675,25 @@ theorem spans_checked {numSlots curRank : Nat} {helpers : List Func} {helperCert
   split at h
   · rename_i hSpans
     simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
-    exact hSpans.2 sp hSp
+    exact hSpans.1.2 sp hSp
+  · cases h
+
+/-- In an accepted host call that takes a list of slices the table was checked. -/
+theorem slices_checked {numSlots curRank : Nat} {helpers : List Func}
+    {helperCerts : List (String × FuncDataLenCert)} {env env1 : DataLenEnv} {dst? : Option VReg} {sym : String}
+    {args : Array VReg}
+    (h : checkAndStepStmtCore numSlots curRank helpers helperCerts env (.syscall dst? sym args) = some env1)
+    (hTakes : takesSlices sym = true) : checkSlices env args = true := by
+  have hNot : isPureSyscall sym = false ∧ isMemReadSyscall sym = false ∧ isStackOutSyscall sym = false ∧
+      isCpiSyscall sym = false := by
+    simp only [takesSlices, Bool.or_eq_true, beq_iff_eq] at hTakes
+    rcases hTakes with (((rfl | rfl) | rfl) | rfl) | rfl
+    all_goals exact ⟨rfl, rfl, rfl, rfl⟩
+  simp only [checkAndStepStmtCore, hNot.1, hNot.2.1, hNot.2.2.1, hNot.2.2.2, Bool.false_eq_true, ↓reduceIte] at h
+  split at h
+  · rename_i hSpans
+    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hSpans
+    exact hSpans.2.resolve_left fun e => Bool.noConfusion (e.symm.trans hTakes)
   · cases h
 
 /-- Any cursor satisfying `CursorInv` whose next statement is `s` obeys `StmtAccessInBounds`
@@ -771,22 +789,22 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
             · cases hOne
           · cases hOne
         · simp only [hStkSym]
-          intro sp hSp hPos
-          refine span_in_bounds hEnv ?_ hPos
           simp only [hMemR, hStkSym, Bool.false_eq_true, ↓reduceIte] at hOne
           split at hOne
           · rename_i hPure
             simp only [isPureSyscall, Bool.or_eq_true, beq_iff_eq] at hPure
             rcases hPure with rfl | rfl
-            all_goals cases hSp
+            all_goals exact ⟨fun _ hSp => (by cases hSp), fun h => absurd h (by decide)⟩
           · split at hOne
             · rename_i hCpi
               obtain rfl : sym = "sol_invoke_signed_c" := eq_of_beq hCpi
-              cases hSp
+              exact ⟨fun _ hSp => (by cases hSp), fun h => absurd h (by decide)⟩
             · split at hOne
               · rename_i hSpans
-                simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
-                exact hSpans.2 sp hSp
+                simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hSpans
+                exact ⟨fun sp hSp hPos => span_in_bounds hEnv (hSpans.1.2 sp hSp) hPos,
+                  fun hTakes => slices_in_bounds hEnv
+                    (hSpans.2.resolve_left fun h => Bool.noConfusion (h.symm.trans hTakes))⟩
               · cases hOne
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | call _ _ _ | callTagWord _ _ _ _
