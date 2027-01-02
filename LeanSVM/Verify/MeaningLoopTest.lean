@@ -116,6 +116,10 @@ decreasing_by
 @[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
   StepLoop.steps (fun j => stamp base j off) 0 n
 
+/-- The same with an argument that the body computes. -/
+@[noinline] def stampAfter (base off n : UInt64) : SolanaM Unit :=
+  StepLoop.steps (fun j => stamp (base + 8) j off) 0 n
+
 /-- Two words, as a structure. -/
 structure Pair where
   (low high : UInt64)
@@ -159,6 +163,12 @@ def loopsEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 32 sum
   clear input 8 2
   stampEach input 40 n
+
+/-- The loop whose body computes an argument, called and written in place. -/
+def stampAfterEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  stampAfter input 40 n
+  StepLoop.steps (fun j => stamp (input + 16 - 8) j n) 0 4
 
 def searchEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input

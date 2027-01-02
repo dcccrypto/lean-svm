@@ -177,6 +177,7 @@ passes Examples.ClockReplay Examples.ClockReplay.slotEntrypoint certifiedElf_so
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
+passes "$loop" "$loop.stampAfterEntry" certifiedElf_so
 passes "$loop" "$loop.searchEntry" certifiedElf_so
 passes "$loop" "$loop.pairsEntry" certifiedElf_so
 passes "$loop" "$loop.seekEntry" certifiedElf_so
