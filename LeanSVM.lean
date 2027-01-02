@@ -74,6 +74,7 @@ import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.DataLenBoundsIxStep
 import LeanSVM.Compiler.DataLenBoundsTransfer
 import LeanSVM.Compiler.DataLenBoundsSyscall
+import LeanSVM.Compiler.DataLenBoundsSpan
 import LeanSVM.Compiler.DataLenBoundsSound
 import LeanSVM.Compiler.DataLenBoundsIxSound
 import LeanSVM.SBPF.RawBytes

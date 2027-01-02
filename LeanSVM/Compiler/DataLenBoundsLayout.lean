@@ -45,11 +45,23 @@ theorem accountDataAccessInBounds_iff_checkReadRegions
     have hFit := (AccountRegion.load_iff ..).mp hLoad
     exact ⟨hLo, by omega⟩
 
+/-- The value of argument `i` of a call, `0` when it is missing, as in `evalCallArgs`. -/
+def callArg (st : IRState) (args : Array VReg) (i : Nat) : UInt64 :=
+  (args[i]?.map st.vregs).getD 0
+
+/-- The length of a span, where `val i` is the value of argument `i`. -/
+def SpanLen.width (val : Nat → UInt64) : SpanLen → Nat
+  | .bytes n => n
+  | .arg i => (val i).toNat
+  | .ifArg i n => if val i == 0 then 0 else n
+
 /-- Memory-access safety predicate for a single IR statement executed at `st`.
     Covers all 6 direct IR memory instructions AND memory-reading (`sol_log_`,
     `sol_set_return_data`) / stack-writing (`sol_get_clock_sysvar`, `sol_get_rent_sysvar`)
-    syscalls. Pure scalar syscalls read/write no memory, and CPI memory safety is enforced by
-    Agave `sysInvokeSignedC` and post-CPI re-validation after `scrubDataLen`. -/
+    syscalls, and every span of the calls in `syscallSpans`. Pure scalar syscalls read/write no
+    memory, and CPI memory safety is enforced by Agave `sysInvokeSignedC` and post-CPI
+    re-validation after `scrubDataLen`.  It speaks about account regions only;
+    `DataLenBoundsIxSound` has the same spans against the end of the instruction data. -/
 def StmtAccessInBounds (regions : List (Ptr × AccountRegion)) (st : IRState) : Stmt → Prop
   | .load sz _ base off =>
     AccountDataAccessInBounds regions (st.vregs base + signExt16 off) (rodataStride sz)
@@ -71,7 +83,9 @@ def StmtAccessInBounds (regions : List (Ptr × AccountRegion)) (st : IRState) : 
       ∃ (h0 : 0 < args.size),
         AccountDataAccessInBounds regions (st.vregs args[0])
           (if sym == "sol_get_clock_sysvar" then 40 else 24)
-    else True
+    else
+      ∀ sp ∈ syscallSpans sym, 0 < sp.len.width (callArg st args) →
+        AccountDataAccessInBounds regions (callArg st args sp.ptr) (sp.len.width (callArg st args))
   | _ => True
 
 /-! ### 2. Concrete Account-Slot Layout & Dynamic Live Data-Length -/

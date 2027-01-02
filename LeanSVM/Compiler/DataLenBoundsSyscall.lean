@@ -67,7 +67,7 @@ private theorem writeBytes_mem_above {s : SvmState} {base p : UInt64} {bs : List
     rw [ih h1]
     exact writeU8_mem_above (by omega)
 
-private theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List UInt8} :
+theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List UInt8} :
     (s.writeBytes base bs).cpiHandler = s.cpiHandler := by
   induction bs generalizing s base with
   | nil => rfl

@@ -253,6 +253,91 @@ theorem param_reaches_ix_load :
     rw [hAddr] at hLo
     exact absurd hLo (by decide)
 
+/-- `ix_len >= 1`, then `n` bytes of `ix` go to the frame by a host call. -/
+def paramCopyProg (n : UInt64) : Program where
+  entry := {
+    name := "ix_param_copy_handler"
+    params := #[0, 1]
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 2 1 (-8)], term := .brCmpImm .ult 2 1 1 #[] 2 #[] },
+      { id := 1, stmts := #[.constImm 3 1], term := .ret 3 },
+      { id := 2, stmts := #[.stackAddr 4 (-8), .constImm 5 n, .syscall none "sol_memcpy_" #[4, 1, 5]], term := .ret 5 }
+    ]
+  }
+  rodata := ByteArray.empty
+
+def paramCopyCert : DataLenBoundsCert :=
+  (synthDataLenBoundsCert (paramCopyProg 1) (ixParam := true)).getD default
+
+theorem param_copy1_checks : checkDataLenBounds paramCopyCert (paramCopyProg 1) = true := by
+  decide +kernel
+
+theorem param_copy2_rejected : checkDataLenBounds paramCopyCert (paramCopyProg 2) = false ∧
+    synthDataLenBoundsCert (paramCopyProg 2) (ixParam := true) = none := by
+  decide +kernel
+
+private theorem paramCopyInput_valid :
+    ValidDataLenMemState paramCopyCert emptyLayout (paramCopyProg 1) ixInput :=
+  { hMinSlots := by decide +kernel
+    hHeaders := fun _ h => by cases h
+    hIxHeaders := ⟨by decide, by decide⟩
+    hInputPtr := rfl
+    hRodata := rfl
+    hStackLo := by decide
+    hStackHi := by decide }
+
+/-- The copy is reached, and `checkDataLenBounds_ix_spans_ix` places its source inside `ix`. -/
+theorem param_reaches_ix_copy :
+    ∃ c : IRCursor,
+      c.stmts = [.syscall none "sol_memcpy_" #[4, 1, 5]] ∧
+      IRReachWithCalls (paramCopyProg 1)
+        (initCursorIx (paramCopyProg 1) ixInput emptyLayout.ixBase (paramCopyProg 1).entry.blocks[0]!) c ∧
+      IxAccessInBounds emptyLayout (callArg c.st #[4, 1, 5] 1) (callArg c.st #[4, 1, 5] 2).toNat := by
+  let c0 := initCursorIx (paramCopyProg 1) ixInput emptyLayout.ixBase (paramCopyProg 1).entry.blocks[0]!
+  have hV1 : c0.st.vregs 1 = emptyLayout.ixBase := rfl
+  have hLen : loadBytes c0.st.mem (c0.st.vregs 1 + signExt16 (-8)) .b8 = 1 := by
+    rw [hV1]
+    decide
+  let c1 : IRCursor := { c0 with stmts := [], st := c0.st.setVReg 2 1 }
+  have hS1 : IRStep (paramCopyProg 1) c0 c1 := by
+    have hEval : evalIRStmt (.load .b8 2 1 (-8)) c0.st = some (c0.st.setVReg 2 1) := by
+      simp only [evalIRStmt, hLen]
+    exact .plain rfl rfl hEval
+  let c2 : IRCursor := { c1 with
+    bid := 2
+    stmts := [.stackAddr 4 (-8), .constImm 5 1, .syscall none "sol_memcpy_" #[4, 1, 5]]
+    st := bindBlockParams #[] #[] c1.st }
+  have hJ : IRStep (paramCopyProg 1) c1 c2 := by
+    have hTerm : evalIRTerm ((paramCopyProg 1).entry.blocks[0]!).term c1.st = .jump 2 #[] := by
+      simp [paramCopyProg, evalIRTerm, c1, IRState.setVReg, CmpOp.evalU64]
+      decide
+    have hB0 : findBlock? c1.func.blocks.toList 0 = some (paramCopyProg 1).entry.blocks[0]! := rfl
+    have hB2 : findBlock? c1.func.blocks.toList 2 = some (paramCopyProg 1).entry.blocks[2]! := rfl
+    exact .jump rfl hB0 hTerm hB2 rfl
+  let c3 : IRCursor := { c2 with
+    stmts := [.constImm 5 1, .syscall none "sol_memcpy_" #[4, 1, 5]]
+    st := c2.st.setVReg 4 (c2.st.stackPtr + signExt16 (-8)) }
+  have hS2 : IRStep (paramCopyProg 1) c2 c3 := .plain rfl rfl rfl
+  let c4 : IRCursor := { c3 with
+    stmts := [.syscall none "sol_memcpy_" #[4, 1, 5]]
+    st := c3.st.setVReg 5 1 }
+  have hS3 : IRStep (paramCopyProg 1) c3 c4 := .plain rfl rfl rfl
+  have hReach : IRReachWithCalls (paramCopyProg 1) c0 c4 :=
+    irReachWithCalls_of_irSegs (.step hS1 (.step hJ (.step hS2 (.single hS3))))
+  refine ⟨c4, rfl, hReach, ?_⟩
+  have hCpi : CpiHostBounded emptyLayout ixInput.hostState :=
+    fun _ _ _ _ _ _ _ _ _ _ h => by cases h
+  have hPtr : callArg c4.st #[4, 1, 5] 1 = emptyLayout.ixBase := rfl
+  have hWidth : callArg c4.st #[4, 1, 5] 2 = 1 := rfl
+  have h := checkDataLenBounds_ix_spans_ix (layout := emptyLayout) (sp := ⟨false, 1, .arg 2⟩) param_copy1_checks
+    (by decide +kernel) paramCopyInput_valid hCpi (by rfl) hReach rfl (by simp [syscallSpans])
+    (by simp only [SpanLen.width, hWidth]; decide)
+  simp only [SpanLen.width, hPtr, hWidth] at h ⊢
+  rcases h with hBelow | hIn | hProg
+  · exact absurd hBelow (by decide)
+  · exact hIn
+  · exact absurd hProg.1 (by decide)
+
 private theorem walkInput_valid :
     ValidDataLenEntryState walkCert emptyLayout (walkProg 8) ixInput :=
   { hMinSlots := by decide

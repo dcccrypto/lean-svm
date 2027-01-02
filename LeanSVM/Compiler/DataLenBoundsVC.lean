@@ -19,6 +19,8 @@
     so the duplicate branch of the walk is infeasible and is not checked.
   - `stackAlloc` (`alloc`): a buffer is `stackBuf room`, and only an access inside it is accepted.  Its
     address comes from the count in `stackCell`, so `used` bounds that count (`lean-svm#265`).
+  - A host call in `syscallSpans` (memory calls, return data, signer recovery) is judged by the bytes it reads and
+    writes, each span like a load or store of its length (`lean-svm#332`)
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
@@ -278,6 +280,31 @@ def stackOutOk (sym : String) (k : PtrKind) : Bool :=
   | .stackBuf room => decide (stackOutLen sym ≤ room)
   | _ => false
 
+/-- How many bytes a host call reads or writes at a pointer: a constant, the value of argument `i`, or a constant
+    unless argument `i` is zero. -/
+inductive SpanLen where
+  | bytes (n : Nat)
+  | arg (i : Nat)
+  | ifArg (i n : Nat)
+
+/-- The bytes that a host call reads or writes from the pointer in argument `ptr` on. -/
+structure Span where
+  isWrite : Bool
+  ptr : Nat
+  len : SpanLen
+
+/-- The spans of the host calls that read and write only at pointers among their arguments (`lean-svm#332`).
+    `sol_get_return_data` with length zero touches no memory.  The calls that take a list of slices (hashes, address
+    derivation) have no row: what they read depends on pointers in memory. -/
+def syscallSpans (sym : String) : List Span :=
+  if sym == "sol_memcpy_" then [⟨true, 0, .arg 2⟩, ⟨false, 1, .arg 2⟩]
+  else if sym == "sol_memset_" then [⟨true, 0, .arg 2⟩]
+  else if sym == "sol_memcmp_" then [⟨false, 0, .arg 2⟩, ⟨false, 1, .arg 2⟩, ⟨true, 3, .bytes 4⟩]
+  else if sym == "sol_get_return_data" then [⟨true, 0, .arg 1⟩, ⟨true, 2, .ifArg 1 32⟩]
+  else if sym == "sol_secp256k1_recover" then
+    [⟨false, 0, .bytes 32⟩, ⟨false, 2, .bytes 64⟩, ⟨true, 3, .bytes 64⟩]
+  else []
+
 /-- Syscalls that may perform CPI and therefore invalidate cached `data_len` bounds. -/
 def isCpiSyscall (sym : String) : Bool :=
   sym == "sol_invoke_signed_c"
@@ -326,6 +353,26 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
   | .rodataPtr =>
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ maxTrackedRodataOff)
   | _ => false
+
+/-- What the check knows of argument `i` of a call. -/
+def argKind (env : DataLenEnv) (args : Array VReg) (i : Nat) : PtrKind :=
+  (args[i]?.map env.getReg).getD .unknown
+
+/-- The length of a span, if the argument it depends on is a known constant. -/
+def SpanLen.known (kind : Nat → PtrKind) : SpanLen → Option Nat
+  | .bytes n => some n
+  | .arg i => match kind i with
+    | .constVal v => some v.toNat
+    | _ => none
+  | .ifArg i n => match kind i with
+    | .constVal v => some (if v == 0 then 0 else n)
+    | _ => none
+
+/-- A span of a host call is empty, or an access of its length at its pointer is accepted. -/
+def checkSpan (env : DataLenEnv) (args : Array VReg) (sp : Span) : Bool :=
+  match sp.len.known (argKind env args) with
+  | some w => w == 0 || checkMemAccess env sp.isWrite (argKind env args sp.ptr) 0 w
+  | none => false
 
 /-- An access folded into the input pointer (other than the account-count read) is into account 0,
     so the certificate must require that account to exist.  Otherwise it could reach past `ix_len`. -/
@@ -623,6 +670,8 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     else if isCpiSyscall sym then
       let env1 := env.scrubDataLen
       some (match dst? with | some d => env1.setReg d .unknown | none => env1)
+    else if !(syscallSpans sym).isEmpty && (syscallSpans sym).all (checkSpan env args) then
+      some (match dst? with | some d => env.setReg d .unknown | none => env)
     else
       none
   | .call dst? lbl args =>

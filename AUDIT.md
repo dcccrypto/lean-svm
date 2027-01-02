@@ -103,7 +103,8 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
   `CertifiedElf`. It refuses a program that reads or writes through a stack buffer taken in a loop or after a
-  call to another program.
+  call to another program, that hashes or derives an address by a host call, or that gives a memory, log or
+  return-data call a length that is no constant.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
 - Compute units, the size of the transaction, and whether the deployed bytes are these bytes and stay so (compare them, below).
 - A program that overwrites the owner, lamports or data of a program account in its own input before a call and

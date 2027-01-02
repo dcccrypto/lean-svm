@@ -5,6 +5,8 @@
 
   `StmtAccessInBounds` speaks about account regions only.  `checkDataLenBounds_ix_loads` adds that
   every load is entirely below the `ix_len` field, or inside `[ix_len field, ixBase + ix_len)`.
+  `checkDataLenBounds_ix_spans` says the same of every span of a host call in `syscallSpans`
+  (`aeyakovenko/lean-svm#332`).
 -/
 import LeanSVM.Compiler.DataLenBoundsSound
 
@@ -126,7 +128,7 @@ private theorem below_ix_of_slot {layout : DataLenLayout} {mem : UInt64 → UInt
     and what follows), entirely inside `ix_len` plus `ix`, or inside `program_id`. -/
 theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
-    (hw : w ≤ 1024) (hEnv : DataLenEnvHolds layout env st)
+    (hEnv : DataLenEnvHolds layout env st)
     (hFold : env.getReg base = .inputPtr → (off.toInt = 0 ∧ w = 8) ∨ 0 < layout.slots.length)
     (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
     (st.vregs base + signExt16 off).toNat + w ≤ layout.ixBase.toNat - 8 ∨
@@ -218,6 +220,7 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
     rw [hk] at hb hChk
     rcases hb with ⟨hLo, hHi⟩
     have hTop := layout.hStackTop
+    have hw : w ≤ 1024 := of_decide_eq_true hChk
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     omega
   | stackBuf room =>
@@ -282,8 +285,7 @@ theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
     rename_i hOk
     simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
     rcases hOk with ⟨hMa, hF⟩ | hWalk
-    · refine checkMemAccess_ix_dichotomy (Nat.le_trans (rodataStride_le_8 sz) (by decide)) hEnv
-        (fun hk => ?_) hMa
+    · refine checkMemAccess_ix_dichotomy hEnv (fun hk => ?_) hMa
       rw [hk] at hF
       simp only [foldedBaseOk, bne_self_eq_false, Bool.false_or, Bool.or_eq_true, Bool.and_eq_true,
         beq_iff_eq, decide_eq_true_eq] at hF
@@ -291,6 +293,37 @@ theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
       · exact Or.inl h
       · exact Or.inr (Nat.lt_of_lt_of_le h hMinSlots)
     · exact Or.inl (walkReadOk_below_ix hEnv hWalk)
+
+/-- At any cursor satisfying `CursorInv`, every span that the next host call reads or writes is below the instruction
+    data, inside it, or inside `program_id`. -/
+theorem cursorInv_span_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert}
+    {c : IRCursor} {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt} {sp : Span}
+    (hInv : CursorInv cert layout prog h0 noCpi fcert c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hSp : sp ∈ syscallSpans sym)
+    (hPos : 0 < sp.len.width (callArg c.st args)) :
+    (callArg c.st args sp.ptr).toNat + sp.len.width (callArg c.st args) ≤ layout.ixBase.toNat - 8 ∨
+      IxAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) ∨
+      ProgramIdAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) := by
+  rcases hInv with ⟨_, _, _, _, env, _, _, _, hChk, _, hEnv, _, _, _⟩
+  rw [hStmts] at hChk
+  simp only [checkAndStepStmts] at hChk
+  cases hOne : checkAndStepStmt cert.minSlots fcert.rank prog.helpers.toList cert.helpers env
+      (.syscall dst? sym args) with
+  | none => simp [hOne] at hChk
+  | some env1 =>
+    obtain ⟨env2, hCore, _⟩ := Option.map_eq_some_iff.mp hOne
+    obtain ⟨r, hAddr, hMa⟩ := checkSpan_access hEnv (spans_checked hCore hSp) hPos
+    rw [hAddr]
+    refine checkMemAccess_ix_dichotomy hEnv (fun hk => Or.inl ?_) hMa
+    rw [hk, show (0 : Int16).toInt = 0 from rfl] at hMa
+    refine ⟨rfl, ?_⟩
+    cases hW : sp.isWrite
+    all_goals
+      rw [hW] at hMa
+      simp only [checkMemAccess, checkSlotBaseAccess, Bool.not_false, Bool.not_true, Bool.true_and, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, false_or] at hMa
+      omega
 
 /-- Instruction-data safety for the one-argument entry: every load at every reachable cursor is
     below the instruction data, inside `ix_len` plus `ix`, or inside `program_id`. -/
@@ -334,6 +367,50 @@ theorem checkDataLenBounds_ix_loads_ix {cert : DataLenBoundsCert} {layout : Data
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
   · exact cursorInv_load_ix hValid.hMinSlots h1 hStmts
   · exact cursorInv_load_ix hValid.hMinSlots h1 hStmts
+
+/-- `checkDataLenBounds_ix_loads` for the spans of a host call. -/
+theorem checkDataLenBounds_ix_spans {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
+    {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt} {sp : Span}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hValid : ValidDataLenEntryState cert layout prog x)
+    (hCpi : CpiHostBounded layout x.hostState)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0)
+    (hReach : IRReachWithCalls prog (initCursor prog x b0) c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hSp : sp ∈ syscallSpans sym)
+    (hPos : 0 < sp.len.width (callArg c.st args)) :
+    (callArg c.st args sp.ptr).toNat + sp.len.width (callArg c.st args) ≤ layout.ixBase.toNat - 8 ∨
+      IxAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) ∨
+      ProgramIdAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) := by
+  have hProg' := hProg
+  simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
+  have hInv0 := entry_cursorInv_of_env (noCpi := false) hProg hValid.toValidDataLenMemState
+    (entry_init_env_holds hProg'.1.1 hValid) (fun h => by cases h) hBlk0
+  obtain ⟨_, h1 | ⟨_, h1⟩⟩ :=
+    reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
+  · exact cursorInv_span_ix h1 hStmts hSp hPos
+  · exact cursorInv_span_ix h1 hStmts hSp hPos
+
+/-- `checkDataLenBounds_ix_spans` for the two-argument (SIMD-0321) entry. -/
+theorem checkDataLenBounds_ix_spans_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
+    {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt} {sp : Span}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hIxAbi : usesIxParam cert = true)
+    (hValid : ValidDataLenMemState cert layout prog x)
+    (hCpi : CpiHostBounded layout x.hostState)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0)
+    (hReach : IRReachWithCalls prog (initCursorIx prog x layout.ixBase b0) c)
+    (hStmts : c.stmts = .syscall dst? sym args :: rest) (hSp : sp ∈ syscallSpans sym)
+    (hPos : 0 < sp.len.width (callArg c.st args)) :
+    (callArg c.st args sp.ptr).toNat + sp.len.width (callArg c.st args) ≤ layout.ixBase.toNat - 8 ∨
+      IxAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) ∨
+      ProgramIdAccessInBounds layout (callArg c.st args sp.ptr) (sp.len.width (callArg c.st args)) := by
+  have hInv0 := entry_cursorInv_ix (noCpi := false) hProg hIxAbi hValid (fun h => by cases h) hBlk0
+  obtain ⟨_, h1 | ⟨_, h1⟩⟩ :=
+    reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
+  · exact cursorInv_span_ix h1 hStmts hSp hPos
+  · exact cursorInv_span_ix h1 hStmts hSp hPos
 
 end LeanSVM.Compiler.DataLenBounds
 

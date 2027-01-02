@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.DataLenBoundsMem
-  Sign-extension, dynamic SIMD-0460 memory-access bounds (`checkMemAccess_sound`, for arbitrary
-  width `w ≤ 1024`), and serialized `data_len` header preservation (`checkWrite_preserves_headers`)
+  Sign-extension, dynamic SIMD-0460 memory-access bounds (`checkMemAccess_sound`, for any
+  width), and serialized `data_len` header preservation (`checkWrite_preserves_headers`)
   for `checkDataLenBounds` (`aeyakovenko/lean-svm#136`).
 -/
 import LeanSVM.Compiler.DataLenBoundsEnv
@@ -213,11 +213,10 @@ theorem stackBuf_end {layout : DataLenLayout} {env : DataLenEnv} {mem : UInt64 �
   have hAddr := signExt16_add_toNat (a := v) (off := off) (by omega) (by omega)
   omega
 
-/-- General bounds soundness for any access width `w ≤ 1024` (covering both direct IR loads/stores
-    with `w ∈ {1, 2, 4, 8}` and memory-reading syscalls `sol_log_` / `sol_set_return_data`). -/
+/-- General bounds soundness for any access width `w` (covering direct IR loads/stores with
+    `w ∈ {1, 2, 4, 8}`, and the spans that syscalls read and write). -/
 theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
-    (hw : w ≤ 1024)
     (hEnv : DataLenEnvHolds layout env st)
     (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt w = true) :
     AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off) w := by
@@ -318,6 +317,7 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     rw [hk] at hBase hChk
     rcases hBase with ⟨hLo, hHi⟩
     have hTop := layout.hStackTop
+    have hw : w ≤ 1024 := of_decide_eq_true hChk
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
   | stackBuf room =>
@@ -343,7 +343,7 @@ theorem checkMemAccess_sound {layout : DataLenLayout} {env : DataLenEnv} {st : I
     (hChk : checkMemAccess env isWrite (env.getReg base) off.toInt (rodataStride sz) = true) :
     AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off)
       (rodataStride sz) :=
-  checkMemAccess_sound_width (Nat.le_trans (rodataStride_le_8 sz) (by decide)) hEnv hChk
+  checkMemAccess_sound_width hEnv hChk
 
 /-! ### 3. Store Header-Preservation Lemmas -/
 

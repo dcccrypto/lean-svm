@@ -74,7 +74,7 @@ private theorem writeU64_away (s : SvmState) (w a v : UInt64) (h : Away w 8 a) :
   rw [CompileProofs.svmState_writeU64_eq_storeBytes]
   exact storeBytes_eq_outside _ _ .b8 _ a fun _ hj => h.ne hj
 
-private theorem writeU32_away (s : SvmState) (w a : UInt64) (v : UInt32) (h : Away w 4 a) :
+theorem writeU32_away (s : SvmState) (w a : UInt64) (v : UInt32) (h : Away w 4 a) :
     (s.writeU32 w v).mem a = s.mem a := by
   rw [CompileProofs.svmState_writeU32_eq_storeBytes]
   exact storeBytes_eq_outside _ _ .b4 _ a fun _ hj => h.ne hj
@@ -84,7 +84,7 @@ private theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away
   have ne : a ≠ w := by simpa using h.ne (k := 0) (by decide)
   exact ite_eq_right (by simpa using ne)
 
-private theorem writeBytes_away (s : SvmState) (w a : UInt64) (bs : List UInt8) {n : Nat} (le : bs.length ≤ n)
+theorem writeBytes_away (s : SvmState) (w a : UInt64) (bs : List UInt8) {n : Nat} (le : bs.length ≤ n)
     (h : Away w n a) : (s.writeBytes w bs).mem a = s.mem a := by
   rcases h with rfl | ⟨noWrap, out⟩
   · rw [List.length_eq_zero_iff.mp (Nat.le_zero.mp le)]
@@ -97,7 +97,7 @@ private theorem overlay_off {w a : UInt64} {n m : Nat} (le : m ≤ n) (h : Away 
   rw [UInt64.toNat_sub]
   rcases h with h | ⟨noWrap, out⟩ <;> omega
 
-private theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
+theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
     (h : Away dst n a) (run : sysMemset dst val len s = .ok () s') : s'.mem a = s.mem a := by
   unfold sysMemset at run
   split at run
@@ -105,7 +105,7 @@ private theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat}
   cases run
   exact ite_eq_right (overlay_off le h)
 
-private theorem memcpy_away (dst src len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
+theorem memcpy_away (dst src len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
     (h : Away dst n a) (run : sysMemcpy dst src len s = .ok () s') : s'.mem a = s.mem a := by
   have loop : ∀ m st, m ≤ len.toNat → (sysMemcpy.loop dst src len m st).mem a = st.mem a := by
     intro m

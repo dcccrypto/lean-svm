@@ -12,7 +12,7 @@
   `funcHasNoCpi prog.entry = true` — and every executed memory load, store, and memory-accessing
   syscall satisfies `StmtAccessInBounds` (equivalently `Simd0460.StrictState.checkReadRegions`).
 -/
-import LeanSVM.Compiler.DataLenBoundsSyscall
+import LeanSVM.Compiler.DataLenBoundsSpan
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
@@ -483,7 +483,11 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
                   (hSub _ (hStmtsEq ▸ List.mem_cons_self))
                 rw [hNotCpi] at hCpiSym
                 cases hCpiSym
-            · cases hOne
+            · split at hOne
+              · rename_i hSpans
+                simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
+                exact mkNonCpi (spans_preserve hEnv hCall hSpans.1 hSpans.2) (Option.some.inj hOne)
+              · cases hOne
   · intro c dst? lbl args rest hf blk0 ce rv mem' env' hStmtsEq hHelper _ hBlk0
       _ hRet ihSegs noCpi fcert _ hInv
     have hInvOrig := hInv
@@ -643,6 +647,37 @@ theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : 
       obtain ⟨hc, hCalleeInv⟩ := callee_entry_cursorInv_tagWord hProg h1 hStmtsEq hHelper hBlk0
       exact ⟨hc, Or.inl hCalleeInv⟩
 
+/-- In an accepted host call every span of `syscallSpans` was checked. -/
+theorem spans_checked {numSlots curRank : Nat} {helpers : List Func} {helperCerts : List (String × FuncDataLenCert)}
+    {env env1 : DataLenEnv} {dst? : Option VReg} {sym : String} {args : Array VReg} {sp : Span}
+    (h : checkAndStepStmtCore numSlots curRank helpers helperCerts env (.syscall dst? sym args) = some env1)
+    (hSp : sp ∈ syscallSpans sym) : checkSpan env args sp = true := by
+  simp only [checkAndStepStmtCore] at h
+  split at h
+  · rename_i hSym
+    simp only [isPureSyscall, Bool.or_eq_true, beq_iff_eq] at hSym
+    rcases hSym with rfl | rfl
+    all_goals cases hSp
+  split at h
+  · rename_i hSym
+    simp only [isMemReadSyscall, Bool.or_eq_true, beq_iff_eq] at hSym
+    rcases hSym with rfl | rfl
+    all_goals cases hSp
+  split at h
+  · rename_i hSym
+    simp only [isStackOutSyscall, Bool.or_eq_true, beq_iff_eq] at hSym
+    rcases hSym with rfl | rfl
+    all_goals cases hSp
+  split at h
+  · rename_i hSym
+    obtain rfl : sym = "sol_invoke_signed_c" := eq_of_beq hSym
+    cases hSp
+  split at h
+  · rename_i hSpans
+    simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
+    exact hSpans.2 sp hSp
+  · cases h
+
 /-- Any cursor satisfying `CursorInv` whose next statement is `s` obeys `StmtAccessInBounds`
     against the dynamic live account regions `layout.liveRegions c.st.mem`. -/
 theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLayout}
@@ -709,7 +744,7 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
                 exact hr
               have hMa : checkMemAccess env false (env.getReg args[0]) (0 : Int16).toInt
                   lenVal.toNat = true := hChk.2
-              have hSound := checkMemAccess_sound_width hChk.1 hEnv hMa
+              have hSound := checkMemAccess_sound_width hEnv hMa
               have hZero : c.st.vregs args[0] + signExt16 (0 : Int16) = c.st.vregs args[0] := by
                 rw [show signExt16 (0 : Int16) = 0 from rfl, UInt64.add_zero]
               refine ⟨h1, ?_⟩
@@ -736,7 +771,23 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
             · cases hOne
           · cases hOne
         · simp only [hStkSym]
-          trivial
+          intro sp hSp hPos
+          refine span_in_bounds hEnv ?_ hPos
+          simp only [hMemR, hStkSym, Bool.false_eq_true, ↓reduceIte] at hOne
+          split at hOne
+          · rename_i hPure
+            simp only [isPureSyscall, Bool.or_eq_true, beq_iff_eq] at hPure
+            rcases hPure with rfl | rfl
+            all_goals cases hSp
+          · split at hOne
+            · rename_i hCpi
+              obtain rfl : sym = "sol_invoke_signed_c" := eq_of_beq hCpi
+              cases hSp
+            · split at hOne
+              · rename_i hSpans
+                simp only [Bool.and_eq_true, List.all_eq_true] at hSpans
+                exact hSpans.2 sp hSp
+              · cases hOne
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | call _ _ _ | callTagWord _ _ _ _
     | rodataLoad _ _ _ _ _ | alloc _ _ => trivial
